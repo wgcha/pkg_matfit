@@ -192,8 +192,9 @@ def _fit_key_options(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     if pkg is not None and m.package(pkg) is None:
         raise MatfitError(ErrorCode.NOT_FOUND, f"PKG를 찾을 수 없습니다: {pkg}",
                           issues=(Issue(ErrorCode.NOT_FOUND, "package_id", f"프로젝트에 없는 PKG입니다: {pkg}"),))
+    test = str(args.get("test") or "") or None
     specs = ps.material_specs()
-    opts = ps.fit_key_options(str(args["role"]), pkg)
+    opts = ps.fit_key_options(str(args["role"]), pkg, test)
     dl = ps.default_limits(m)
     know, fams_all, uncl_all = _knowledge_rows(app, m)
     rows = []
@@ -205,7 +206,7 @@ def _fit_key_options(ctx: ToolContext, args: Mapping[str, Any]) -> object:
                      "nondefault": bool(spec is not None and bounds_nondefault(m, o.key, spec, dl.get(o.key))),
                      **know(o.key)})
     mats = {r["key"].partition(".")[0] for r in rows}
-    data = {"role": args["role"], "package_id": pkg,
+    data = {"role": args["role"], "package_id": pkg, **({"test": test} if test else {}),
             "families": {k: fams_all[k] for k in sorted(mats) if k in fams_all},
             "unclassified": sorted(k for k in mats if k not in fams_all or k in uncl_all),
             "keys": rows[:MAX_KEYS], "keys_more": max(len(rows) - MAX_KEYS, 0)}
@@ -252,9 +253,13 @@ def _knowledge_rows(app: Any, m: Any) -> tuple[Any, dict[str, str], set[str]]:
 FIT_KEY_OPTIONS = ToolSpec(
     name="fit_key_options", title="피팅 변수 후보", tier=Tier.R0, since=SINCE, handler=_fit_key_options, core=True,
     input_schema=object_schema({
-        "role": {"type": "string", "enum": ["static", "dynamic"],
-                 "description": "단계 역할: static(첫 정적 단계), dynamic(앞 단계 확정값을 받는 동적 단계)"},
-        "package_id": id_prop("이 PKG의 재료만(생략하면 프로젝트 모든 PKG의 재료)")}, ["role"]),
+        "role": {"type": "string", "enum": ["static", "dynamic", "joint"],
+                 "description": "단계 역할: static(첫 정적 단계), dynamic(앞 단계 확정값을 받는 동적 단계), joint(충격 압축의 "
+                                "함께 맞춤: 앞 단계 확정값 없이 속도가 다른 곡선으로 정적 값과 속도 항을 함께 찾는 단계)"},
+        "package_id": id_prop("이 PKG의 재료만(생략하면 프로젝트 모든 PKG의 재료)"),
+        "test": {"type": "string", "maxLength": 80,
+                 "description": "단계의 시험 ID(예 compression.impact@1). 주면 그 시험이 속도 값으로 쓰는 속도 항(cs_c·cs_p)도 "
+                                "후보에 낸다(생략하면 기준값에 있는 속도 항만)"}}, ["role"]),
     hints=_hints(NOT_FOUND=("project_overview",)),
     description=(
         "화면: 4. 해석 계획 › 최적화. 피팅(탐색)할 수 있는 피팅 변수 후보를 준다: keys[{key(<재료>.<파라미터>), unit, lower, upper"
@@ -264,7 +269,8 @@ FIT_KEY_OPTIONS = ToolSpec(
         "범위·물리 한계, 비율 항목은 null — 출처 id catalog_src와 함께)·grade(지금 기준값 판정)}], families{재료: family_id}, "
         "unclassified[종류 미지정 재료]. lower·upper는 참고값표의 한계를 이미 반영한다. "
         "탐색 가능한 변수가 먼저 온다. plan_draft의 material_keys와 bounds_set의 key는 이 목록에서 고르고 지어내지 않는다. "
-        "role은 첫 단계면 static, 앞 단계 확정값을 받는(lock_from) 단계면 dynamic."))
+        "role은 첫 단계면 static, 앞 단계 확정값을 받는(lock_from) 단계면 dynamic, 충격 압축(compression.impact@1)을 "
+        "lock_from 없이 속도 항까지 찾는 단계면 joint(test와 함께)."))
 
 
 # ---------------------------------------------------------------- bounds_set (R1)
@@ -704,7 +710,8 @@ _STAGE_ITEM = {
                           "description": "피팅 변수 쉼표 목록(예 \"emc.static_e, die.static_e\", fit_key_options)"},
         "cases": {"type": "string", "maxLength": 2000,
                   "description": "케이스 ID 쉼표 목록(생략·\"\" = 그 시험의 fit 케이스, 산포 대표 케이스 제외. 테이프 고속은 "
-                                 "lock_from이 없으면 가장 빠른 속도만, 뒤 단계가 lock_from으로 받는 바탕이면 가장 느린 속도만)"},
+                                 "lock_from이 없으면 가장 빠른 속도만, 뒤 단계가 lock_from으로 받는 바탕이면 가장 느린 속도만. 충격 압축은 "
+                                 "lock_from이 없으면 가장 빠른 속도만, material_keys에 cs_c가 있으면 모든 속도)"},
         "max_evaluations": {"type": "integer", "minimum": 1, "maximum": MAX_EVALUATIONS,
                             "description": "최대 시도 횟수(생략 = max(12, 변수 수 × 10))"},
         "optimizer": {"type": "string", "maxLength": 80,
@@ -737,7 +744,8 @@ PLAN_DRAFT = ToolSpec(
         "manual(수동)을 쓴다 — 바꿔야 하면 request_human_action(kind change_acceptance). 생략 기본: cases = 그 시험의 "
         "fit 케이스, max_evaluations = max(12, 변수 수×10), optimizer = adaptive_lhs@3, PKG = 케이스에 확정된 시험 "
         "레시피의 PKG. 테이프 고속(tape.impact@1)은 lock_from이 없으면 한 속도 카드(속도 항 없음), 속도 항까지는 바탕 단계(정적 시험이나 "
-        "가장 느린 속도) + lock_from이다. 어느 쪽인지는 사용자에게 묻는다. 같은 파일이 있으면 expected_recipe_sha256이 맞아야 덮어쓴다(없으면 CONFLICT recipe_exists, "
+        "가장 느린 속도) + lock_from이다. 충격 압축(compression.impact@1)도 같고(바탕은 준정적 압축), 준정적 곡선 없이 "
+        "속도가 다른 충격 곡선이 2개 이상이면 lock_from 없이 한 단계에서 함께 찾는다(role joint). 어느 쪽인지는 사용자에게 묻는다. 같은 파일이 있으면 expected_recipe_sha256이 맞아야 덮어쓴다(없으면 CONFLICT recipe_exists, "
         "다르면 recipe_changed). data: recipe_path, recipe_id, revision, created, recipe_sha256, valid, issues, "
         "package_id, stages, estimate, flags(plan_validate와 같은 뜻), manifest_hash(그대로 — 계획 파일은 프로젝트 "
         "파일 밖), project_root. valid=false면 issues를 보고 고쳐 다시 부른다. 실행 요청은 run_submit."))

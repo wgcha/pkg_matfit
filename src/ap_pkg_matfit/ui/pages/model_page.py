@@ -1,13 +1,15 @@
-"""2. 모델 탭: 하위 탭 시편 설계(PKG 또는 테이프 시편) + 시험 탭(시험 종류 설명서 TestKind가 정한다).
+"""2. 모델 탭: 하위 탭 시편 설계(PKG 또는 시편) + 시험 탭(시험 종류 설명서 TestKind가 정한다).
 
-시편 설계 탭은 두 쪽이다: PKG(파라미터 적층 또는 상세 .k 가져오기)와 테이프 시편(`CouponEditor`, 단계 27 T2-1). 재료 표·저장
-단추·안내 글을 함께 쓰고 어느 쪽인지는 `_tape_side()` 하나로 묻는다. 한쪽을 떠날 때 저장 안 한 편집을 정리하므로(`_leave`) 두
-쪽이 함께 미저장일 수 없다. 두 종류가 있을 때만 [PKG | 테이프 시편] 단추가 보인다. 시험 탭은 두 쪽 중 하나만 쓴다(`tab_side`):
-그 쪽의 상태·저장·열기를 `PanelContext`로 준다.
+시편 설계 탭은 쪽(`SIDES`)으로 나뉜다: PKG(파라미터 적층 또는 상세 .k 가져오기)와 시편 쪽(테이프 시편 `CouponEditor`, 단계 27
+T2-1 · 압축 시편 `CompressionEditor`, 단계 29 C2 — 압축 시편을 받는 시험이 등록됐을 때만 단추·콤보 항목이 생긴다). 재료 표·저장 단추·안내 글을 함께 쓰고, PKG 쪽인지 시편 쪽인지는 `_specimen_side()`, 시편 쪽의 편집기는
+`_specimen_editor()`로 묻는다(시편 편집기는 같은 신호·메서드를 가진다). 한쪽을 떠날 때 저장 안 한 편집을 정리하므로(`_leave`)
+두 쪽이 함께 미저장일 수 없다. 시편이 있을 때만 [PKG | 시편 …] 단추가 보인다. 시험 탭은 한 쪽만 쓴다(`tab_side`): 그 쪽의
+상태·저장·열기를 `PanelContext`로 준다.
 
 시험 탭 목록·이름 = `TEST_KINDS.model_tabs`, 탭 내용 = 그 탭 시험의 `TestKind.input_panel`로 고른 패널
-(`PANEL_FACTORIES`): "jig" = 공용 지그 패널(`JigTestPanel`: 3점굽힘, 새 인장·압축 …), "chit" = 소형충격 시험기
-패널(`ChitPanel`), "tape" = 테이프 정적 패널(`TapePanel`), "tape_impact" = 테이프 고속 패널(`TapeImpactPanel`). 모든 시험 패널은 2단계 공통 틀(`TestPanelFrame`)을 쓴다: 단계 표시줄 ① PKG → ② 미리보기·검사 →
+(`PANEL_FACTORIES`): "jig" = 공용 지그 패널(`JigTestPanel`: 3점굽힘, 새 인장 …), "chit" = 소형충격 시험기
+패널(`ChitPanel`), "tape" = 테이프 정적 패널(`TapePanel`), "tape_impact" = 테이프 고속 패널(`TapeImpactPanel`), "compression" =
+압축 패널(`CompressionPanel`: 준정적·충격 압축이 한 탭). 모든 시험 패널은 2단계 공통 틀(`TestPanelFrame`)을 쓴다: 단계 표시줄 ① PKG → ② 미리보기·검사 →
 ③ 시험 레시피 확정, 같은 하위 탭 순서·버튼·상태 배지·3D 미리보기·메쉬 검사. 새 시험이 "jig"이면 이 파일을
 고치지 않는다(docs/contracts/test-kind.md §6). 이 페이지는 시험 키로 분기하지 않고 패널에 `PanelContext`
 (① PKG 상태·PKG 저장·다시 읽기)를 준다.
@@ -28,13 +30,16 @@ from ap_pkg_matfit.application.project_service import material_modes_in_use
 from ap_pkg_matfit.application.project_templates import CHIT_PACKAGE
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import TAPE_TESTS, is_imported, is_layered, is_tape
+from ap_pkg_matfit.domain.geometry import (COMPRESSION_TESTS, TAPE_TESTS, is_compression, is_imported, is_layered,
+                                           is_specimen, is_tape)
 from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
+from ap_pkg_matfit.ui.pages.compression_editor import CompressionEditor, CompressionPreview
+from ap_pkg_matfit.ui.pages.compression_panel import CompressionPanel
 from ap_pkg_matfit.ui.pages.coupon_editor import DELETE, FRAME, CouponEditor, CouponPreview
 from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo, CardPickDialog, card_fail_text
 from ap_pkg_matfit.ui.pages.material_table import CARD_MODE_TIP, MaterialTable
@@ -56,12 +61,14 @@ PANEL_FACTORIES: dict[str, Callable[[PanelContext], QWidget]] = {
     "chit": lambda ctx: ChitPanel(ctx.app, ctx),
     "tape": TapePanel,
     "tape_impact": TapeImpactPanel,
+    "compression": CompressionPanel,
 }
 
 
-SIDES = {"pkg": "PKG", "tape": "테이프 시편"}      # 시편 설계 탭의 두 쪽
+SIDES = {"pkg": "PKG", "tape": "테이프 시편", "compression": "압축 시편"}      # 시편 설계 탭의 쪽
 TAPE_HINT = "판 두 장 사이에 테이프를 붙인 시편의 치수와 재료를 정합니다."
 FRAME_HINT = "창판에 사각 테두리 테이프를 붙인 시편의 치수와 재료를 정합니다."
+COMPRESSION_HINT = "원기둥·직육면체·원뿔대 시편의 치수와 재료를 정합니다."
 NEW_PACKAGE = replace(CHIT_PACKAGE, package_id="")       # [새로 만들기]의 처음 치수(두 층). ID는 만들 때 정한다
 # PKG가 있는가 → '새 PKG ID' 옆 단추의 (글, 설명)
 COPY_BUTTON = {True: ("PKG 복사", "지금 PKG(저장본)를 새 ID로 복사해 저장합니다(적층 PKG만)."),
@@ -89,9 +96,15 @@ def panel_kind(kinds: tuple[TestKind, ...]) -> str:
     return next((k.input_panel for k in kinds if k.input_panel != "jig"), "jig")
 
 
+def side_of(package: Any) -> str:
+    """PKG·시편이 보이는 시편 설계 탭의 쪽(`SIDES`)."""
+    return "tape" if is_tape(package) else "compression" if is_compression(package) else "pkg"
+
+
 def tab_side(kinds: Iterable[TestKind]) -> str:
-    """시험 탭이 쓰는 시편 설계 탭의 쪽(`SIDES`): 테이프 시편만 받는 시험이면 "tape"."""
-    return "tape" if {k.test_id for k in kinds} <= set(TAPE_TESTS) else "pkg"
+    """시험 탭이 쓰는 시편 설계 탭의 쪽(`SIDES`): 테이프 시편만 받는 시험이면 "tape", 압축 시편만 받으면 "compression"."""
+    tests = {k.test_id for k in kinds}
+    return "tape" if tests <= set(TAPE_TESTS) else "compression" if tests <= set(COMPRESSION_TESTS) else "pkg"
 
 
 def _same_geometry(a: Any, b: Any) -> bool:
@@ -181,7 +194,7 @@ class ModelPage(QWidget):
         super().__init__(parent)
         self._app = app
         self._side = "pkg"                     # 지금 보는 쪽(`SIDES`)
-        self._has = {"pkg": False, "tape": False}      # 저장된 PKG·테이프 시편이 있는가
+        self._has = {side: False for side in SIDES}    # 저장된 PKG·테이프 시편·압축 시편이 있는가(프로젝트가 없어도 쪽마다 칸)
         self._no_project = NO_PROJECT          # 프로젝트를 아직 한 번도 읽지 못한 까닭(읽었으면 "")
         self.package_editor = PackageEditor()
         self.pkg_preview = PkgPreview()        # 파라미터 적층(블록 수 1~4)에서 보이는 오른쪽 미리보기·배치 검사
@@ -218,11 +231,22 @@ class ModelPage(QWidget):
         self.coupon_editor = CouponEditor(app)
         self.coupon_preview = CouponPreview(self)      # 테이프 쪽에서 `pkg_preview` 자리에 들어간다
         self.coupon_preview.setVisible(False)
+        self._editors: dict[str, Any] = {"tape": self.coupon_editor}      # 시편 쪽 → 편집기(같은 신호·메서드)
+        self._previews: dict[str, Any] = {"tape": self.coupon_preview}    # 시편 쪽 → 오른쪽 그림 칸
         self.pkg_save_btn = QPushButton("PKG 저장")
         theme.set_role("primary", self.pkg_save_btn)
         tabs = TEST_KINDS.model_tabs(include_legacy=True)
         kinds_of = {key: tuple(k for k in TEST_KINDS.all() if k.model_tab == key) for key, _l in tabs}
         self._side_of = {key: tab_side(kinds) for key, kinds in kinds_of.items()}      # 시험 탭 → 쓰는 쪽
+        # 압축 시편 쪽: 압축 시편을 받는 시험이 카탈로그에 있을 때만 만든다(그 전에는 단추·콤보 항목·편집기가 없어 화면 그대로)
+        self.compression_editor: CompressionEditor | None = None
+        if "compression" in self._side_of.values():
+            self.compression_editor = CompressionEditor(app)
+            self.compression_preview = CompressionPreview(self)
+            self.compression_preview.setVisible(False)
+            self._editors["compression"] = self.compression_editor
+            self._previews["compression"] = self.compression_preview
+            self.kind_combo.addItem("압축 시편(원기둥·직육면체·원뿔대)", "compression")     # 고르면 압축 쪽을 연다
         self._pkg_hint = ("파라미터로 층을 쌓거나 상세 패키지 .k를 가져옵니다. 저장한 PKG는 "
                           f"{'·'.join(label for key, label in tabs if self._side_of[key] == 'pkg')}에서 조건별로 안착해 씁니다.")
         pkg_card, pl = theme.card(spacing=8)
@@ -234,6 +258,8 @@ class ModelPage(QWidget):
         head.setSpacing(6)
         head.addWidget(self.card_title)
         for key, text in SIDES.items():
+            if key != "pkg" and key not in self._editors:
+                continue
             b = QToolButton()
             b.setText(text)
             b.setCheckable(True)
@@ -269,7 +295,8 @@ class ModelPage(QWidget):
         # 테이프 쪽에서 숨기는 것. 편집기를 쪽마다 숨기므로 서로의 폭·높이에 영향을 주지 않는다
         self._pkg_only: tuple[QWidget, ...] = (pkg_label, self.pkg_combo, self.pkg_new_id, self.pkg_copy_btn,
                                                kind_label, self.kind_combo, self.pkg_stack)
-        pl.addWidget(self.coupon_editor)
+        for ed in self._editors.values():
+            pl.addWidget(ed)
         mat_title = QLabel("재료 물성(기준값)")
         mat_title.setObjectName("cardTitle")
         pl.addWidget(mat_title)
@@ -306,13 +333,13 @@ class ModelPage(QWidget):
         self.package_editor.issues_changed.connect(self._pkg_issues_changed)
         self.package_editor.block_selected.connect(lambda _k: self._update_preview())
         self.pkg_preview.block_clicked.connect(self.package_editor.select_block)
-        ce = self.coupon_editor
-        ce.leave, ce.unsaved, ce.created = self._leave, self.unsaved_package, self._aim_recipes
-        ce.edited.connect(lambda: self._pkg_edited())
-        ce.checked.connect(lambda: self._pkg_issues_changed() if self._tape_side() else None)
-        ce.materials_changed.connect(self._coupon_materials_changed)
-        ce.opened.connect(self._coupon_opened)
-        ce.focused.connect(self.coupon_preview.diagram.set_focus_key)
+        for side, ed in self._editors.items():
+            ed.leave, ed.unsaved, ed.created = self._leave, self.unsaved_package, self._aim_recipes
+            ed.edited.connect(lambda: self._pkg_edited())
+            ed.checked.connect(lambda s=side: self._pkg_issues_changed() if self._side == s else None)
+            ed.materials_changed.connect(self._coupon_materials_changed)
+            ed.opened.connect(self._coupon_opened)
+            ed.focused.connect(self._previews[side].diagram.set_focus_key)
         pkg_page = QWidget()
         ppl = theme.page_layout(pkg_page)
         self.pkg_split = _PkgSplitter(Qt.Horizontal)   # 왼쪽 편집, 오른쪽 미리보기(파라미터 적층이면 늘)
@@ -346,7 +373,7 @@ class ModelPage(QWidget):
                 ctx = PanelContext(app, key, label, kinds_of[key],
                                    owns=(lambda tid, own=own, first=first: tid in own or (
                                        first and TEST_KINDS.input_panel(tid) == "jig" and tid not in claimed)),
-                                   pkg_step=self._pkg_step if side == "pkg" else self._coupon_step,
+                                   pkg_step=self._pkg_step if side == "pkg" else partial(self._coupon_step, side),
                                    apply_package=lambda side=side: self._apply_side(side),
                                    reload_project=self.reload_project)
                 widget = factory(ctx)
@@ -420,29 +447,46 @@ class ModelPage(QWidget):
         """시험 패널의 실행 진행 위젯(창이 실행 이벤트를 나눠 준다)."""
         return [rp for p in self.test_panels.values() for rp in getattr(p, "run_panels", lambda: [])()]
 
-    # ---- 시편 설계 탭의 두 쪽: PKG | 테이프 시편
+    # ---- 시편 설계 탭의 쪽: PKG | 시편(테이프 …)
+    def _specimen_side(self) -> bool:
+        """시편 쪽(PKG가 아닌 쪽)을 보고 있는가. PKG와 시편이 갈리는 곳은 모두 이것으로 먼저 가른다."""
+        return self._side != "pkg"
+
+    def _specimen_editor(self) -> Any:
+        """지금 쪽의 시편 편집기(PKG 쪽이면 None)."""
+        return self._editors.get(self._side)
+
     def _tape_side(self) -> bool:
-        """테이프 시편 쪽을 보고 있는가. 두 쪽이 갈리는 곳은 모두 이것으로 먼저 가른다."""
+        """테이프 시편 쪽을 보고 있는가(테이프만의 재료 검사·안내)."""
         return self._side == "tape"
 
     @property
     def _open_id(self) -> str:
         """지금 쪽에 연 PKG나 시편의 ID(없으면 "")."""
-        return self.coupon_editor.coupon_id if self._tape_side() else self._pkg_id or ""
+        ed = self._specimen_editor()
+        return ed.coupon_id if ed is not None else self._pkg_id or ""
+
+    def _side_hint(self) -> str:
+        """시편 쪽 카드의 안내 글."""
+        if self._side == "compression":
+            return COMPRESSION_HINT
+        return FRAME_HINT if self.coupon_editor.is_frame else TAPE_HINT
 
     def _sync_side(self) -> None:
-        """지금 쪽에 맞는 단추·제목·칸만 보인다. 쪽 단추는 저장된 테이프 시편이 있거나 테이프 쪽을 볼 때만."""
-        tape = self._tape_side()
-        both = tape or self._has["tape"]
+        """지금 쪽에 맞는 단추·제목·칸만 보인다. 쪽 단추 줄은 저장된 시편이 있거나 시편 쪽을 볼 때만 보이고, 단추는 PKG와
+        (저장된 것이 있거나 지금 보는) 시편 쪽만 보인다."""
+        spec = self._specimen_side()
+        row = spec or any(self._has[s] for s in self._editors)
         for key, b in self.side_buttons.items():
-            b.setVisible(both)
+            b.setVisible(row and (key in ("pkg", self._side) or self._has[key]))
             b.setChecked(key == self._side)
-        self.card_title.setText("시편 설계" if both else SIDES[self._side])
-        self.card_hint.setText(self._pkg_hint if not tape else FRAME_HINT if self.coupon_editor.is_frame else TAPE_HINT)
+        self.card_title.setText("시편 설계" if row else SIDES[self._side])
+        self.card_hint.setText(self._side_hint() if spec else self._pkg_hint)
         for w in self._pkg_only:
-            w.setVisible(not tape)
-        self.coupon_editor.setVisible(tape)
-        self.pkg_save_btn.setText("시편 저장" if tape else "PKG 저장")
+            w.setVisible(not spec)
+        for side, ed in self._editors.items():
+            ed.setVisible(side == self._side)
+        self.pkg_save_btn.setText("시편 저장" if spec else "PKG 저장")
         text, tip = COPY_BUTTON[self._has["pkg"]]
         self.pkg_copy_btn.setText(text)
         self.pkg_copy_btn.setToolTip(self._no_project or tip)
@@ -459,33 +503,36 @@ class ModelPage(QWidget):
             self._side = side
             say(self.pkg_message, "", "neutral")
             self._modes_before_card.clear()
-            if self._tape_side() and not self.coupon_editor.coupon_id:
-                self.coupon_editor.show_first()
+            ed = self._specimen_editor()
+            if ed is not None and not ed.coupon_id:
+                ed.show_first()
             self._reload_side()
         else:
             self._sync_side()              # 누른 단추를 지금 쪽으로 되돌린다
         return ok
 
     def _open_design(self, side: str, panel: Any = None) -> None:
-        """시험 패널에서 시편 설계 탭으로: 그 시험이 쓰는 쪽을 연다. 테이프면 패널에 보이던 시편을, 없으면 그 시험이 쓰는 시편
-        종류를 연다(저장 안 한 편집이 있으면 고치던 시편 그대로)."""
+        """시험 패널에서 시편 설계 탭으로: 그 시험이 쓰는 쪽을 연다. 패널에 보이던 시편을, 테이프에서 그것이 없으면 그 시험이 쓰는
+        시편 종류를 연다(저장 안 한 편집이 있으면 고치던 시편 그대로)."""
         self.sub_tabs.setCurrentIndex(self.pkg_tab_index)
-        if not self.show_side(side) or side != "tape" or self.unsaved_package():
+        if not self.show_side(side) or side == "pkg" or self.unsaved_package():
             return
         coupon = self._app.project_service.load().package(getattr(panel, "shown_package", None) or "")
         kinds = getattr(panel, "design_kinds", ())
-        if coupon is not None and is_tape(coupon):
+        if side == "tape" and coupon is not None and is_tape(coupon):
             self.coupon_editor.select_kind(coupon.tape.kind if coupon.tape is not None else FRAME)
             self.coupon_editor.select_coupon(coupon.package_id)
-        elif kinds and self.coupon_editor.kind not in kinds:
+        elif side == "tape" and kinds and self.coupon_editor.kind not in kinds:
             self.coupon_editor.select_kind(kinds[0])
+        elif coupon is not None and side_of(coupon) == side:
+            self._editors[side].select_coupon(coupon.package_id)
 
     def _coupon_opened(self) -> None:
         """다른 시편을 열었거나 시편을 만들고 지웠다(바로 저장): 재료 표와 그림, 테이프 시험의 대상 시편까지 다시 읽는다."""
         self._modes_before_card.clear()
         say(self.pkg_message, "", "neutral")
         self._reload_side()
-        self._each("packages_changed", "tape")
+        self._each("packages_changed", self._side)
 
     def _import_changed(self) -> None:
         """상세 모델을 가져왔거나 그 연결·장착면·배치를 고쳤다(바로 저장)."""
@@ -544,7 +591,7 @@ class ModelPage(QWidget):
         if ans != "discard":
             return False
         self._discard()
-        if self._tape_side():              # 버린 값이 칸에 남지 않게(PKG 쪽은 다음에 여는 PKG가 채운다)
+        if self._specimen_side():          # 버린 값이 칸에 남지 않게(PKG 쪽은 다음에 여는 PKG가 채운다)
             self._reload_side()
         return True
 
@@ -559,14 +606,14 @@ class ModelPage(QWidget):
     def _pkg_edited(self) -> None:
         if not self._pkg_loading:
             self._pkg_dirty, self._read_changed = True, False
-        if self._save_failed and self._tape_side():       # 저장을 막은 값을 고치는 중이다(저장할 때 다시 검사한다)
+        if self._save_failed and self._specimen_side():   # 저장을 막은 값을 고치는 중이다(저장할 때 다시 검사한다)
             self._save_failed = False
             say(self.pkg_message, "", "neutral")
         self.refresh_steps()
         self._update_preview()
 
     def _blocks_on(self) -> bool:
-        return not self._tape_side() and self.kind_combo.currentData() != "imported" and self.package_editor.block_mode
+        return not self._specimen_side() and self.kind_combo.currentData() != "imported" and self.package_editor.block_mode
 
     def _preview_on(self) -> bool:
         """오른쪽 미리보기: 파라미터 적층이면 블록 수와 상관없이 보인다(1블록도 같은 화면, 2026-12-15 사용자 요청).
@@ -575,12 +622,12 @@ class ModelPage(QWidget):
 
     def _update_preview(self) -> None:
         """파라미터 적층이면 오른쪽 미리보기(150 ms 모아 다시 그림)·배치 검사 칩을 지금 편집값으로, 가져오기면 숨긴다.
-        1블록 칩·제목은 `preview_issues`(같은 검사, 저장 버튼·빨간 칸은 그대로)로 본다. 테이프 시편은 치수 그림을 보인다."""
+        1블록 칩·제목은 `preview_issues`(같은 검사, 저장 버튼·빨간 칸은 그대로)로 본다. 시편은 치수 그림을 보인다."""
         if not hasattr(self, "pkg_preview"):
             return
-        tape = self._tape_side()
-        pane = self.coupon_preview if tape else self.pkg_preview
-        on = tape or self._preview_on()
+        ed = self._specimen_editor()
+        pane = self._previews[self._side] if ed is not None else self.pkg_preview
+        on = ed is not None or self._preview_on()
         if self.pkg_split.widget(1) is not pane:       # 다른 쪽을 열었다: 오른쪽 칸을 그 쪽 미리보기로 바꾼다
             self.pkg_split.replaceWidget(1, pane).setParent(self)
             pane.setVisible(False)
@@ -594,8 +641,8 @@ class ModelPage(QWidget):
         if not was:                       # 처음 보일 때 왼쪽 60 %(첫 배치 뒤에도 다시 맞춤, 사용자가 끌면 그 폭)
             self.pkg_split.fit_share = True
             self.pkg_split.fit()
-        if tape:
-            self.coupon_preview.show_coupon(self.coupon_editor, self._pkg_dirty)
+        if ed is not None:
+            pane.show_coupon(ed, self._pkg_dirty)
             return
         ed = self.package_editor
         try:
@@ -606,10 +653,11 @@ class ModelPage(QWidget):
                                      "unsaved" if self._pkg_dirty else "saved")
 
     def _pkg_issues_changed(self) -> None:
-        """실시간 검사(블록 모드·테이프 시편): 오류가 있으면 저장 단추를 끄고 첫 문구 + " 외 N건". 1블록 모드는 늘 켜짐."""
-        tape = self._tape_side()
-        issues = self.coupon_editor.errors if tape else self.package_editor.issues if self._blocks_on() else ()
-        opened = not self._no_project and (self.coupon_editor.saved() is not None if tape else
+        """실시간 검사(블록 모드·시편): 오류가 있으면 저장 단추를 끄고 첫 문구 + " 외 N건". 1블록 모드는 늘 켜짐."""
+        ed = self._specimen_editor()
+        tape = ed is not None
+        issues = ed.errors if tape else self.package_editor.issues if self._blocks_on() else ()
+        opened = not self._no_project and (ed.saved() is not None if tape else
                                            self._has["pkg"] or self.kind_combo.currentData() == "imported")
         self.package_editor.setEnabled(self._has["pkg"])
         self.pkg_save_btn.setEnabled(opened and not issues)
@@ -648,14 +696,14 @@ class ModelPage(QWidget):
     # ---- 단계 표시줄 ① PKG(모든 시험 패널 공통)
     def _pkg_step(self) -> tuple[str, ...]:
         """PKG 편집값이 저장본과 같은가(적층 형상 비교 + 재료 물성·탐색 범위 편집, 가져온 모델은 바꾸면 바로 저장된다).
-        테이프 쪽을 보고 있으면 PKG는 늘 저장된 상태다(떠날 때 정리했다)."""
+        시편 쪽을 보고 있으면 PKG는 늘 저장된 상태다(떠날 때 정리했다)."""
         try:
             m = self._app.project_service.load()
         except Exception:  # noqa: BLE001
             return TODO, "시편 설계 탭에서 저장"
-        if all(is_tape(p) for p in m.packages):
+        if all(is_specimen(p) for p in m.packages):
             return TODO, "시편 설계 탭에서 저장"
-        if self._tape_side():
+        if self._specimen_side():
             return DONE, "저장됨"
         if self._blocks_on() and self.package_editor.issues:
             return REDO, "입력 오류", self.package_editor.issues[0].message
@@ -670,11 +718,11 @@ class ModelPage(QWidget):
             same = False
         return (DONE, "저장됨") if same else (REDO, "미저장", "시편 설계 탭에서 [PKG 저장]")
 
-    def _coupon_step(self) -> tuple[str, ...]:
-        """테이프 시편의 편집값이 저장본과 같은가(PKG 쪽을 보고 있으면 늘 저장된 상태다)."""
-        if not self._has["tape"]:
+    def _coupon_step(self, side: str = "tape") -> tuple[str, ...]:
+        """그 쪽 시편의 편집값이 저장본과 같은가(다른 쪽을 보고 있으면 늘 저장된 상태다)."""
+        if not self._has.get(side):
             return TODO, "시편 설계 탭에서 저장"
-        if self._tape_side() and self.unsaved_package():
+        if self._side == side and self.unsaved_package():
             return REDO, "미저장", "시편 설계 탭에서 [시편 저장]"
         return DONE, "저장됨"
 
@@ -683,11 +731,12 @@ class ModelPage(QWidget):
             self._each("refresh_steps")
 
     def _kind_changed(self) -> None:
-        if self.kind_combo.currentData() == "tape":       # PKG를 만드는 방법이 아니라 테이프 쪽으로 가는 입구
+        side = self.kind_combo.currentData()
+        if side in self._editors:                         # PKG를 만드는 방법이 아니라 시편 쪽으로 가는 입구
             self.kind_combo.blockSignals(True)
             self.kind_combo.setCurrentIndex(self.kind_combo.findData(self._kind))
             self.kind_combo.blockSignals(False)
-            self.show_side("tape")
+            self.show_side(side)
             return
         self._kind = self.kind_combo.currentData()
         imported = self.kind_combo.currentData() == "imported"
@@ -702,14 +751,15 @@ class ModelPage(QWidget):
             self._apply_package()
 
     def _apply_package(self) -> None:
-        """지금 쪽의 현재 값을 프로젝트에 저장(적층·테이프 시편 = 매니페스트 패키지, 가져온 모델 = 연결·장착면·배치)."""
-        if self._tape_side():
-            self.coupon_editor.sync_materials()          # 이름을 고치던 재료 칸 → 재료 표의 행
-            ps, gone = self._app.project_service, self.coupon_editor.coupon_id
+        """지금 쪽의 현재 값을 프로젝트에 저장(적층·시편 = 매니페스트 패키지, 가져온 모델 = 연결·장착면·배치)."""
+        ed = self._specimen_editor()
+        if ed is not None:
+            ed.sync_materials()                          # 이름을 고치던 재료 칸 → 재료 표의 행
+            ps, gone = self._app.project_service, ed.coupon_id
             if ps.load().package(gone) is None:          # 다른 곳에서 지운 시편을 말없이 되살리지 않는다
                 raise ValueError(f"시편 {gone}이(가) 프로젝트에 없습니다(다른 곳에서 지웠습니다). 필요하면 [새로 만들기]로 "
                                  "다시 만드세요.")
-            ps.update_package(self.coupon_editor.package())
+            ps.update_package(ed.package())
         elif self.kind_combo.currentData() == "imported":
             if not self.import_panel.apply():
                 raise ValueError(self.import_panel.message.text() or "가져온 패키지 적용 실패")
@@ -783,7 +833,7 @@ class ModelPage(QWidget):
         if not self._has["pkg"]:
             raise ValueError(self._no_project or NO_PACKAGE)
         new = self.pkg_new_id.text().strip()
-        why = check_package_id(new, {p.package_id for p in ps.load().packages if not is_tape(p)})
+        why = check_package_id(new, {p.package_id for p in ps.load().packages if not is_specimen(p)})
         if why:
             raise ValueError(why if new else NAME_IT)
         ps.update_package(replace(pkg, package_id=new), allow_drop_blocks=True, names_blank=True)
@@ -795,10 +845,11 @@ class ModelPage(QWidget):
 
     def save_package(self) -> bool:
         """[PKG 저장]·[시편 저장]: 지금 쪽만 저장하고 그 쪽을 쓰는 시험 패널에 알린다(재확정이 필요한 시험이면 안내). 블록
-        모드나 테이프 시편에서 실시간 검사 오류가 있으면 저장하지 않는다(False)."""
+        모드나 시편에서 실시간 검사 오류가 있으면 저장하지 않는다(False)."""
+        ed = self._specimen_editor()
         if self._blocks_on() and self.package_editor.check_now():
             return False
-        if self._tape_side() and not self.coupon_editor.check_now():
+        if ed is not None and not ed.check_now():
             return False
         try:
             self._apply_package()
@@ -812,13 +863,13 @@ class ModelPage(QWidget):
         alias_note, self._alias_note = self._alias_note, ""
         aim_note, self._aim_note = self._aim_note, ""
         # 시험 패널에는 늘 알린다(별칭 기억 실패와 무관하게 시편은 저장됐다)
-        what = "시편" if self._tape_side() else "PKG"
+        what = "시편" if ed is not None else "PKG"
         labels = {key: self.sub_tabs.tabText(i) for key, i in self.tab_index.items() if self._side_of[key] == self._side}
         stale = [labels[key] for key, p in self.test_panels.items() if key in labels and p.package_saved()]
         redo = (f"확정된 시험 레시피와 형상이 달라졌습니다. {'·'.join(stale)}: [미리보기]로 새 {cm.josa(what, '을/를')} 확인한 뒤 "
                 "[시험 레시피 확정]을 다시 누르세요.") if stale else ""
-        if self._tape_side():
-            notes = [redo, *(i.message for i in self.coupon_editor.warnings), *self._missing_note(), alias_note]
+        if ed is not None:
+            notes = [redo, *(i.message for i in ed.warnings), *self._missing_note(), alias_note]
             text = " ".join(t if t.endswith(".") else f"{t}." for t in notes if t)
             say(self.pkg_message, f"시편 저장됨 — {text}" if text else "시편 저장됨", "warning" if text else "success")
             return True
@@ -836,7 +887,7 @@ class ModelPage(QWidget):
 
     def _missing_note(self) -> list[str]:
         """저장은 되지만 해석하기 전에 채워야 할 테이프 값(파괴에너지 II는 공개 값이 없어 처음에 비어 있다)."""
-        tape = self.coupon_editor.saved()
+        tape = self.coupon_editor.saved() if self._tape_side() else None
         empty = self.material_table.empty_columns(tape.tape_material, COH_REQUIRED) if tape is not None else []
         return [f"테이프의 {'·'.join(empty)}가 비어 있습니다. 해석하기 전에 넣으세요."] if empty else []
 
@@ -852,7 +903,7 @@ class ModelPage(QWidget):
         cb.blockSignals(True)
         cb.clear()
         for p in packages:
-            if not is_tape(p):
+            if not is_specimen(p):
                 cb.addItem(f"{p.package_id} · 가져온 모델" if is_imported(p) else p.package_id or NO_ID, p.package_id)
         i = cb.findData(self._pkg_id)
         cb.setCurrentIndex(i if i >= 0 else (0 if cb.count() else -1))
@@ -860,13 +911,13 @@ class ModelPage(QWidget):
 
     def _ask_switch(self, target: str) -> str:
         """미저장 편집을 어떻게 할지 묻는다. target = 바꿔 열 것(PKG ID, 시편, 다른 쪽), 지금 시편을 지우면 `DELETE`."""
-        what, name = ("시편" if self._tape_side() else "PKG"), self._open_name()
+        what, name = ("시편" if self._specimen_side() else "PKG"), self._open_name()
         title, then = (f"{what} 삭제", "삭제할까요?") if target == DELETE else (f"{what} 전환", f"{target}(으)로 바꿀까요?")
         return ask_save(self, title, f"{name} 편집이 저장되지 않았습니다. 저장하고 {then}")
 
     def _open_name(self) -> str:
         """지금 연 것의 이름: "시편 dcb", "PKG pkg_a"."""
-        return f"시편 {self._open_id}" if self._tape_side() else f"PKG {self.package_editor.package_id or NO_ID}"
+        return f"시편 {self._open_id}" if self._specimen_side() else f"PKG {self.package_editor.package_id or NO_ID}"
 
     def select_package(self, package_id: str | None) -> bool:
         """[PKG ▾]: 편집기에 그 PKG를 연다. 미저장 편집이 있으면 저장/버림/취소를 묻는다(취소·저장 실패면 그대로)."""
@@ -904,7 +955,7 @@ class ModelPage(QWidget):
         return True
 
     def unsaved_package(self) -> bool:
-        """시편 설계 탭에 저장 안 한 편집이 있다(PKG의 층·크기, 테이프 시편의 치수, 재료 물성)."""
+        """시편 설계 탭에 저장 안 한 편집이 있다(PKG의 층·크기, 시편의 치수, 재료 물성)."""
         return self._pkg_dirty or bool(getattr(self.material_table, "dirty", False))
 
     def copy_package(self) -> str | None:
@@ -945,7 +996,7 @@ class ModelPage(QWidget):
 
     def _add_package(self, m: Any, pkg: Any, done: str, hint: str = "") -> str | None:
         """새 적층 PKG를 저장하고 연다. 쓸 수 없는 ID면 이유를 보이고 None. `hint` = 대상으로 켠 시험 레시피가 없을 때의 안내."""
-        why = check_package_id(pkg.package_id, {p.package_id for p in m.packages if not is_tape(p)})
+        why = check_package_id(pkg.package_id, {p.package_id for p in m.packages if not is_specimen(p)})
         if why:
             say(self.pkg_message, why, "danger")
             return None
@@ -1000,9 +1051,9 @@ class ModelPage(QWidget):
         """재료 추천 입력: 재료 표의 저장 전 상태(입력 값·분류·PKG·재료·카드·사용자 절대 한계, 가져온 모델 여부)."""
         from ap_pkg_matfit.domain.knowledge.proposal import CardRef
         mt = self.material_table
-        tape = self._tape_side()
-        imported = not tape and self.kind_combo.currentData() == "imported"
-        package = self.coupon_editor.package() if tape else self.package_editor.package() if not imported else None
+        ed = self._specimen_editor()
+        imported = ed is None and self.kind_combo.currentData() == "imported"
+        package = ed.package() if ed is not None else self.package_editor.package() if not imported else None
         cards = {}
         for mat in mt.materials():
             c = mt.card_of(mat)
@@ -1201,12 +1252,13 @@ class ModelPage(QWidget):
             say(self.pkg_message, msg, "danger")
 
     def refresh_materials(self) -> None:
-        """재료 물성 표 행: 적층 = 층 표 재료 키·모델, 가져온 모델 = 연결한 재료 키(모델 자동), 테이프 시편 = 판·테이프."""
+        """재료 물성 표 행: 적층 = 층 표 재료 키·모델, 가져온 모델 = 연결한 재료 키(모델 자동), 시편 = 편집기가 정한 줄."""
         if not hasattr(self, "material_table"):
             return
         defaults = None
-        if self._tape_side():
-            rows, defaults = self.coupon_editor.material_rows(), self._coupon_defaults()
+        ed = self._specimen_editor()
+        if ed is not None:
+            rows, defaults = ed.material_rows(), self._coupon_defaults() if self._tape_side() else ed.material_defaults()
         elif self.kind_combo.currentData() == "imported":
             keys = sorted({lk.material for lk in self.import_panel.links() if lk.mode == "link" and lk.material})
             rows = [(k, "auto") for k in keys]
@@ -1303,7 +1355,7 @@ class ModelPage(QWidget):
 
     def _sync_card_notes(self) -> None:
         """층 표 재료 모델 칸 툴팁: 카드가 연결된 재료 키 = '재료카드 연결: 카드가 모델을 정함'."""
-        if self._tape_side():
+        if self._specimen_side():
             return
         mt = self.material_table
         self.package_editor.set_card_notes({mat: CARD_MODE_TIP for mat in mt.materials()
@@ -1328,7 +1380,7 @@ class ModelPage(QWidget):
     def apply_card(self, material: str, card: CardInfo | None) -> None:
         """표만 바꾼다(PKG 미저장): 값 카드면 값을 채우고 그 재료 층들의 재료 모델을 카드 mode로(층 표 모델 칸),
         원본 카드면 값 칸을 잠근다. None = 직접 입력으로(연결 해제)."""
-        if self._tape_side():
+        if self._specimen_side():
             if self._coupon_card_ok(material, card):
                 self.material_table.apply_card(material, card)
                 self._say_card(material, card)
@@ -1350,11 +1402,15 @@ class ModelPage(QWidget):
 
     def _coupon_card_ok(self, material: str, card: CardInfo | None) -> bool:
         """시편이 쓸 수 있는 카드인가(저장 때와 같은 검사). 못 쓰면 이유를 보인다. 아직 저장하지 않은 재료 이름은 저장할 때 본다."""
-        saved = self.coupon_editor.saved()
-        if card is None or saved is None or material not in (saved.arm_material, saved.tape_material):
+        ed, ps = self._specimen_editor(), self._app.project_service
+        try:
+            saved = ps.load().package(ed.coupon_id) if card is not None and ed.saved() is not None else None
+        except Exception:  # noqa: BLE001 - 읽지 못하면 저장할 때 본다
+            saved = None
+        if saved is None or material not in {la.material for la in saved.layers}:
             return True
         try:
-            self._app.project_service.check_material_card(material, card.card_id)
+            ps.check_material_card(material, card.card_id)
         except Exception as e:  # noqa: BLE001 - 거절 이유를 그대로 보인다
             say(self.pkg_message, f"{material}: {getattr(e, 'message', e)}", "danger")
             return False
@@ -1381,28 +1437,30 @@ class ModelPage(QWidget):
 
     def _load_side(self, m: Any) -> None:
         """시편 설계 탭을 프로젝트 `m`으로 채운다: 쪽 단추, 지금 쪽의 편집기(저장 안 한 편집은 둔다), 재료 표, 그림."""
-        pkgs = [p for p in m.packages if not is_tape(p)]
-        self._has = {"pkg": bool(pkgs), "tape": len(pkgs) < len(m.packages)}
+        pkgs = [p for p in m.packages if not is_specimen(p)]
+        sides = [side_of(p) for p in m.packages if side_of(p) in self._editors]
+        self._has = {"pkg": bool(pkgs), **{s: s in sides for s in self._editors}}
         first, self._no_project = bool(self._no_project), ""
-        if first and self._has["tape"] and not self._has["pkg"]:       # 시편만 있는 프로젝트는 시편 쪽부터
-            self._side = "tape"
-        tape = self._tape_side()
+        if first and sides and not self._has["pkg"]:       # 시편만 있는 프로젝트는 첫 시편의 쪽부터
+            self._side = sides[0]
+        spec = self._specimen_side()
         layered = [p for p in pkgs if is_layered(p)]
         ids = [p.package_id for p in pkgs]
         if self._pkg_id not in ids:          # 고른 PKG가 없으면 첫 적층 PKG(없으면 첫 PKG)
             self._pkg_id = layered[0].package_id if layered else (ids[0] if ids else None)
         self._fill_pkg_combo(m.packages)
-        keep = tape and self._pkg_dirty
-        if keep != self.coupon_editor.reload(m, keep=keep):
-            self._discard()                  # 고치던 시편이 프로젝트에서 사라졌다(밖에서 지움): 남길 편집이 없다
-        if first:
-            self.coupon_editor.show_first()
+        for side, ed in self._editors.items():
+            keep = side == self._side and self._pkg_dirty
+            if keep != ed.reload(m, keep=keep):
+                self._discard()              # 고치던 시편이 프로젝트에서 사라졌다(밖에서 지움): 남길 편집이 없다
+            if first:
+                ed.show_first()
         self._sync_side()
         pick = m.package(self._pkg_id) if self._pkg_id is not None else None
         if self._pkg_dirty:                  # 저장 전 편집은 덮어쓰지 않는다(단계 ① '미저장' 유지)
-            say(self.pkg_message, f"⚠ {'시편' if tape else 'PKG'} 편집이 아직 저장되지 않았습니다 — 화면 값을 그대로 둡니다. "
+            say(self.pkg_message, f"⚠ {'시편' if spec else 'PKG'} 편집이 아직 저장되지 않았습니다 — 화면 값을 그대로 둡니다. "
                                   f"[{self.pkg_save_btn.text()}]을 누르세요.", "warning")
-        elif not tape and (pick is None or is_layered(pick) or not self.package_editor.table.rowCount()):
+        elif not spec and (pick is None or is_layered(pick) or not self.package_editor.table.rowCount()):
             layers = pick is not None and is_layered(pick)
             self._pkg_loading = True
             try:

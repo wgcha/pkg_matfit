@@ -20,7 +20,7 @@ from PySide6.QtWidgets import QLabel, QScrollArea, QVBoxLayout, QWidget
 from ap_pkg_matfit.application.bend_recipes import BLOCK_BEND_WARNING, BendMethod, BendMethodCondition
 from ap_pkg_matfit.application.method_fields import clash_note, merge_edits
 from ap_pkg_matfit.application.recipe_combos import condition_key, condition_method
-from ap_pkg_matfit.domain.geometry import is_layered, is_tape
+from ap_pkg_matfit.domain.geometry import is_layered, is_specimen
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui.bend_diagram import BendDiagram
@@ -130,7 +130,7 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPane
 
     # ================================================================ 대상·새 방법·미리보기 모델
     def takes(self, package: Any) -> bool:
-        return not is_tape(package)
+        return not is_specimen(package)
 
     def default_method(self, method_id: str) -> BendMethod:
         """탭 첫 시험·기본 지그·기본 메쉬, 조건 front 하나, 적층 PKG 전부 적용."""

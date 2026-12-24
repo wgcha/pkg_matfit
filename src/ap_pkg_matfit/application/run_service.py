@@ -160,6 +160,15 @@ class RunService:
             return None
         return self._knowledge.basis_for(project)
 
+    def _rate_starts(self, project) -> dict:  # noqa: ANN001
+        """분류된 재료의 속도 항 참고값(`KnowledgeService.rate_starts`). 속도 항을 찾는 계획에만 쓰인다."""
+        if self._knowledge is None or not project.material_families:
+            return {}
+        try:
+            return self._knowledge.rate_starts(project)
+        except MatfitError:
+            return {}
+
     def _profile(self, recipe: RecipeSpec, profile_id: str | None) -> ExecutionProfile:
         # 설계서 §6: 프로그램 기본(build_app profile) → 프로젝트 기본 → 레시피 → 실행 요청의 명시적 오버라이드.
         # 머신 프로필 값·안전 한도는 카탈로그가 프로필 해석 때 적용한다.
@@ -180,7 +189,7 @@ class RunService:
         project = self._projects.load()
         services = getattr(self._links, "services", None) or {}
         compiler = RecipeCompiler(self._registry, project, self._catalog, self._files, services,
-                                  knowledge=self._basis(project))
+                                  knowledge=self._basis(project), rate_starts=self._rate_starts(project))
         plan = compiler.compile(recipe, profile, recipe_sha256=sha, mode=request.mode, case_ids=request.case_ids)
         self._last_warnings = compiler.warnings
         verify = self._verify_profile(profile, request)
@@ -531,7 +540,7 @@ class RunService:
         services = getattr(self._links, "services", None) or {}
         project = self._projects.load()
         compiler = RecipeCompiler(self._registry, project, self._catalog, self._files, services,
-                                  knowledge=self._basis(project))
+                                  knowledge=self._basis(project), rate_starts=self._rate_starts(project))
         plan = compiler.compile(recipe, profile, recipe_sha256=sha, mode="recipe")
         self._last_warnings = compiler.warnings
         verify = self._verify_profile(profile, RunRequest("recipe", recipe_path))

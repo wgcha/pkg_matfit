@@ -63,9 +63,9 @@ grep으로 세고(`is_tape(`·`TAPE_TESTS`·`IMPORTED_TESTS`·`package_test_issu
 | 같은 파일 843 `update_package` | `what = "시편" if is_tape` | `is_specimen`으로(C1) |
 | 같은 파일 875·881~886 `delete_package` | 테이프 시편만 지움, 탭 이름 "테이프 정적" | 875를 `is_specimen`으로, 881 앞에 압축 시편이면 "압축 탭의 대상 시편에서 먼저 끄세요"로 거절하는 두 줄(C1) |
 | 같은 파일 1202 `fit_key_options` | `package_id`가 없으면 테이프 시편을 뺀다 | `not is_specimen(p)`(같은 재료 이름의 PKG 모드가 "plastic"으로 덮이지 않게)(C1) |
-| `ui/pages/model_page.py` 57 `SIDES`, 78~80 `tab_side`, 155 `_has`, 181~183 종류 콤보, 205~218 쪽 단추, 367~369 `_tape_side()`(22곳에서 씀), 376~384 `_sync_side` | PKG \| 테이프 시편 두 쪽 | 셋째 쪽 "압축 시편"(§9.1)(C2) |
+| `ui/pages/model_page.py` 57 `SIDES`, 78~80 `tab_side`, 155 `_has`, 181~183 종류 콤보, 205~218 쪽 단추, 367~369 `_tape_side()`(22곳에서 씀), 376~384 `_sync_side` | PKG \| 테이프 시편 두 쪽 | 셋째 쪽 "압축 시편"(§9.1)(C2). 구현: 편집기·미리보기를 쪽 이름 사전(`_editors`·`_previews`)에 두고, `_tape_side()`는 테이프 전용 갈래(카드·빠진 재료 안내·기본 재료)에만 남겼다. `side_of(package)`, `tab_side`의 압축 갈래(시험이 모두 `COMPRESSION_TESTS`면 "compression")도 C2에서 했다 |
 | 같은 파일 532·709·783·1217 | `is_tape`로 PKG 목록을 거름 | `is_specimen`(C2) |
-| `ui/pages/method_panel.py` 133, `chit_panel.py` 461 `takes` | `not is_tape(package)` | `not is_specimen(package)`(C3) |
+| `ui/pages/method_panel.py` 133, `chit_panel.py` 461 `takes` | `not is_tape(package)` | `not is_specimen(package)`(C2에서 함: 압축 시편이 3점굽힘·소형충격 대상 목록에 끼지 않게) |
 | `ui/pages/combo_tabs.py` 45 `package_makeup` | DCB·ENF | 압축 시편이면 모양 이름(원기둥·직육면체·원뿔대)(C2) |
 | `ui/pages/stage_page.py` 250~266·334·355·412 | 테이프 단계면 테이프 시편만 | 압축 단계는 `package_test_issue(p, test) is None`인 것만. 테이프·PKG 줄은 글자 그대로(C3) |
 | `ui/pages/verify_plan.py` 308~309, `application/verify_service.py` 199·222 | 테이프 시편·테이프 시험 제외 | `is_specimen`·`COMPRESSION_TESTS`도 뺀다(가상검증 범위 밖)(C3) |
@@ -73,7 +73,7 @@ grep으로 세고(`is_tape(`·`TAPE_TESTS`·`IMPORTED_TESTS`·`package_test_issu
 | `ui/run_data.py` 402 `is_tape_run` | 테이프 실행 카드 | 그대로 둔다: 압축은 PKG와 같은 F–δ 카드 |
 | `ui/fit_keys.py` 35~50 `identifiability_warning` | 정적이면 "정적 굽힘으로는 …" | `kind.family == "compression"` 갈래(§9.3)(C3) |
 | `agent/tools/plan.py` 288 `bounds_set` | 테이프 시편 재료를 후보에 넣는다 | 그대로 됨: 압축 재료 키는 PKG와 같은 이름 규칙 |
-| `ui/pages/material_table.py` 96~114 `VIEWS` | "pkg"·"tape" 보기 | "compression" 보기 하나(§9.1)(C2) |
+| `ui/pages/material_table.py` 96~114 `VIEWS` | "pkg"·"tape" 보기 | "compression" 보기 하나(§9.1)(C2). 1002의 `view == "tape"`는 `view != "pkg"`로(시편 보기는 고치지 않은 기준값을 그대로 보인다) |
 | `application/plan_builder.py` 211~213, `fit_advisor.py` 499·515 | 테이프 전용 | 그대로 둔다 |
 
 **시험 종류 등록·목록 고정**
@@ -321,41 +321,60 @@ C4(T3 PR A 병합 뒤 — `chit_mesh`·`chit_deck` 도우미가 옮겨지는 중
 
 ### 9.1 시편 설계 탭 [PKG | 테이프 시편 | 압축 시편](C2)
 
-- `SIDES`에 `"compression": "압축 시편"`, `TAPE_HINT`(58) 다음에 `COMPRESSION_HINT = "원기둥·직육면체·원뿔대 시편의 치수와 재료를 정합니다."`. `_has`에 `"compression"`.
-- 쪽 단추 줄: 지금 쪽이 PKG가 아니거나 저장된 시편이 한 종류라도 있으면 보이고, 단추는 PKG + (저장된 것이 있거나 지금 보는) 시편 쪽만 보인다. 그래서 PKG만 있는 프로젝트는 줄이 없고, 테이프만 있는 프로젝트는 지금처럼 [PKG | 테이프 시편]이다.
-- 종류 콤보(181~183) 넷째 항목 "압축 시편(원기둥·직육면체·원뿔대)": 고르면 압축 쪽을 연다(값은 앞의 것으로 되돌림, 테이프와 같음). 압축 시편을 받는 시험이 카탈로그에 있을 때만 넣는다(`tab_side`가 "compression"인 탭이 있을 때). 그래서 C2만 병합되면 화면이 그대로다.
-- `_tape_side()` 22곳: 첫 커밋에서 "시편 쪽인가"(`_specimen_side()`)와 "지금 시편 편집기"(`_specimen_editor()` → `CouponEditor` 또는 `CompressionEditor`)로 나누기만 한다(테이프 화면 픽셀 불변). 둘째 커밋에서 압축 쪽을 더한다. `CompressionEditor`는 `CouponEditor`와 같은 신호·메서드(`edited`·`checked`·`materials_changed`·`opened`·`focused`, `coupon_id`·`saved`·`package`·`material_rows`·`sync_materials`·`reload`·`ids`·`show_first`·`check_now`·`tell`·`select_coupon`·`new/copy/delete_coupon`)를 가진다.
-- `ui/pages/compression_editor.py`(새): 시편 ID 콤보·[새 시편]·[복사]·[삭제]·[시편 저장](테이프와 같은 줄), 모양 콤보(원기둥·직육면체·원뿔대), 치수 칸은 그 모양의 `SHAPE_SIZES`만 보임(높이 H, 지름 D 또는 아랫면 지름 D아래, 윗면 지름 D위, 길이 L, 폭 W), 재료 이름 칸, 검사 글. 재료 표는 공용 `MaterialTable`을 `set_view("compression")`으로.
-- `MaterialTable.VIEWS["compression"]`: 늘 보이는 열 ρ·ν·E(static_e)·σy·Etan, 체크 칸 "경화식 열 보기"(HARDENING), 저장 단추 "시편 저장", 안내 "칸을 두 번 눌러 초기값(기준값)을 고치고 [시편 저장]을 누르면 저장됩니다. 경화식을 쓰면 Etan은 비웁니다."
-- `ui/compression_diagram.py` `CompressionDiagram(VariableDiagram)`: 옆에서 본 면 + 위에서 본 면, 칸 포커스 → 그 치수선 빨강. 1280 × 720에서 잘리지 않는다.
+- `SIDES`에 `"compression": "압축 시편"`, `TAPE_HINT` 다음에 `COMPRESSION_HINT = "원기둥·직육면체·원뿔대 시편의 치수와 재료를 정합니다."`. `_has`는 `{"pkg": …, **{쪽: … for 쪽 in _editors}}`.
+- 압축 쪽(편집기·미리보기·[압축 시편] 단추·종류 콤보 항목)은 `tab_side`가 "compression"인 시험 탭이 카탈로그에 있을 때만 만든다. 그래서 C1·C2만 병합되면 화면이 그대로이고, 시험은 등록 고정 장치(`tests/conftest.py`의 `compression`)로 켠다.
+- 쪽 단추 줄: 지금 쪽이 PKG가 아니거나 저장된 시편이 한 종류라도 있으면 보이고, 단추는 PKG + (저장된 것이 있거나 지금 보는) 시편 쪽만 보인다. 그래서 PKG만 있는 프로젝트는 줄이 없고, 테이프만 있는 프로젝트는 지금처럼 [PKG | 테이프 시편]이다. 압축 시편만 있는 프로젝트는 처음 열 때 압축 쪽이 열린다.
+- 종류 콤보 항목 "압축 시편(원기둥·직육면체·원뿔대)": 고르면 압축 쪽을 연다(값은 앞의 것으로 되돌림, 테이프와 같음).
+- `_tape_side()`: 첫 커밋에서 "시편 쪽인가"(`_specimen_side()`)와 "지금 시편 편집기"(`_specimen_editor()` → `CouponEditor` 또는 `CompressionEditor`)로 나누기만 했다(테이프 화면 픽셀 불변). 둘째 커밋에서 압축 쪽을 더했다. `CompressionEditor`는 `CouponEditor`와 같은 신호·메서드(`edited`·`checked`·`materials_changed`·`opened`·`focused`, `coupon_id`·`saved`·`coupon`·`package`·`material_rows`·`sync_materials`·`reload`·`ids`·`show_first`·`check_now`·`tell`·`select_coupon`·`new/copy/delete_coupon`·`errors`·`warnings`, 걸이 `leave`·`unsaved`·`created`·`confirm_delete`)를 가진다. 저장은 페이지의 [시편 저장](`pkg_save_btn`) 하나를 함께 쓴다.
+- `ui/pages/compression_editor.py`(새): 줄 순서는 테이프와 같다 — 시편(ID 콤보·새 ID 칸·[새로 만들기]·[복사]·[삭제]), 모양 콤보(원기둥·직육면체·원뿔대(위·아래 지름이 다름))와 한 줄 안내, 치수(그 모양의 `SHAPE_SIZES` 칸만: 높이 H, 지름 D 또는 아랫면 지름, 윗면 지름, 길이 L, 폭 W), 재료 이름, 같은 재료를 쓰는 다른 시편 글, 실물 모델 안내, 검사 글(오류는 빨강·저장 막음, 경고는 주황 — PKG·테이프와 같은 틀).
+  - 모양 콤보는 열린 시편을 고치는 칸이다(저장 전까지 "저장 안 됨"). 시편이 없으면 [새로 만들기]가 만들 모양만 고른다. [새로 만들기]는 지금 보이는 모양으로 만들고, 재료는 열린 시편의 재료를 잇는다(처음이면 `metal`, 교과서 금속 기준값). 저장 안 한 고침이 있으면 테이프와 같이 저장·버리기·취소를 묻는다.
+  - 실물 모델 안내(C4 전 임시 글): "실물 모델(.k)은 PKG 쪽 '상세 모델 가져오기'로 가져옵니다. 압축 시험에서 고르는 기능은 준비 중입니다." C4에서 §8 글로 바꾼다.
+  - 재료 표는 공용 `MaterialTable`을 `set_view("compression")`으로.
+- `MaterialTable.VIEWS["compression"]`: 늘 보이는 열 ρ·ν·E(static_e)·σy·Etan, 체크 칸 "경화식·동적 계수 열 보기"(dynamic_e + HARDENING, 기본 꺼짐), 저장 단추 "시편 저장", 빈 글 "시편 재료가 없습니다.", 안내 "칸을 두 번 눌러 초기값(기준값)을 고치고 [시편 저장]을 누르면 저장됩니다. 기울임 흐린 값은 기본값입니다. 경화식(Swift·HS)을 쓰면 Etan은 비웁니다."
+- `ui/compression_diagram.py` `CompressionDiagram(VariableDiagram)`: 위 칸 옆에서 본 면(사다리꼴·직사각형, 둥근 시편은 가운데 축), 아래 칸 위에서 본 면(원·직사각형; 원뿔대는 윗면이 넓으면 가려진 아랫면을 점선으로). 두 면은 같은 축척. 칸 포커스 → 그 치수선·글 빨강, 그림 아래에 그 칸 설명과 현재 값(모양은 짧은 이름). 1280 × 720에서 세 모양 모두 잘리지 않는다.
+- 다른 탭 목록: `combo_tabs.package_makeup`은 압축 시편의 모양 이름을 보이고, 3점굽힘·소형충격 대상(`takes`)과 PKG 콤보에서는 압축 시편을 뺀다.
+- C2에서 화면이 쓰는 압축 모듈은 `domain.compression_spec` 하나다(`tests/unit/test_compression_independence.py`가 지킨다). 레시피·서비스는 C3에서 쓴다.
 
-### 9.2 압축 탭(C3)
+### 9.2 압축 탭(C3, 구현)
 
-- `ui/pages/compression_panel.py` `CompressionPanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame)`: `TapePanel`과 같은 뼈대. 단계 표시줄 = `combo_model.step_titles("시편")`("① 시험 조건", "② 대상 시편 검사", "③ 시편별 확정")로 테이프와 같다(조정자 글의 "① PKG · ② 미리보기·검사 · ③ 시험 레시피 확정"은 조합 없는 옛 틀 `recipe_steps.TITLES`다). 하위 탭: 지그·치수 | 케이스별 하중 | 대상 시편 | 시편별 확정 현황. `takes(pkg) = package_test_issue(pkg, COMPRESSION_STATIC.test_id) is None`.
-- `ui/pages/compression_jig_editor.py` `CompressionJigEditor`: "평판↔시편 마찰" `FrictionBox`(기본 μs 0.1), "요소 크기 [mm]" 칸 하나. 평판 크기는 자동이라 칸이 없고 그림에 "평판: 시편의 2배, 자동"으로 적는다. 지그 그림은 `CompressionDiagram`에 평판을 더한 보기를 쓴다(새 그림 클래스 없음).
-- `EMPTY_TEXT`: "압축 시편이 없습니다 — 시편 설계 탭에서 [압축 시편]을 만드세요". `CHECK_LABELS`: 야코비안(Jacobian) 양수, 요소 길이 비, 평판 간격, 평판 여유.
-- `model_page.py`: `PANEL_FACTORIES["compression"] = CompressionPanel` 한 줄, `tab_side`에 압축 갈래 한 줄(그래서 `_pkg_hint` 글은 그대로다), 머리 주석 9("새 인장·압축 …" 공용 지그 패널)를 고친다.
+- `ui/pages/compression_panel.py` `CompressionPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPanelFrame)`: `TapePanel`과 같은 뼈대. 단계 표시줄 = `combo_model.step_titles("시편")`("① 시험 조건", "② 대상 시편 검사", "③ 시편별 확정")로 테이프와 같다. 하위 탭: 지그·치수 | 케이스별 하중 | 대상 시편 | 시편별 확정 현황. `takes(pkg) = package_test_issue(pkg, COMPRESSION_STATIC.test_id) is None`(PKG는 대상에 없다). 왼쪽 카드 최소 폭 `LEFT_WIDTH = 680`(1280 폭에서 하중 표 8열이 가로 스크롤 없이 보이게, 테이프 고속 705와 같은 방식 `split.widget(0).setMinimumWidth`).
+- 시편이 없을 때: 공용 `MethodFlow` 안내(②가 "시편 없음", `DESIGN_HINT` "시편 설계 탭에서 압축 시편(원기둥·직육면체·원뿔대)을 만드세요", 누르면 시편 설계 탭)를 테이프와 똑같이 쓴다. 압축만의 단계 덮어쓰기는 두지 않는다(①은 시험 조건이 저장되면 이미 끝난 단계라 안내 자리가 아니다). `EMPTY_TEXT` "압축 시편이 없습니다. 시편 설계 탭에서 [압축 시편]을 만드세요."
+- `ui/pages/compression_jig_editor.py` `CompressionJigEditor`: "평판↔시편 마찰" `FrictionBox`(기본 μs 0.1), 메쉬 "요소 크기 [mm]" 칸 하나와 평판 설명 한 단락(평판은 움직이지 않는 아래 평판과 내려오는 위 평판, 크기는 시편 바닥 큰 쪽의 2배로 자동, 속도·질량·방식은 '케이스별 하중' 탭). 지그 그림은 `CompressionDiagram`의 평판 보기(옆에서 본 평판·시편: μs·요소 크기·"속도 v · 질량 m (케이스별 하중)" 화살표, 위에서 본 평판: "평판: 시편의 2배, 자동"). 새 그림 클래스는 없다.
+- 메쉬 검사 이름(`CHECK_LABELS`, 일반 말): `jacobian_positive` "요소 찌그러짐 없음", `aspect_ratio` "요소 길이 비", `platen_gap` "평판·시편 틈", `platen_margin` "평판 여유". 3D 범례는 "시편(<재료>)"·"평판(위·아래)".
+- 케이스별 하중(`CaseLoadTable(combo=True, modes=...)`): 8열 케이스 · 조건 · 시편 · 방식 · 속도 [mm/s] · 질량 [g] · 종료 시간 [s] · Time step [s], 열 폭 상한 `LOAD_CAPS`. 방식 칸 글은 두 설명서 이름에 함께 든 말("압축")을 뺀 "준정적"·"충격"이고 말풍선에 전체 이름을 적는다(§16.10 구현 메모). 표 아래 안내 `LOAD_HINT`에 두 방식의 뜻·종료 시간 식·Time step을 적는다.
+- `model_page.py`: `PANEL_FACTORIES["compression"] = CompressionPanel`. 열린 프로젝트가 없는 창에서도 `_has`가 모든 쪽(`SIDES`)을 갖게 고쳤다(C2에서 남은 KeyError).
 
 ### 9.3 변수 고르기(`ui/fit_keys.py`)
 
-`kind.family == "compression"` 갈래: `static_e` "크로스헤드 변위면 장비가 휜 양이 섞여 탄성계수가 작게 나옵니다(신율계 데이터 권장)", 속도·파손 키 "정적 압축으로는 변형률 속도·파손 변수를 정할 수 없음", 경화 키 "압축 하중이 항복을 넘어야 정해지고, 마찰이 크면 경화가 크게 보임". 기본 체크는 `fit_keys` 그대로(§14 질문 1).
+`kind.family == "compression"` 갈래(구현): 준정적(`rate == "static"`)은 `static_e` "크로스헤드 변위면 장비가 휜 양이 섞여 탄성계수가 작게 나옵니다(신율계 데이터 권장)", 속도·파손 키 "정적 압축으로는 변형률 속도·파손 변수를 정할 수 없음", 경화 키 "압축 하중이 항복을 넘어야 정해지고, 마찰이 크면 경화가 크게 보임". 충격은 `dynamic_e` "충격 압축의 처음 기울기는 하중계 떨림이 섞여 탄성계수를 정하기 어렵습니다"(§16.10). 시험 ID로 가르지 않고 설명서의 계열·속도로 가른다. 기본 체크는 `fit_keys` 그대로(§14 질문 1).
 
 ### 9.4 4~6번
 
-- 4번 시험 고르기에 "압축" 한 줄(설명서에서 자동). 압축 단계의 대상 목록은 §2의 `stage_page.py` 처리.
-- 6번 결과는 PKG와 같은 F–δ 카드다. 공칭 응력–변형률(F/A₀, δ/H) 보기는 제안만 한다(다음 단계).
+- 4번 시험 고르기에 "준정적 압축"·"충격 압축"(설명서에서 자동). `stage_page.py`: 케이스·변수 고르기 창의 대상 목록은 압축 시험이면 `package_test_issue`가 받는 시편만, 테이프면 테이프 시편만, 나머지는 PKG만(`same_kind`로 단계 사이 섞임을 판정, 섞인 계획 글은 `mixed_text`). 단계 기본 목적·게이트는 설명서에서.
+- 3번: 압축 케이스는 시편 케이스로 묶이고(`is_specimen`) 이름은 "시편", 표 열 폭은 테이프와 같은 `TAPE_CAPS`("준정적 압축"이 `CASE_CAPS` 82에서 잘려서). 데이터 안내는 설명서 `data_note`.
+- 5번 가상검증(`verify_service`·`verify_plan`): 압축 케이스는 테이프처럼 가상검증 대상에서 빠지고, 빠진 까닭 글과 PKG 콤보 이름에 "압축 시편"이 나온다.
+- 6번 결과는 PKG와 같은 F–δ 카드(충격은 F–t). 공칭 응력–변형률(F/A₀, δ/H) 보기는 제안만 한다(다음 단계).
 
 ## 10. 라이브러리·템플릿·도움말·CLI(C3)
 
-- 라이브러리: `CompressionLibraryKind`(`TapeLibraryKind`를 본뜸, 지그·마찰·메쉬만 저장), `RECIPE_LIBRARY_KINDS` 끝에 하나, `VALUE_LABELS["compression"]`, `builtin.yaml`에 `compression_std`(μs 0.1, size 0.5, 속도 100 mm/s).
-- 템플릿 `compression_static` "압축 탄소성 피팅(원기둥·직육면체)": 시편 둘(원기둥 D10·H10, 직육면체 10 × 10 × 15, 같은 재료 `metal`), 케이스 둘(Mock 가짜 곡선), 단계 하나(static_e·sigma_y·etan), 실행 프로필 `mock_test`, 최적화 `adaptive_lhs@3` 평가 40회 안팎. 되찾기 기준(가정): 가짜 곡선을 만든 값에서 σy·Etan 5 % 안, E 10 % 안. C3에서 재서 문서에 적는다. 기존 템플릿 바이트(`v2_template_bytes.json`)는 그대로.
-- 도움말(`stage24-help.md` 규칙): `features.yaml`에 `ModelPage.side_buttons.compression`, `CompressionEditor.{shape,height,diameter,top_diameter,length,width,material,new_btn,copy_btn,delete_btn,save_btn}`, `CompressionJigEditor.{friction,mesh_size}`, 공용 id 목록(`load_save_btn`·`check_table`·`issue_*`)에 `CompressionPanel.*`. `guide.yaml`에 압축 한 단락(하중·변위 위치, 마찰, 많이 누를 때). `changelog.yaml` 맨 위에 "- 추가: 압축 시험(위·아래 평판, 마찰) — 원기둥·직육면체·원뿔대 시편, 가져온 상세 모델(.k)은 C4 병합 때 한 줄 더".
+- 라이브러리(구현): `CompressionLibraryKind`(`TapeLibraryKind`를 본뜸, 본문은 `jig`(마찰·메쉬)뿐 — 속도·질량은 케이스 몫이라 실리지 않는다), `RECIPE_LIBRARY_KINDS` 끝에 하나, 목록의 "시험" 글 "압축(준정적·충격)"(한 레시피를 두 방식이 같이 쓴다), `VALUE_LABELS["compression"]`(`METHOD_RULES` 이름과 같은 표), `builtin.yaml`에 `compression_std`(μs 0.1, 요소 0.5 mm). 속도 100 mm/s는 레시피가 아니라 설명서의 케이스 하중 처음 값이다.
+- 템플릿(구현) `compression_static` "압축 경화 곡선 피팅(준정적)": 원기둥 하나 `cyl_demo`(D10·H10 mm, 재료 `al` — 교과서 알루미늄 E 70 GPa·ν 0.33·ρ 2.7 g/cm³), 확정한 시험 레시피 `comp_std--cyl_demo`, 케이스 둘 — `cyl_1` 준정적 100 mm/s에 Mock 가짜 곡선(끝 변위 0.5 mm), `cyl_impact` 충격(설명서 처음 하중, 데이터 없음, 계획에 없음 — 방식 칸의 예시), 단계 하나 `compression_fit`(σy·Etan, 시작값 200·1000 MPa, 자동 범위 ×0.5~×2), 실행 프로필 `mock_test`, `adaptive_lhs@3` 평가 60회(seed 7). E는 찾지 않는다(크로스헤드 변위에는 장비 휨이 섞이고 §9.3·전문가 문서 §4, 기준값 70 GPa를 쓴다).
+- 끝 변위 0.5 mm(높이 10의 5 %)를 고른 까닭: Mock 곡선에는 장비 휨이 없어 탄성 구간이 아주 짧고, `stiffness` 지표는 최대 하중의 20 % 아래 밴드 점이 3개 이상 있어야 잰다. 0.5 mm면 201점 밴드에서 그 조건을 넘고(약 7 % 변형률이 한계), 1 mm 이상이면 `stiffness`가 판정 불가가 된다(§14.3).
+- 되찾기(Mock, 잰 값 — 가짜 곡선 σy 250·Etan 700 MPa): 평가 40회 σy −4.6 %·Etan +34 %, **60회 σy −1.0 %·Etan +0.2 %(채택)**, 80회 σy +2.8 %·Etan −25.6 %. 5 % 변형률까지는 경화 기울기가 약하게 정해져(전문가 문서 §1: Etan은 10 % 넘게 눌러야 잘 정해진다) 평가 수에 따라 Etan이 크게 흔들린다. 시험 기준은 σy 5 %·Etan 30 %(`tests/integration/test_compression_template.py`, `tests/ui/test_compression_flow.py`). 기존 템플릿 바이트(`v2_template_bytes.json`)는 그대로.
+- 도움말(`stage24-help.md` 규칙): `features.yaml`에 `ModelPage.side_buttons.compression`, `CompressionEditor.{coupon_combo,new_id_edit,new_btn,copy_btn,delete_btn,shape_combo,height_spin,diameter_spin,top_diameter_spin,length_spin,width_spin,material_edit}`(C2에서 함, 저장은 공용 `ModelPage.pkg_save_btn`), `CompressionJigEditor.{friction,size_spin}`(구현 이름), 새 케이스의 방식 `CaseLoadTable.new_test`, 공용 id 목록(`load_save_btn`·`check_table`·`issue_*`)에 `CompressionPanel.*`. `guide.yaml`에 압축 한 단락(하중·변위 위치, 마찰, 많이 누를 때). `changelog.yaml` 맨 위에 "- 추가: 압축 시험(위·아래 평판, 마찰) — 원기둥·직육면체·원뿔대 시편, 가져온 상세 모델(.k)은 C4 병합 때 한 줄 더". C2는 같은 묶음에 시편 설계 탭 한 줄("- 추가: 시편 설계 탭에 압축 시편 — … (압축 시험 탭과 함께 켜짐)")을 먼저 넣었다. C3는 그 줄을 그대로 두고 새 판 "2026.12.25"(제목 "압축 시험")에 압축 시험 한 줄을 넣었다(준정적·충격 방식, 예시 템플릿·기본 레시피, LS-DYNA 확인 전). `guide.yaml`의 템플릿 문장에 '압축 경화 곡선 피팅(준정적)'을 넣었다.
 - CLI: 연결 종류가 `RECIPE_LINKS`에서 오므로 고칠 곳 없음.
 
 ## 11. 에이전트 도구
 
-- C2: `package_get`이 압축 시편에 `compression` 칸(모양·치수·재료)을 낸다(`agent/tools/model.py` 186~207, `_compression_row`). `package_patch`가 `compression` 객체를 받는다(`_COMPRESSION_ITEM` 스키마: `shape` enum 셋, 치수 칸, `material`, 준 칸만 바뀜; 압축 시편이 아니면 "PKG <id>는 압축 시편이 아닙니다"). 스키마 모양이 바뀌므로 `TOOLSET_VERSION` 마이너 하나(지금 0.11.0 → 병합 때의 다음 마이너), 스냅숏 `tests/fixtures/agent_toolset_snapshot.json`과 호환 시험을 고친다. 도구 수 51은 그대로.
-- C3: `method_get`·`method_patch`·`case_add`는 `METHOD_RULES`의 `_compression_rules()`(칸 `friction_static`·`friction_dynamic`·`friction_decay`·`mesh.size_mm`, 한계 §4.1)로 다룬다. `model_preview`는 `generate_combo`로 그대로 된다. 설명 글(`model.py` 505·562, `recipe_library.py` 109)에 "compression 압축". 설명만 바뀌면 버전 그대로이고(`agent/compat.py`가 설명을 모양 비교에서 뺌), 스키마 모양이 바뀌면 마이너 하나 더.
+C3b에서 구현했다(`TOOLSET_VERSION` 0.13.0, 도구 수 51·필수 묶음 그대로, 스냅숏 `tests/fixtures/agent_toolset_snapshot.json`, 호환 시험 `unit/test_agent_compat.py::test_compression_added_only_optional_fields_in_0_13_0`).
+
+- `package_get`: 압축 시편(kind `compression`)에 `compression{shape, 그 모양이 쓰는 치수만(height_mm·diameter_mm·length_mm·width_mm·top_diameter_mm 중), material}`(`agent/tools/model.py` `_compression_row`). 마찰·요소 크기는 시험 레시피라 `method_get kind compression`으로 읽는다.
+- `package_patch`: 선택 칸 `compression`(`_COMPRESSION_ITEM`: `shape` enum 셋, 치수 칸, `material`, 준 칸만 바뀜). 모양을 바꾸면 새 모양이 쓰지 않는 칸은 처음 값(`compression_package`). 압축 시편이 아닌 PKG에 주면 "PKG <id>는 압축 시편이 아닙니다", 압축 시편에 층·블록·테이프 칸을 주면 "압축 시편은 compression 칸으로 고칩니다", 치수 ≤ 0·모르는 모양은 INVALID_INPUT(아무것도 쓰지 않음). 결과에 `warnings`(화면 시편 설계 탭과 같은 `specimen_warnings`, 예: 낮은 H/D). 분류된 재료 이름 바꾸기 거절(`MATERIAL_CLASSIFIED`)은 `compression.material`에도 걸린다.
+- `method_get`·`method_patch`: C3a의 `METHOD_RULES` `_compression_rules()`(평판 마찰 μs·μd·DC, `jig.mesh.size_mm`, 한계 §4.1)로 이미 된다 — 코드 변경 없음, 시험만 더함.
+- `case_add`: 선택 칸 `test`(케이스마다 방식을 고르는 연결만: `compression.static@1` 처음 값·`compression.impact@1`, `RecipeLink.retarget`), `velocity_mm_s`(> 0), `mass_g`(> 0, 질량 칸이 있는 충격만 — 준정적에 주면 INVALID_INPUT `mass_g`). 모두 `_undo_on_error` 안이라 하나라도 틀리면 프로젝트·방법 파일이 그대로다.
+- 속도 고르기: 테이프 고속이 쓰는 도구 그대로(`plan_draft`·`plan_validate`·`fit_key_options`). `fit_key_options`에 선택 칸 `test`(주면 그 시험의 `rate_params` cs_c·cs_p를 기준값이 없어도 후보로 낸다)와 role enum `joint`(함께 맞춤 단계, §17.13). `plan_draft` 설명에 충격 압축 규칙 한 문장, `cases` 설명에 "충격 압축은 lock_from이 없으면 가장 빠른 속도만, material_keys에 cs_c가 있으면 모든 속도"(`plan_builder._draft_cases`).
+- 합격 기준은 사람만 바꾼다(`plan_draft` 입력에 gate·objective가 없음) — 그대로.
+- 설명 글: 종류 설명(`model_preview`·`combo_status`·`recipe_library_list`)에 "compression 압축". OpenAI 함수 설명 1024자 한도 때문에 `package_get`·`plan_draft` 설명을 줄였다(1022·1008자).
 - 시편을 만드는 도구는 만들지 않는다(27c와 같음: 사람이 시편 설계 탭에서 만든다).
 
 ## 12. T3 브랜치와 겹치는 공용 파일
@@ -394,8 +413,9 @@ C1·C2는 혼자 병합돼도 화면에 압축이 나타나지 않는다(C2의 �
 | **C1 백엔드(숨김)** | `domain/compression_spec.py`*·`compression_mesh.py`*·`compression_case.py`*, `plugins/test_types/compression_static.py`*, `application/compression_recipes.py`*, `lsdyna/compression_deck.py`*, 프로필 json 2*, `tools/compression_decks.py`*; `package_import.py`, `geometry.py`, `chit_spec.py`, `test_kinds.py`(정의만), `recipe_compiler.py`, `recipe_links.py`, `project_service.py`, `deck.py`, `mock.py`, `bootstrap.py`(서비스) — 약 20 | `unit/test_compression_spec.py`, `test_compression_mesh.py`, `test_compression_deck.py`, `test_compression_case.py`, `test_compression_kind.py`, `test_compression_independence.py`; `integration/test_compression_recipes.py`, `test_compression_run.py`, `test_compression_solver.py` — 9 | `unit/test_legacy_goldens.py`, `test_legacy_chit_goldens.py`, `test_recipe_compiler.py`, `test_tape_*.py` 전부(특히 `test_tape_deck.py`·`test_tape_coupon.py`·`test_tape_static_kind.py`·`test_tape_independence.py`), `test_package_kind_rules.py`(ALLOWED 한 줄), `test_layering.py`, `test_module_independence.py`, `test_test_kinds.py`; `integration/test_nondefault_snapshot.py`, `test_knowledge_hash_invariance.py`, `test_tape_run.py`, `test_tape_*.py` 전부 | 저장·해시(모양별 쓰는 칸만)·`cleaned` 왕복, 짝 표(§3.4) 전 칸, 세 모양 메쉬 검사 통과·요소 수 어림 ±10 %, 덱 = `tools/compression_decks.py` 결과와 같은 바이트(두 번 만들어도 같음), 채널 부호, 컴파일 검사 네 글, Mock 피팅 → 합격 → 확정 → 발행(등록 고정 장치), 섞인 계획 거절, PKG·테이프 저장 파일·계획 해시·덱 golden 불변, `python3.11 tools/ci/check_syntax.py` 통과(이 도구는 저장소에 있다 — C1 확인) |
 | **C1b 충격 압축(숨김, §16)** | `plugins/test_types/compression_impact.py`*, 프로필 json 2*; `test_kinds.py`(정의·준정적 표시 이름), `geometry.py`(`COMPRESSION_TESTS`), `compression_case.py`, `compression_deck.py`, `mock.py`(`_mapping` 한 줄 + 압축 함수), `compression_recipes.py`, `recipe_links.py`(`per_case_test`·`retarget`), `project_service.py`(`set_case_test`), `bootstrap.py`(등록 두 줄), `tools/compression_decks.py`, `tests/fixtures/compression.py`, 구현 때 더한 `compression_static.py`(질량 함수를 도메인에서 가져옴) — 새 4·고침 14. 화면은 C3(§16.10) | `unit/test_compression_impact_kind.py`, `test_compression_impact_case.py`, `test_compression_impact_deck.py`; `integration/test_compression_impact_run.py`, `test_compression_impact_solver.py` — 5 | C1 목록 + C1 압축 시험 9개, `unit/test_mock_chit.py`·`test_mock_solver.py`·`test_lsdyna_chit_deck.py`·`test_gpu_chit_output.py`, `integration/test_project_editing.py`. 고치는 것은 `unit/test_compression_kind.py` 41(표시 이름)과 `test_compression_independence.py`(§16.12) | §16.12: 흐름 A(정적 → 확정 → 충격)·흐름 B(충격만) Mock 끝까지, 한 확정본에 두 방식, 방식 바꾸기, 종료 시간 1.5 × 데이터 길이, 준정적 덱·계획 해시 바이트 불변, 준정적 곡선·payload는 C1 값과 같음, 시험 ID 분기 0, 3.11 문법 |
 | **C1c 속도 항 재료 계산(숨김, §17)** — 공용 고르기·화면은 PR 135 병합 뒤 C3 | `plugins/materials/plastic_erosion.py`, `domain/hardening.py`, `domain/materials.py`(`PARAM_UNITS`), `lsdyna/material_cards.py`, `application/recipe_compiler.py`(단위 표), `application/project_service.py`(후보 행·규칙), `domain/compression_case.py`(Mock 배율), `tools/compression_decks.py`(`--rate`) — 고침 8, 새 모듈 없음. `mock.py`·`test_kinds.py`·`speed_plan.py`·화면은 고치지 않는다 | `unit/test_mat024_rate.py`, `test_compression_rate_case.py`; `integration/test_compression_rate_run.py` — 3 | C1·C1b 목록과 압축 시험 14개 + `unit/test_hardening.py`·`test_material_cards.py`·`test_material_card_reader.py`·`test_local_library.py`·`test_cohesive_*`·`test_knowledge_*`·`test_ui_terms_stored.py`, `integration/test_agent_tools_knowledge*.py`·`test_plausibility_guard.py`. 고친 것: `unit/test_plastic_erosion.py`(파라미터 목록), `test_cohesive_material.py`(키 순서), `integration/test_agent_tools_knowledge_verify.py`(큰 참고값표에서 cs 두 키 뺌) | §17.9: 값이 없으면 모든 덱·payload·계획 해시 바이트 불변(C1b 흐름 A·B 해시 고정), 단위 표 규칙 셋, 카드 C·P·판독 왕복, ① 준정적 → 충격 두 속도 cs_c·cs_p 합격·확정·발행, Mock 배율과 §17.6 세 줄, 시험 ID 분기 0, 3.11 문법 |
-| **C2 시편 설계 탭** | `ui/pages/compression_editor.py`*, `ui/compression_diagram.py`*; `model_page.py`, `material_table.py`, `combo_tabs.py`, `agent/tools/model.py`, `agent/__init__.py`, 스냅숏 json, `features.yaml`, `changelog.yaml` — 약 10 | `ui/test_compression_tab.py`, `integration/test_agent_tools_compression.py` — 2 | `ui/test_coupon_tab.py`, `test_six_tabs.py`, `test_tape_*.py`, `test_help.py`, `test_ui_terms_leftover`·`test_ui_terms_stored`; `unit/test_help_content.py`; 에이전트 스냅숏 시험(`test_cli`·`test_agent_e2e_a2`·`test_agent_mcp`·`test_agent_tools_r0`·`test_agent_schema_rules`·`test_agent_workspace`·`test_agent_compat`·`test_agent_schema_export`) | (등록 고정 장치로) 모양 바꾸기 → 칸 바뀜 → 저장·복사·삭제, 검사 글, 1280 × 720. 고정 장치 없이는 PKG만·테이프만 프로젝트의 시편 설계 탭 픽셀 불변(종류 콤보 항목도 없음). `package_get`·`package_patch` 왕복, 컴파일 확인 |
-| **C3 압축 탭·켜기** | `ui/pages/compression_panel.py`*·`compression_jig_editor.py`*; `model_page.py`, `method_panel.py`, `chit_panel.py`, `stage_page.py`, `verify_plan.py`, `test_data_page.py`, `ui/fit_keys.py`, `verify_service.py`, `test_kinds.py`·`recipe_links.py`(등록 줄), `bootstrap.py`, `method_fields.py`, `recipe_library_kinds.py`, `builtin.yaml`, `ui/recipe_library_model.py`, `project_templates.py`, `agent/tools/{model,recipe_library}.py`, 도움말 yaml 셋, `docs/decisions.md` — 약 25 | `ui/test_compression_panel.py`, `test_compression_flow.py`, `test_compression_screens.py`; `integration/test_compression_template.py`, `test_compression_library.py` — 5 | C2의 목록 + `unit/test_tape_static_kind.py` 50~59(연결 목록 고정 → 새 값으로), `test_test_kinds.py` 85·117·243, `ui/test_recipe_link_ui.py` 100, `ui/test_model_test_tabs.py` 37, `integration/test_project_templates.py` 18·25, `test_recipe_library.py` 1063, `test_agent_tools_method.py` 104 | 템플릿 → Mock 피팅 → 합격 → 결과 확정이 화면과 MCP에서 각각 끝까지, 되찾기 기준(§10), [+ 시험] → 압축 탭, 시편 없음 안내, 기존 템플릿 바이트·PKG 화면 갈무리 불변(의도한 차이: [+ 시험] 메뉴·4번 시험 고르기 항목 하나, 시편 설계 탭 종류 콤보 항목 하나), 컴파일 확인 |
+| **C2 시편 설계 탭** | `ui/pages/compression_editor.py`*, `ui/compression_diagram.py`*; `model_page.py`, `material_table.py`, `combo_tabs.py`, `method_panel.py`·`chit_panel.py`(`takes`), `features.yaml`, `changelog.yaml` — 새 2·고침 7. 에이전트 도구는 C3로(§11) | `ui/test_compression_tab.py`(15), `ui/test_specimen_kinds_tour.py`(빈 프로젝트에서 PKG·DCB·ENF·듀폰 틀·원기둥·직육면체·원뿔대를 같은 방식으로 만들기·바꾸기·저장·버리기·취소·복사·삭제·다시 열기) — 2. 고친 것: `unit/test_compression_independence.py`(화면은 `domain.compression_spec`만) | `ui/test_coupon_tab.py`, `test_specimen_design*.py`, `test_frame_coupon.py`, `test_six_tabs.py`, `test_tape_*.py`, `test_help.py`, `test_model_test_tabs.py`, `test_pkg_blocks_ui.py`, `test_material_table.py`, `test_chit_panel.py`, `test_test_panel.py`, `test_recipe_link_ui.py`; `unit/test_help_content.py`, `test_package_kind_rules.py`, `test_module_independence.py`, `test_ui_terms_leftover`·`test_ui_terms_stored`, 압축 시험 전부 | (등록 고정 장치로) 모양 바꾸기 → 칸 바뀜 → 저장·복사·삭제·다시 열기, 검사 글(오류는 저장 막음), 그림 강조, 1280 × 720. 고정 장치 없이는 PKG만·테이프만 프로젝트의 시편 설계 탭 불변(단추·종류 콤보 항목 없음) |
+| **C3a 압축 탭·켜기(구현)** | `ui/pages/compression_panel.py`*·`compression_jig_editor.py`*; `case_loads.py`(방식 칸)·`method_flow.py`, `ui/compression_diagram.py`(평판 보기), `model_page.py`, `stage_page.py`, `verify_plan.py`, `test_data_page.py`, `ui/fit_keys.py`, `verify_service.py`, `test_kinds.py`·`recipe_links.py`(등록 줄), `bootstrap.py`(플러그인 등록은 설명서가 켜졌을 때만 — 해제 고정 장치가 듣게), `method_fields.py`, `recipe_library_kinds.py`, `builtin.yaml`, `ui/recipe_library_model.py`, `project_templates.py`, 도움말 yaml 셋, `docs/decisions.md` — 새 2·고침 약 21. 에이전트 도구·속도 고르기는 C3b | `ui/test_compression_panel.py`(10, 고침 묶음에서 거절된 방식 바꾸기가 아무것도 쓰지 않는 시험 1을 더해 11), `test_compression_flow.py`(1: 템플릿 → 미리보기 → 케이스 추가 → CSV → 4번 고르기 → 실행 → 합격 → 승인·발행); `integration/test_compression_template.py`(3), `test_compression_library.py`(2). `test_compression_screens.py`는 두지 않았다(3·4·5번은 흐름 시험과 기존 화면 시험이 본다) — 4 | C2의 목록 + 에이전트 스냅숏 시험(바뀌지 않음, 통과) + 등록 때문에 고친 기대값: `unit/test_compression_kind.py`·`test_compression_impact_kind.py`(기본 등록), `test_tape_static_kind.py`(내장 목록·연결 종류·`all()` 끝), `test_tape_impact.py`(등록 순서), `test_test_kinds.py`(새 시험·모델 탭·빈 프로젝트 `infer_tests`), `test_compression_independence.py`(화면이 레시피 서비스를 씀), `test_tape_coupon.py`·`test_tape_frame.py`(PKG 짝 고리에서 압축 시험 뺌), `test_speed_plan.py`(가짜 설명서 ID를 `probe.*`로); `integration/test_project_templates.py`(목록·데이터 규칙); `ui/test_compression_tab.py`(숨김 시험은 해제 고정 장치 `compression_unregistered`), `test_model_test_tabs.py`, `test_recipe_link_ui.py`, `test_six_tabs.py`, `test_test_kinds_ui.py`, `test_coupon_tab.py`(빈 프로젝트에 압축 단추), `test_stage_speed.py`(가짜 ID). C3a에서 빠져 GitHub CI(PR 139)가 잡은 뒤 고친 기대값: `unit/test_recipe_library_store.py`(내장 목록·종류에 `compression_std`), `test_registry.py`(시험 플러그인 목록에 압축 둘), `test_legacy_goldens.py`(`tests/fixtures/legacy_bend.py`가 테이프처럼 압축 시편 템플릿을 옛 PKG 골든에서 건너뜀 — 골든 파일은 그대로), `integration/test_agent_tools_recipe_library.py`(내장 `compression_std`, C3b에서), `ui/test_material_propose.py`(패널 목록에 `compression`), `test_specimen_design.py`(숨은 [압축 시편] 단추는 처음 크기 640×480을 갖고 있어 겹침 비교에서 뺌 — 보이는 단추만, 실제 화면 겹침 없음). `integration/test_recipe_library.py`·`test_agent_tools_method.py`는 고칠 필요가 없었다 | 템플릿 → Mock 피팅 → 합격 → 결과 확정이 화면에서 끝까지, 되찾기(§10 표), [+ 시험] → 압축 탭, 시편 없음 안내(②), 기존 템플릿 바이트 불변, 의도한 차이: [+ 시험] 메뉴·4번 시험 고르기 항목, 빈 프로젝트에도 압축 탭(테이프와 같음), 3.11 문법 |
+| **C3b 속도 고르기·에이전트(구현, §17.13·§11)** | `domain/test_kinds.py`(`rate_base`·`finds_rates`·압축 충격 속도 칸), `domain/hardening.py`(`RATE_EXAMPLE`·`RateStart`), `domain/search_bounds.py`(출처 reference), `application/speed_plan.py`(함께 맞춤·`stage_role`), `speed_scope.py`(셋째 칸), `evaluations.py`(`stage_rate` 키), `pipeline.py`, `recipe_compiler.py`(함께 맞춤 역할·검사, 시작값·고정 p), `knowledge_service.py`(`rate_starts`), `run_service.py`, `project_service.py`(`fit_key_options` test·joint), `plan_builder.py`(초안 케이스), `resources/knowledge/catalog.yaml`(identifiable_by 넷), `agent/__init__.py`·`agent/tools/{model,plan,recipe_library}.py`, `ui/pages/stage_page.py`·`stage_pick.py`, 도움말 yaml 셋 — 고침 약 22, 새 모듈 없음 | `unit/test_speed_plan_compression.py`(13), `integration/test_compression_rate_joint.py`(2), `integration/test_agent_tools_compression.py`(16), `ui/test_compression_speed.py`(4), `unit/test_compression_knowledge.py`에 identifiable_by(4), `unit/test_agent_compat.py`에 0.13.0(1) — 새 파일 4 | `test_speed_plan`, `test_stage_speed`, 테이프 고속 전부(unit·integration·ui), 에이전트 스냅숏·스키마·MCP, `test_knowledge_*`, 압축 전부, `test_help`·`test_help_content`, `test_module_independence`. 고친 기대값: `unit/test_tape_impact.py`(rate_by_stage 시험이 둘), `test_compression_impact_kind.py`(fit_keys·속도 칸), `integration/test_compression_rate_run.py`(흐름 B는 한 속도라 cs가 빠짐 → 흐름 A로, 확정값 없는 cs 단계는 한 속도면 함께 맞춤 오류), 에이전트 판 번호 넷, `test_agent_tools_recipe_library.py`(C3a 내장 `compression_std`를 기대 목록에 — C3a에서 빠졌던 것), `unit/test_compression_independence.py`(에이전트도 화면처럼 `compression_spec`만) | 기본 한 속도, 2속도 함께 맞춤(p 고정)·3속도(p도)·준정적 바탕①·1속도면 회색, ④ 안 씀, 함께 맞춤으로 Mock이 σy(정적 값 ±10 %)와 C(참값 3배 안)를 되찾음, 테이프·PKG 계획 해시·덱 불변(C1b 흐름 A·B 해시 고정 통과), 시험 ID 분기 0, 3.11 문법 |
 | **C4 가져온 모델 압축**(T3 PR A 뒤) | `geometry.py`(`IMPORTED_TESTS`·글), `compression_mesh.py`, `compression_deck.py`, `compression_recipes.py`, `compression_case.py`, `compression_panel.py`, `compression_editor.py`(안내), `changelog.yaml` — 약 8 | `integration/test_compression_imported.py`, `unit/test_compression_imported_mesh.py` — 2 | `unit/test_tape_coupon.py` 147~165(고정 글 → 새 글), CHIT 가져온 모델 시험 전부(`integration/test_package_import*.py`, `test_legacy_chit_goldens.py`) | 가져온 PKG가 압축 탭 대상에 보이고 확정·실행, 장착면 = 아래 평판, 원본 카드 keep, CHIT 덱 golden 불변 |
 
 ## 14. 위험과 가정
@@ -429,7 +449,7 @@ C1·C2는 혼자 병합돼도 화면에 압축이 나타나지 않는다(C2의 �
 - `package_test_issue`에서 압축 시편을 테이프 시험에 넣을 때 나오는 글이 "PKG는 …"이다(T3가 고친 줄이라 지금은 건드리지 않는다).
 - `compression_deck.build`와 `deck.py` 395~427의 파일 쓰기 겹침(약 40줄)을 도우미 하나로 뺀다.
 - `IMPORTED_UNSUPPORTED_MSG`의 "impact.chit@1에서만" 글(C4에서 고침).
-- Mock 곡선은 장비 휨이 없어 탄성 구간이 아주 짧다. 데이터 끝 변위가 길면 밴드(201점)에서 처음 기울기(최대 하중 20 % 아래 점 3개 이상)를 못 재 `stiffness`가 판정 불가가 된다. 시험 고정 장치는 끝 변위 0.5 mm로 피한다. 실제 데이터는 휨이 섞여 탄성 구간이 길어 덜하다(가정) — C3에서 템플릿 예시를 만들 때 다시 본다.
+- Mock 곡선은 장비 휨이 없어 탄성 구간이 아주 짧다. 데이터 끝 변위가 길면 밴드(201점)에서 처음 기울기(최대 하중 20 % 아래 점 3개 이상)를 못 재 `stiffness`가 판정 불가가 된다. 시험 고정 장치는 끝 변위 0.5 mm로 피한다. 실제 데이터는 휨이 섞여 탄성 구간이 길어 덜하다(가정) — C3에서 템플릿 예시를 만들 때 다시 봤다: 템플릿도 끝 변위 0.5 mm(5 % 변형률)를 쓰고, 그 대가로 Etan은 약하게 정해진다(§10 되찾기 표).
 
 ### 14.4 사용자에게 물을 것(결과를 바꾸는 것만)
 
@@ -550,7 +570,7 @@ $#     pid        vx        vy        vz       vxr       vyr       vzr
 - **케이스 방식 바꾸기**:
   - `RecipeLink.per_case_test: bool = False`(기본형 끝, `for_package` 189 다음), `CompressionRecipeLink.per_case_test = True`.
   - `RecipeLink.retarget(case, test_id) -> CaseSpec`(순수). 거절(INVALID_INPUT, 이슈 경로 `test_id`, 데이터면 `dataset_id`): `per_case_test` 거짓이거나 이 연결의 케이스가 아님, 새 시험의 `recipe_link`·`model_tab`이 지금과 다름, 데이터가 붙은 케이스("케이스 X에 시험 데이터가 붙어 있어 방식을 바꿀 수 없습니다(준정적 압축은 하중–변위, 충격 압축은 하중–시간 데이터) — [하중 추가]로 새 케이스를 만드세요", 괄호 안 이름은 설명서 `label`). 같은 시험이면 그대로 돌려준다. 바꿈: `test_id`, `jig_profile_id` = 새 `default_jig`, 하중 = 새 설명서 `load_defaults`에 지금의 `RecipeLink.CARRIED_LOADS`(`mass`·`dt2ms`)를 얹음(속도·종료 시간은 뜻이 달라 처음 값), `end_time_manual = False`. 레시피 연결·조건·시편·역할은 그대로다.
-  - `ProjectService.set_case_test(case_id, test_id)`(`update_case` 817 다음): `retarget` → 저장 → 옛 시험의 단계에서 빼고(`_prune_recipes`) 새 시험의 피팅 단계에 넣는다(`_join_recipes`, `add_case` 717~718과 같은 규칙). 안내 글은 `recipe_refs_note`·`recipe_joins_note`. 없는 케이스는 NOT_FOUND, 연결이 없는 케이스는 INVALID_INPUT(`test_id`), 같은 시험이면 아무것도 쓰지 않고 두 내역을 비운다.
+  - `ProjectService.set_case_test(case_id, test_id)`(`update_case` 817 다음): `retarget` → 저장 → 옛 시험의 단계에서 빼고(`_prune_recipes`) 새 시험의 피팅 단계에 넣는다(`_join_recipes`, `add_case` 717~718과 같은 규칙). 안내 글은 `recipe_refs_note`·`recipe_joins_note`. 없는 케이스는 NOT_FOUND, 연결이 없는 케이스는 INVALID_INPUT(`test_id`), 같은 시험이면 아무것도 쓰지 않고 두 내역을 비운다. `ProjectService.check_case_test(case_id, test_id)`는 같은 판정을 읽기만으로 미리 본다(거절이면 같은 오류, 화면이 하중 편집을 저장하기 전에 부른다).
   - 새 충격 케이스는 `case_for_condition`(398~402, 준정적 케이스) 뒤에 `retarget`한다. 서비스 함수 모양은 그대로다.
 
 ### 16.8 4번 단계 흐름(기존 규칙으로 됨 — 확인)
@@ -579,6 +599,16 @@ $#     pid        vx        vy        vz       vxr       vyr       vzr
 - 4번 시험 고르기에 "충격 압축"(설명서에서 자동), 단계 기본 목적·게이트도 설명서에서. 6번은 CHIT와 같은 F–t 카드(시작점 맞춤 이동량·펄스 잘림 표시).
 - 에이전트: `case_add`·`case_set`에 선택 칸 `test_id`(같은 연결의 시험만) → 스키마 모양이 바뀌므로 `TOOLSET_VERSION` 마이너 하나와 스냅숏 갱신.
 - `ui/fit_keys.py` 압축 갈래(§9.3)의 충격 글: dynamic_e "충격 압축의 처음 기울기는 하중계 떨림이 섞여 탄성계수를 정하기 어렵습니다".
+
+구현 메모(C3a, 코드를 따른다):
+
+- 방식 칸은 `CaseLoadTable(modes=per_case_test)`의 `C_MODE` 열이다. 콤보 글은 두 이름에 함께 든 말을 뺀 "준정적"·"충격"(8열을 1280 폭에 넣으려고), 전체 이름은 말풍선. 바꾸면 `set_case_test` 후 "{케이스}: 방식을 {이름}(으)로 바꿔 저장했습니다 — 속도·종료 시간이 그 방식의 처음 값이 됐으니 확인하세요."
+- 데이터가 붙은 케이스의 방식 칸은 잠그지 않고 열어 두되, 바꾸면 서비스 거절 글을 그대로 보이고 콤보를 되돌린다(말풍선에 까닭). 잠긴 칸은 왜 못 고치는지 보이지 않아서다.
+  거절은 저장 안 한 하중 편집을 저장하기 **전에** 서비스와 같은 판정(`ProjectService.check_case_test`, `set_case_test`와 같은 `_retargeted`)으로 본다 — 거절될 바꾸기에서는 프로젝트 파일을 쓰지 않고, 고치던 글자는 칸에 남는다(`ui/test_compression_panel.py` 거절 전후 바이트 같음).
+- 방법 화면 [하중 추가]의 새 케이스 ID 짓는 법은 연결 속성 `RecipeLink.new_case_id`("" 굽힘·CHIT, `"condition_target"` 테이프 정적·압축, `"target"` 테이프 고속)가 정한다. 화면은 연결 종류 이름을 나열하지 않는다(`test-kind.md` 표).
+- 질량 칸: 충격은 필수(비우면 저장 거절), **준정적은 잠근다**(설명서 `load_defaults`에 `mass`가 없음 — 처방 속도에서는 질량이 반력에 거의 들지 않는다, D15 안내). 위 "두 방식 모두 연다"와 다르다. 준정적 질량이 필요해지면 `COMPRESSION_STATIC.load_defaults`에 `mass`를 더하면 칸이 열린다.
+- 속도 단위는 지금 하중 표처럼 mm/s다(m/s로 바꾸지 않았다).
+- 추가 줄의 방식 콤보(`new_test`)는 선택한 줄의 방식을 따른다. 굽힘·CHIT 방법 화면은 `modes`를 주지 않아 그대로다.
 
 ### 16.11 T3와 겹치는 곳
 
@@ -637,7 +667,7 @@ $#     pid        vx        vy        vz       vxr       vyr       vzr
 
 **공용 규칙은 테이프 고속 계약 `stage28-tape-impact.md` §9.1**(PR 135 `feat/tape-impact-tab`, 아직 main에 없음)이다. 그 절의 시험과 무관한 부분을 그대로 쓴다: `application/speed_plan.py`(속도 묶음 `SAME_SPEED = 1.15`, 고르기 "한 속도 카드 · v m/s"(처음 값) / "속도 항까지 · v1, v2 m/s", `current_choice`·`choose_speed`), 자료형을 늘리지 않고 계획 파일의 `lock_from`으로 두 방식을 구별, `TestKind.rate_by_stage`·`TestKind.rate_params`, 한 속도 계획이면 `RunPlan.baseline`에서 `rate_params`를 뺌, 바탕 단계 순서 ①같은 계열 정적 단계 → ②방금 뺀 단계 → ③같은 계열 정적 시험의 피팅 케이스 → ④가장 느린 속도 묶음, `speed_scope` 알림. 이 절의 첫 초안(압축 전용 판정 함수 `domain/rate_terms.py`·10 % 기준·`TestKind.rate_terms`·역할 검사 예외)은 이 결정으로 **버렸다**.
 
-C1c는 그와 겹치지 않는 **재료 쪽만** 한다(재료 키·카드·판독·단위 표·후보 행·Mock). 공용 부분과 화면·설명서 칸·템플릿·도움말·에이전트는 PR 135가 main에 들어간 뒤 C3에서 얹는다(§17.7). 예시 값은 교과서 수준만 쓴다(알루미늄 합금 C 6500 /s·p 4, Jones, *Structural Impact*). 줄 번호는 C1c 구현 커밋 기준이다.
+C1c는 그와 겹치지 않는 **재료 쪽만** 한다(재료 키·카드·판독·단위 표·후보 행·Mock). 공용 부분과 화면·설명서 칸·템플릿·도움말·에이전트는 PR 135가 main에 들어간 뒤 C3에서 얹는다(§17.7). 화면·도움말·컴파일 경고의 예는 **시험으로 잰 값** "6061-T6 시험 평균 C 1.288e6 /s · p 4(Hsu & Jones 2004)"(`domain/hardening.py` `RATE_EXAMPLE`, C3b)를 쓴다. 이 절과 시험·Mock의 예시 값 C 6500 /s·p 4는 **교과서 값**(알루미늄 합금, Jones, *Structural Impact*)이고 실제 합금보다 속도 효과가 크게 나온다. 줄 번호는 C1c 구현 커밋 기준이다.
 
 ### 17.1 결정 요약
 
@@ -648,8 +678,8 @@ C1c는 그와 겹치지 않는 **재료 쪽만** 한다(재료 키·카드·판�
 | 17c | 짝 규칙: 둘 중 하나만 있으면 INVALID_INPUT, 경로 = 있는 키, 글 `RATE_PAIR_MSG` "속도 항 C(cs_c)와 p(cs_p)는 함께 있어야 합니다 — 재료 값에 둘 다 넣거나 함께 찾으세요" | 점착 요소 속도 계수 짝 규칙과 같은 모양. 기준값의 반쪽은 컴파일 `baseline.<키>`, 찾는 키의 반쪽은 `fit_key_conflicts`가 `material_keys`로 알린다(따로 짝 검사를 두지 않음) |
 | 17d | 필드는 **rate가 "static"이 아니고 `*MAT_024` 카드(sigy 필드)인 재료에만** 싣는다: elastic·cohesive·card 모드와 항복 값이 없는 auto 재료(→ `*MAT_001`), 준정적으로 푼 단계에는 값이 있어도 쓰지 않는다 | `resolve`의 기존 규칙(static이면 e = static_e, 점착 요소는 static이면 속도 항 끔)과 같은 자리(`plastic_erosion.py` 216~217) |
 | 17e | 공용 속도 고르기는 테이프 §9.1을 그대로 쓴다. "속도 2개 이상" 문턱은 **`SAME_SPEED = 1.15`로 정해졌다**(첫 초안의 10 %·`WIDE_SPEED` 질문은 닫음) | 사용자 "둘다 … 통일성". 압축 전용 판정 함수를 두지 않는다 |
-| 17f | 두 방식은 **단계 구성**으로 갈린다(`lock_from`): 한 속도 카드 = 충격 압축 단계 하나·확정값 없음·정적 이름 값 σy·Etan, 속도 항까지 = 바탕 단계 → 충격 압축 단계(`lock_from` = 바탕)·`rate_params` cs_c·cs_p. **역할 검사는 그대로다**(cs는 dynamic이라 확정값을 받는 단계에서만 찾는다) | 첫 초안의 "역할 검사의 예외"(단독 단계에서 σy와 C를 함께 찾음)는 버렸다 — 한 곡선으로는 σy와 C가 서로 메워진다(§17.6) |
-| 17g | 압축의 바탕 단계는 **①준정적 압축(`compression.static@1`) 단계 또는 ③그 피팅 케이스**다. **④(가장 느린 충격 속도)는 압축에 쓰지 않는다** — C3의 `speed_plan`이 ④를 "기준 속도를 바꾸는 연결 어댑터 함수가 있는 시험"(테이프 고속)에서만 쓰게 한다(시험 이름을 적지 않는 규칙) | Cowper–Symonds 배율은 어느 속도에서도 1보다 크다(기준 속도가 없다). Mock: 2.5 m/s 곡선을 속도 항 없이 맞춘 σy가 정적 값의 1.46배, 그 위에 5 m/s로 C·p를 찾으면 C가 범위 끝으로 가고 곡선이 6 % 어긋남(§17.6). 테이프의 로그 1차식은 기준 속도에서 속도 항이 0이라 ④가 맞는다 |
+| 17f | 두 방식은 **단계 구성**으로 갈린다(`lock_from`): 한 속도 카드 = 충격 압축 단계 하나·확정값 없음·정적 이름 값 σy·Etan, 속도 항까지 = 바탕 단계 → 충격 압축 단계(`lock_from` = 바탕)·`rate_params` cs_c·cs_p. **역할 검사는 그대로다**(cs는 dynamic이라 확정값을 받는 단계에서만 찾는다) | 첫 초안의 "역할 검사의 예외"(단독 단계에서 σy와 C를 함께 찾음)는 버렸다 — 한 곡선으로는 σy와 C가 서로 메워진다(§17.6). **C3b 고침**: 준정적 곡선 없이 속도가 다른 충격 곡선이 2개 이상일 때만 함께 맞춤 단계(확정값 없음, σy·Etan·C(·p))를 허용한다 — 속도가 둘 이상이면 메워지지 않는다(§17.6 첫 줄 둘째 칸). 한 속도면 컴파일 오류(§17.13) |
+| 17g | 압축의 바탕 단계는 **①준정적 압축(`compression.static@1`) 단계 또는 ③그 피팅 케이스**다. **④(가장 느린 충격 속도)는 압축에 쓰지 않는다** — C3b 구현: 설명서 칸 `TestKind.rate_base`("slowest" 테이프 고속 = ④를 씀, "joint" 충격 압축 = ④ 대신 함께 맞춤, §17.13). 시험 이름을 적지 않는다 | Cowper–Symonds 배율은 어느 속도에서도 1보다 크다(기준 속도가 없다). Mock: 2.5 m/s 곡선을 속도 항 없이 맞춘 σy가 정적 값의 1.46배, 그 위에 5 m/s로 C·p를 찾으면 C가 범위 끝으로 가고 곡선이 6 % 어긋남(§17.6). 테이프의 로그 1차식은 기준 속도에서 속도 항이 0이라 ④가 맞는다 |
 | 17h | 기준 속도 바꾸기 없음 | Cowper–Symonds에는 기준 속도 칸이 없다(`REFERENCE_RATES`에 cs 키 없음) |
 | 17i | 처음 값 묶음(`default_speed`) = 테이프처럼 **가장 빠른 묶음** | 같은 질량이면 빠를수록 많이 눌려 항복·경화가 가장 잘 드러난다(Mock 5 kg 원기둥: 최대 압하 1.25 m/s 2 % · 2.5 m/s 5 % · 5 m/s 16 % · 10 m/s 37 %) |
 | 17j | 한 속도 카드가 찾는 정적 이름 값 = **σy·Etan**. static_e는 넣지 않는다 | 충격 F–t의 처음 기울기에는 하중계 떨림이 섞여 탄성계수를 정하기 어렵다(§16.10). 경화식 재료는 기존 `law_key_conflict`가 Etan(·Swift σy)을 회색으로 만든다 |
@@ -689,7 +719,9 @@ C1c는 그와 겹치지 않는 **재료 쪽만** 한다(재료 키·카드·판�
 | `COMPRESSION_IMPACT.fit_keys` | `(("sigma_y", "etan", "cs_c", "cs_p"), ())` | 테이프 고속과 같은 모양(정적 이름 + 속도 항, role로 가른다): 한 속도 카드 = σy·Etan, 속도 항까지의 충격 단계 = cs_c·cs_p. C1b의 dynamic_e 기본 체크는 빠진다(흐름 A의 dynamic_e는 "직접 고름"으로 남음) |
 | 한 속도 카드가 찾는 값 | σy·Etan | 17j |
 | 처음 값 묶음 | 가장 빠른 묶음 | 17i |
-| 바탕 단계 | ① → ② → ③(준정적 압축). **④ 없음** | 17g. 이에 따라 "속도 항까지"를 고를 수 있는 조건은 테이프 규칙의 둘째 갈래 "같은 계열 정적 시험(준정적 압축)에 데이터가 있는 피팅 케이스가 있고 충격 압축 데이터 묶음이 하나 이상"만 남는다. 충격 속도만 둘 이상이면 회색 + 이유(§17.9 질문) |
+| 바탕 단계 | ① → ② → ③(준정적 압축). **④ 없음** | 17g. "속도 항까지"는 속도가 다른 곡선 2개 이상(준정적 압축 곡선도 하나로 셈)이면 고를 수 있다. 준정적 곡선이 있으면 그 단계가 바탕, 충격 속도만 둘 이상이면 함께 맞춤(§17.11 답 (나), §17.13) |
+| `COMPRESSION_IMPACT.rate_base`(C3b) | `"joint"` | 테이프 고속은 처음 값 `"slowest"`(바뀌지 않음) |
+| `rate_labels`·`speed_values`·`rate_name`(C3b) | `("속도 항 C", "속도 항 p")`, `("항복 응력·경화 기울기(σy·Etan)", "속도 항 C·p")`, "변형률 속도" | 고르기 칸 옆 글과 "이 속도에서만" 글의 이름(테이프와 같은 글 틀) |
 | 기준 속도 바꾸기 | 없음 | 17h |
 | `speed_scope` | "이 카드는 닿는 속도 5 m/s 곡선만으로 맞췄고 속도 항이 없습니다. 다른 속도에서는 맞지 않을 수 있습니다" | 테이프 글의 "팁 속도"를 연결 어댑터의 속도 이름으로. Mock: 5 m/s 카드(σy 395, 정적 참값 220)를 2.5 m/s에 쓰면 곡선이 14 % 어긋남 |
 | 고르기 글 | "한 속도 카드 · 5 m/s" / "속도 항까지 · 2.5, 5 m/s" | 테이프와 같은 글·자리 |
@@ -719,11 +751,13 @@ C1c는 그와 겹치지 않는 **재료 쪽만** 한다(재료 키·카드·판�
 | --- | --- | --- |
 | 설명서 칸 | `domain/test_kinds.py` | `COMPRESSION_IMPACT`에 `rate_by_stage=True`, `rate_params=("cs_c", "cs_p")`, `fit_keys` 바꿈(§17.4). 설명서 글 "재료 모델에 변형률 속도 항이 없어…"를 고친다 |
 | 바탕 ④ 제외 | `application/speed_plan.py` | ④를 기준 속도 어댑터 함수가 있는 시험에서만 쓰는 규칙(시험 이름 없이), 고를 수 없을 때의 이유 글(§17.9 답에 따름) |
-| 후보 행 | `application/project_service.py` | 속도 항까지 단계(`lock_from` 있음, 설명서 `rate_params`)에서는 기준값이 없어도 cs 행을 낼지. 내면 시작값이 없을 때 컴파일 경고(테이프 고속 시작값 경고와 같은 모양) "{키}의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — 재료 값에 시작값(교과서 값 예: 알루미늄 합금 C 6500 /s, p 4)을 넣거나 탐색 범위를 직접 정하세요" |
+| 후보 행 | `application/project_service.py` | 속도 항까지 단계(`lock_from` 있음, 설명서 `rate_params`)에서는 기준값이 없어도 cs 행을 낼지. 내면 시작값이 없을 때 컴파일 경고(테이프 고속 시작값 경고와 같은 모양). **C3b 구현**: 단계의 시험(`test`)을 주면 그 시험의 `rate_params`를 낸다, 시작값은 §17.13 |
 | 재료 이름 공유 경고 | `application/recipe_compiler.py` | 기준값에 그 재료의 cs 값이 있고 `rate_params`에 cs가 없는 dynamic 시험(CHIT·소형충격)의 단계면 경고 "재료 {m}의 속도 항(C·p)이 이 시험의 덱에도 쓰입니다 — 쓰지 않으려면 재료 값에서 지우세요" |
 | 화면 | `ui/pages/stage_page.py`(고르기 줄), `material_table.py`(COLUMNS 끝 `("cs_c", "속도 항 C [1/s]", 1.0)`·`("cs_p", "속도 항 p", 1.0)`, 압축 보기의 접는 열, pkg 보기는 값이 있을 때만), `ui/fit_keys.py`(압축 갈래 글) | 테이프 고속과 같은 자리·같은 글 모양 |
 | 템플릿·도움말·에이전트 | `project_templates.py`, `features.yaml`·`changelog.yaml`, `agent/tools/plan.py` 설명 한 줄 | changelog "- 추가: 충격 압축 속도 항(C·p) — 속도가 다른 하중 곡선이 2개 이상이면(준정적 압축 포함) '속도 항까지'를 고를 수 있음" |
 | 확인 덱 | `tools/compression_decks.py` | C1c에서 `deck --impact --rate C P`(이름 `<모양>_impact_rate`)를 더했다. 실기 결과는 ⑮ |
+
+C3b에서 한 것: 설명서 칸, 바탕 ④ 제외(`rate_base`), 후보 행, 화면 고르기 줄(`stage_page.py`·`stage_pick.py`), 도움말 셋, 에이전트(§11). changelog는 위 글 대신 C3a의 "추가: 압축 시험…" 줄에 덧붙였다(같은 판에 한 줄). **하지 않은 것(남은 일)**: 재료 이름 공유 경고, `material_table.py` cs 열, `ui/fit_keys.py` 압축 cs 글, 템플릿.
 
 ### 17.8 T3와 겹치는 곳
 
@@ -759,9 +793,33 @@ C1c는 그와 겹치지 않는 **재료 쪽만** 한다(재료 키·카드·판�
 ### 17.11 사용자에게 물을 것(결과를 바꾸는 것만)
 
 1. **충격 압축 곡선만 둘 이상 있고 준정적 압축 곡선이 없을 때** "속도 항까지"를 어떻게 할지. 테이프는 가장 느린 곡선을 바탕(④)으로 쓰지만, 압축의 속도 항(Cowper–Symonds)은 어느 속도에서도 강도를 올려 가장 느린 충격 곡선의 항복 응력에 이미 속도 효과가 섞인다(Mock: 정적 값의 1.46배, 그 위에서 속도 항을 찾으면 곡선이 6 % 어긋남). 권장: (가) 이때는 "속도 항까지"를 회색으로 두고 이유 "준정적 압축 곡선이 하나 이상 있어야 속도 항까지를 고를 수 있습니다 — 충격 곡선만으로는 속도 항이 없는 항복 응력을 정할 수 없습니다"를 단다(준정적 압축 곡선도 '속도 하나'로 센다: 준정적 + 충격 한 속도 = 2개). 다른 길: (나) 속도 항까지 단계 하나가 σy·Etan과 C(p 고정)를 함께 찾게 한다 — 두 충격 속도면 Mock에서 정해지지만, 확정값 없는 단계에서 dynamic 키를 찾는 예외가 생겨 테이프와 구조가 달라진다. (다) ④를 그대로 두고 경고만 한다 — 카드가 정적 하중에서 크게 나온다.
+   - **답(C3b, 조정자 권고)**: (나). 2속도면 σy·Etan·C(p는 재료 값 → 없으면 참고값표 추정값으로 고정), 3속도 이상이면 p도 찾는다. 설명서 칸 `rate_base`로 가르고 시험 ID로 가르지 않는다. 구조 차이는 역할 검사의 한 갈래(§17.13)로 가둔다.
 
 ### 17.12 구현 때 `docs/decisions.md`에 쓸 문장(앞에 "단계 29: ")
 
 - 충격 압축도 테이프 고속처럼 한 속도 곡선의 카드(σy·Etan, 속도 항 없음)가 기본이고, 속도 항(Cowper–Symonds C·p, `*MAT_024` C·P)은 테이프 고속 계약 §9.1의 공용 고르기("한 속도 카드 · v m/s" / "속도 항까지 · v1, v2 m/s", 같은 속도 1.15배, `lock_from`으로 구별)로 고른다 · 사용자 결정(12-24) "압축이든 테이프든 … 선택이 통일성 잇어야해", 압축 전용 판정 함수(10 %)와 설명서 칸은 버림.
 - 속도 항 키 `cs_c`·`cs_p`는 값이 있거나 찾거나 받는 확정값에 있을 때만 단위 표·카드·후보 행에 나타난다 · 예전 계획 해시와 덱 바이트를 그대로 두려고(점착 요소 키와 같은 규칙).
 - 압축의 속도 항 바탕 단계는 준정적 압축이고 가장 느린 충격 속도(④)는 쓰지 않는다 · Cowper–Symonds 배율은 어느 속도에서도 1보다 커 기준 속도가 없다(Mock: 2.5 m/s 곡선의 σy가 정적 값의 1.46배).
+- (C3b) 충격 압축 곡선만 속도가 다르게 2개 이상이면 "속도 항까지"는 바탕 단계 없이 한 단계가 모든 속도의 곡선으로 σy·Etan·C를 함께 찾고(속도 3개 이상이면 p도) p는 재료 값 → 참고값표 추정값으로 고정한다 · 가장 느린 충격 곡선의 σy에는 이미 속도 효과가 섞여(Mock 1.46배) 바탕(④)으로 쓸 수 없고, 속도가 둘 이상이면 σy와 C가 서로 메워지지 않는다(§17.6). 설명서 칸 `TestKind.rate_base`로 가르고 시험 이름으로 가르지 않는다.
+- (C3b) 비어 있는 속도 항 키의 시작값·탐색 범위와 찾지 않는 짝의 고정값은 분류된 재료의 참고값표 추정 항목(대표값·일반 범위)에서 오고, 재료 값이 있으면 재료 값을 쓴다. 출처는 "참고값표 추정"으로 표시한다 · C·p는 합금마다 몇 자리씩 달라 모델 범위 전체(1e-2 ~ 1e8)에서 찾으면 경계에 붙는다. [재료 추천]은 여전히 cs 값을 채우지 않는다(메모만).
+
+### 17.13 C3b 구현(함께 맞춤·시작값·후보 행·에이전트)
+
+| 칸·규칙 | 구현 | 확인 |
+| --- | --- | --- |
+| 설명서 | `TestKind.rate_base: Literal["slowest", "joint"] = "slowest"`, `finds_rates(keys)` = 키 이름 중 하나라도 `rate_params`에 있음. `COMPRESSION_IMPACT`: `rate_by_stage`, `rate_params` cs_c·cs_p, `rate_base` "joint", 글 칸(§17.4) | `unit/test_speed_plan_compression.py` |
+| 고르기 | `speed_plan._with_rates`: 바탕 후보 ①~③이 없고 `rate_base` "joint"이면 `_joint` — 이 시험의 단계 하나에 데이터가 있는 모든 속도의 케이스, `lock_from` 없음, 변수 = 정적 구분 기본 변수 + 속도 값 `joint_rate_count` = min(속도 묶음 수 − 1, 2)개(C → C·p). 이 시험의 다른 단계는 뺀다. 글 "{속도} 곡선을 한 단계에서 함께 맞추도록 바꿨습니다(속도 항 p는 고정)". `_is_slow_base`·`_base_for`는 joint 시험에서 ④를 쓰지 않는다. `current_choice`는 함께 맞춤 모양을 "속도 항까지"로 읽는다(고른 것을 저장하지 않고 표에서 다시 읽는 규칙 그대로) | 2속도·3속도·준정적 바탕·1속도 회색·섞인 표 = 직접 고름 |
+| 단계 역할 | `speed_plan.stage_role(row)`: 확정값을 받으면 dynamic, joint 시험에서 확정값 없이 속도 값을 찾으면 joint, 그 밖 static. 화면(`stage_page.py` 변수 고르기·변수 검사·속도 칸이 넣는 단계)이 쓴다 | `ui/test_compression_speed.py` |
+| 풀이 rate | `evaluations.stage_rate(test, lock, keys)`: `rate_by_stage` 시험이라도 단계가 속도 값을 찾으면 dynamic(재료 필드에 c·p). `pipeline.py`가 단계의 찾는 키를 넘긴다 | 함께 맞춤 payload에 c·p(`integration/test_compression_rate_joint.py`) |
+| 한 속도 판정 | `speed_scope.one_speed_kinds`가 셋째 칸(찾는 키)을 받는다: 확정값을 받는 단계가 있거나 **그 시험의 `rate_params` 중 하나라도 찾는 단계가 있으면 한 속도가 아니다**(시험 이름 무관). 인자 모양·이름 그대로, 두 칸만 주면 예전과 같다. 호출부 둘(`recipe_compiler._one_speed`, `speed_scope._one_speed`)이 키를 넘긴다 | 함께 맞춤 계획의 `speed_scope` = "", 기준값 cs_p가 남음 |
+| 역할 검사 | `recipe_compiler`: joint 시험이면 확정값 없는 단계에서도 그 시험의 `rate_params` 키를 역할 오류로 막지 않는다(다른 dynamic 키는 그대로 `_WRONG_ROLE`). 대신 `_check_joint`: 속도 묶음 < 2면 오류 "{키}: 앞 단계 확정값 없이 속도 항을 찾으려면 속도가 다른 곡선이 2개 이상 있어야 합니다 — …", 찾는 속도 값 수 > `joint_rate_count`면 경고 "속도 {n}개의 곡선으로 {이름}를 정적 값과 함께 찾습니다 — …" | `integration/test_compression_rate_run.py`(한 속도 오류), `test_compression_rate_joint.py`(2속도 cs_p 경고) |
+| 짝 규칙 | 기준값의 반쪽(cs_p만) + 다른 반쪽을 단계가 찾음 → 짝 오류를 내지 않는다(recipe 모드). 찾지 않는 반쪽이 재료 값에 없으면 참고값표 추정값으로 채우고 경고 "{키}는 찾지 않고 참고값표 {계열}의 추정값 {값}로 고정합니다(재료 값이 없어서) — …". 분류도 재료 값도 없으면 `RATE_PAIR_MSG` 오류(4번 검사에 보임) | `ui/test_compression_speed.py`(분류 없으면 오류 1건) |
+| 시작값 | 찾는 cs 키에 기준값도 직접 정한 범위도 없으면 `RunService._rate_starts` → `KnowledgeService.rate_starts`(분류된 재료의 참고값표 `cs_c`·`cs_p` 추정 항목 대표값·일반 범위, `domain/hardening.py` `RateStart`)로 처음 값·범위를 정하고 출처 `reference`("참고값표 추정"), 경고 "{키}의 시작값이 비어 있어 참고값표 {계열}의 추정값 {대표값}(범위 {하} ~ {상})에서 찾습니다 — …". 분류가 없으면 "…모델 범위 전체에서 찾습니다 — 재료 값에 시작값(예: 6061-T6 시험 평균 C 1.288e6 /s · p 4, Hsu & Jones 2004)을 넣거나 …". 추정 항목은 판정 근거(`basis_from`)에서 빠지므로 카탈로그를 직접 읽는다 | `integration/test_compression_rate_joint.py` |
+| 후보 행 | `ProjectService.fit_key_options(role, package_id=None, test=None)`: cs 행은 기준값에 값이 있거나 `test`의 `rate_params`일 때. role "joint" = static 키 + 그 시험의 `rate_params`. 인자 없는 호출 결과는 그대로 | `integration/test_agent_tools_compression.py` |
+| 초안 | `plan_builder._draft_cases`: joint 시험·`lock_from` 없음·속도 값을 찾는 단계면 모든 피팅 케이스(에이전트 `plan_draft`의 `cases` 생략) | `unit/test_speed_plan_compression.py` |
+| 참고값표 | `catalog.yaml`의 `metal.aluminum`·`metal.stainless_steel`·`metal.solder`에 `identifiable_by` sigma_y·etan: [compression.static@1, compression.impact@1], cs_c·cs_p: [compression.impact@1]. `polymer.emc`는 etan 없이. `models`는 더하지 않았다. **딸린 변화**: 이 네 계열 재료를 다른 시험(굽힘·CHIT 등)에서 찾으면 K3 [변수 추천]이 σy(·Etan)를 "이 시험으로 정해지지 않음"(고정 권장)으로 보인다. 계획 해시·덱은 그대로. 에이전트 상세 크기 최대 7298 B ≤ 7300(EMC 7215, 솔더 7105) | `unit/test_compression_knowledge.py` |
+| 에이전트 | §11 | `integration/test_agent_tools_compression.py`, `unit/test_agent_compat.py` |
+
+- 테이프 고속: `rate_base` 처음 값 "slowest", 속도 값(coh_*)은 `RATE_KEYS`가 아니라 후보 행·시작값 규칙이 닿지 않는다 → 테이프 고속 시험 전부와 테이프·PKG 계획 해시가 그대로다.
+- Mock 확인(2.5·5 m/s, 참값 σy 220·C 6500·p 4, p 고정, adaptive_lhs 60회, C 범위 참값의 0.1 ~ 10배): 함께 맞춤 σy 214.6(−2.5 %), C 5990(참값 0.92배). 같은 데이터를 한 속도 카드(5 m/s)로 맞추면 σy 387(1.76배) — 속도 효과가 섞인다. C는 예산·범위에 따라 2400 ~ 11000으로 흔들려 시험은 "참값의 3배 안"만 본다.
+

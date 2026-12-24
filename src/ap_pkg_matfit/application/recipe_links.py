@@ -105,6 +105,10 @@ class RecipeLink:
     by_materials: bool = False           # 테이프 이름이 같으면 대상이 여럿이어도 한 계획에 쓴다(계획의 대상은 재료 번호·카드만 정한다)
     per_case_test: bool = False          # 케이스마다 같은 연결·같은 탭의 시험 중 하나를 고른다(`retarget`, 압축: 준정적·충격).
                                          # 확정 해시에 시험이 들어가지 않는 연결만 켠다(굽힘은 방법이 시험을 정한다)
+    new_case_id: str = ""                # 방법 화면 [하중 추가]의 새 케이스 ID: "" = 고른 행을 복사하면 그 ID에 번호, 고른 행이
+                                         # 없으면 "조건키_대상"(굽힘). "condition_target" = 고른 행과 조건·대상이 다르면 그 조건·대상
+                                         # 에서 "조건키_대상"(테이프 정적·압축). "target" = 그때 대상 이름만(테이프 고속: 조건
+                                         # 이름이 길어 좁은 칸에서도 끝 번호가 보이게)
 
     # -------------------------------------------------------------- 케이스 칸
 
@@ -279,15 +283,16 @@ class RecipeLinkCatalog:
 
 def _builtin_links() -> tuple[RecipeLink, ...]:
     from .bend_recipes import BEND_LINK
+    from .compression_recipes import COMPRESSION_LINK
     from .rig_recipes import RIG_LINK
     from .tape_impact_recipes import TAPE_IMPACT_LINK
     from .tape_recipes import TAPE_LINK
 
-    return (BEND_LINK, RIG_LINK, TAPE_LINK, TAPE_IMPACT_LINK)
+    return (BEND_LINK, RIG_LINK, TAPE_LINK, TAPE_IMPACT_LINK, COMPRESSION_LINK)
 
 
 # 프로그램 전체가 읽는 연결 등록부. 기본 연결: "bend"(굽힘 3점·4점), "rig"(CHIT 시험기), "tape"(테이프 정적),
-# "tape_impact"(테이프 고속, 듀폰 지그)
+# "tape_impact"(테이프 고속, 듀폰 지그), "compression"(준정적·충격 압축, 위·아래 평판)
 RECIPE_LINKS = RecipeLinkCatalog(_builtin_links)
 
 

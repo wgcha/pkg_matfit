@@ -3,7 +3,8 @@
 후보 목록은 시험과 무관하게 PKG 재료 × 재료 모델 파라미터 전체(`ProjectService.fit_key_options`)이고, 그 시험의 곡선에
 나타나지 않는 값(`TestKind.unseen_keys`)만 고를 수 없게 막는다(`seen_options`).
 여기서는 그중 '이 시험으로 정할 수 있는 것'을 기본 체크로 제안하고(시험 종류 설명서 `TestKind.fit_keys`),
-식별이 어려운 조합에 한 줄 경고를 단다(준정적/충격 구분 `TestKind.rate`). 테이프 시험은 단계에 있는 시편 종류로 제안을 고르고,
+식별이 어려운 조합에 한 줄 경고를 단다(준정적/충격 구분 `TestKind.rate`, 압축은 계열 `TestKind.family`로 글만 다르다).
+테이프 시험은 단계에 있는 시편 종류로 제안을 고르고,
 경고는 여기 규칙이 아니라 곡선 계산(`application/tape_fit.py`·`dupont_fit.py`)이 정한다.
 """
 from __future__ import annotations
@@ -46,6 +47,17 @@ def identifiability_warning(test: str, key: str) -> str:
     n, kind = _name(key), TEST_KINDS.resolve(test)
     if kind.family == "tape":
         return ""
+    if kind.family == "compression":            # 압축: 장비 휨·마찰이 값을 바꾼다(계약 stage29 §9.3·§16.10)
+        if kind.rate == "static":
+            if n == "static_e":
+                return "크로스헤드 변위면 장비가 휜 양이 섞여 탄성계수가 작게 나옵니다(신율계 데이터 권장)"
+            if n in _RATE_FAIL:
+                return "정적 압축으로는 변형률 속도·파손 변수를 정할 수 없음"
+            if n in _HARDENING:
+                return "압축 하중이 항복을 넘어야 정해지고, 마찰이 크면 경화가 크게 보임"
+            return ""
+        if n == "dynamic_e":
+            return "충격 압축의 처음 기울기는 하중계 떨림이 섞여 탄성계수를 정하기 어렵습니다"
     if kind.rate == "static":
         if n in _RATE_FAIL:
             return "정적 굽힘으로는 변형률 속도·파손 변수를 정할 수 없음"

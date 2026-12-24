@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Sequence
 
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
+from ap_pkg_matfit.domain.hardening import RATE_KEYS, RateStart
 from ap_pkg_matfit.domain.digest import flag_name
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.knowledge.catalog import (
@@ -550,6 +551,18 @@ class KnowledgeService:
                     continue
                 out[f"{mat}.{p.name}"] = CatalogLimit(p.limit[0], p.limit[1], p.limit_layer, p.limit_src or p.src,
                                                       fid, (str(p.limit_basis[0]), str(p.limit_basis[1])))
+        return out
+
+    def rate_starts(self, manifest: ProjectManifest) -> dict[str, RateStart]:
+        """분류된 재료의 속도 항 참고값 {`<재료>.cs_c`: RateStart}(계열의 추정 항목 typical·range, 계약 stage29 §17). 재료 값에 넣지
+        않는다: 속도 항을 찾는 단계의 시작값·범위와 함께 맞춤에서 고정하는 짝의 값으로만 쓴다(`RecipeCompiler`)."""
+        cat = self.catalog()
+        out: dict[str, RateStart] = {}
+        for f in manifest.material_families:
+            fam = cat.family(f.family_id)
+            for p in (fam.param(name) for name in RATE_KEYS) if fam is not None else ():
+                if p is not None and not p.ratio_to:
+                    out[f"{f.material}.{p.name}"] = RateStart(float(p.typical), float(p.range[0]), float(p.range[1]), fam.label_ko)
         return out
 
     def coupon_defaults(self, coupon: TapeCoupon) -> dict[str, dict[str, float]]:

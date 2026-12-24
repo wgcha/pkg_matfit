@@ -220,10 +220,28 @@ def test_dupont_frames_added_only_optional_fields_in_0_12_0():
     """0.11.0 → 0.12.0(단계 28 B5): `package_patch`에 선택 필드 `frame`(듀폰 프레임의 치수와 재료 이름)만 더했다. 도구 수와
     필수 묶음은 그대로다."""
     new = _current()
-    assert TOOLSET_VERSION == "0.12.0" and _old()["toolset_version"] == "0.12.0"
     assert not [n for n, t in new["tools"].items() if t["since"] == "0.12.0"]
     old = copy.deepcopy(new)
     new["toolset_version"], old["toolset_version"] = "0.12.0", "0.11.0"
     del old["tools"]["package_patch"]["input_schema"]["properties"]["frame"]
     assert compat_issues(old, new) == [] and version_issues(old, new) == []
     assert version_issues(old, {**new, "toolset_version": "0.11.0"})         # 칸을 더했는데 그대로면 실패
+
+
+def test_compression_added_only_optional_fields_in_0_13_0():
+    """0.12.0 → 0.13.0(단계 29 C3b): `package_patch`의 선택 필드 `compression`(압축 시편), `case_add`의 선택 칸 test·
+    velocity_mm_s·mass_g, `fit_key_options`의 선택 칸 test와 역할 enum `joint`만 더했다. 도구 수와 필수 묶음은 그대로다."""
+    new = _current()
+    assert TOOLSET_VERSION == "0.13.0" and _old()["toolset_version"] == "0.13.0"
+    assert not [n for n, t in new["tools"].items() if t["since"] == "0.13.0"]
+    old = copy.deepcopy(new)
+    new["toolset_version"], old["toolset_version"] = "0.13.0", "0.12.0"
+    tools = old["tools"]
+    del tools["package_patch"]["input_schema"]["properties"]["compression"]
+    for name in ("test", "velocity_mm_s", "mass_g"):
+        del tools["case_add"]["input_schema"]["properties"][name]
+    del tools["fit_key_options"]["input_schema"]["properties"]["test"]
+    role = tools["fit_key_options"]["input_schema"]["properties"]["role"]
+    role["enum"] = [v for v in role["enum"] if v != "joint"]
+    assert compat_issues(old, new) == [] and version_issues(old, new) == []
+    assert version_issues(old, {**new, "toolset_version": "0.12.0"})         # 칸을 더했는데 그대로면 실패

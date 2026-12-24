@@ -23,19 +23,18 @@ REFERENCE_RATES: Mapping[str, tuple[str, ...]] = {
 FitStage = tuple[str, object, Sequence[str]]    # 피팅 단계의 (시험, 받는 확정값, 찾는 값 `<재료>.<이름>`)
 
 
-def _rated_kinds(stages: Iterable[FitStage]) -> dict[TestKind, bool]:
+def _rated_kinds(stages: Iterable[FitStage | tuple[str, object]]) -> dict[TestKind, bool]:
     """속도 항을 단계에서 켜고 끄는 시험 → 속도 항까지 맞추는가(계획에 나온 순서)."""
     out: dict[TestKind, bool] = {}
-    for test, lock, keys in stages:
+    for test, lock, *keys in stages:
         kind = TEST_KINDS.get(test)
         if kind is not None and kind.rate_by_stage:
-            finds = any(k.partition(".")[2] in kind.rate_params for k in keys)
-            out[kind] = out.get(kind, False) or bool(lock) or finds
+            out[kind] = out.get(kind, False) or bool(lock) or any(map(kind.finds_rates, keys))
     return out
 
 
-def one_speed_kinds(stages: Iterable[FitStage]) -> tuple[TestKind, ...]:
-    """피팅 단계들 가운데 한 속도 시험의 설명서."""
+def one_speed_kinds(stages: Iterable[FitStage | tuple[str, object]]) -> tuple[TestKind, ...]:
+    """피팅 단계들 가운데 한 속도 시험의 설명서. 찾는 값을 적지 않은 단계는 속도 값을 찾지 않는 것으로 본다."""
     return tuple(k for k, rated in _rated_kinds(stages).items() if not rated)
 
 

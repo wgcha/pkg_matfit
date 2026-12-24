@@ -1,5 +1,5 @@
-"""프로젝트 템플릿 6종: 표준 2단계(정적 굽힘 → CHIT), 3점 굽힘, CHIT 충격(셋은 데이터셋이 없다), 테이프 정적, 테이프 정적 → 고속,
-테이프 고속(셋은 예시 데이터까지).
+"""프로젝트 템플릿 7종: 표준 2단계(정적 굽힘 → CHIT), 3점 굽힘, CHIT 충격(셋은 데이터셋이 없다), 테이프 정적, 테이프 정적 → 고속,
+테이프 고속, 압축 경화 곡선(넷은 예시 데이터까지).
 
 12-14 사용자 결정: 간이 소형 충격(`impact.compact@1`)을 템플릿에서 뺐다. 소형 충격 단독 템플릿은 없애고,
 표준 2단계의 충격 단계는 CHIT로 바꿨다. 시험 유형 자체는 남아 있어 예전 프로젝트는 그대로 열린다.
@@ -11,7 +11,10 @@ schema 2(단계 18 D3 §1.4): 굽힘 템플릿은 시험 레시피(방법) `bend
 테이프 정적(단계 27 T2-2 `tape_static`)은 두 시편의 시험 모델까지 확정하고 계산기로 만든 예시 곡선을 넣어, 만들자마자 실행할 수
 있다. 가상 데이터는 실제 솔버 프로필이 거절하므로 고른 프로필 대신 시험용 가상 솔버(`mock_test`)를 쓴다. 테이프 정적 → 고속(단계 28
 `tape_static_fast`)도 같고, 듀폰 프레임 시편과 고속 케이스 셋(하나는 검증 역할)이 더 있다. 테이프 고속(`tape_fast`)은 프레임만 있고,
-속도가 다른 세 곡선 가운데 하나로 한 속도 카드를 맞추는 계획이다(§9.1, 속도 항까지로 바꿀 수 있다)."""
+속도가 다른 세 곡선 가운데 하나로 한 속도 카드를 맞추는 계획이다(§9.1, 속도 항까지로 바꿀 수 있다).
+
+압축 경화 곡선(단계 29 C3 `compression_static`)은 원기둥 압축 시편 하나, 확정한 시험 레시피, 예시 데이터를 붙인 준정적 케이스와
+방식을 보여 주는 충격 케이스(데이터 없음, 계획 밖)를 넣는다. 계획은 준정적 한 단계로 항복 응력·접선계수를 찾는다."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -22,12 +25,15 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ap_pkg_matfit.domain.cohesive import CohesiveLaw, ModeLaw
+from ap_pkg_matfit.domain.compression_case import CompressionLaw, curve_of as compression_curve_of, load_of
+from ap_pkg_matfit.domain.compression_spec import CompressionJig, CompressionSpecimen
+from ap_pkg_matfit.domain.compression_spec import build_assembly as compression_assembly
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
 from ap_pkg_matfit.domain.dupont_calc import simulate
 from ap_pkg_matfit.domain.dupont_case import case_of
 from ap_pkg_matfit.domain.dupont_spec import default_spec
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import Layer, PackageSpec, frame_package, tape_package
+from ap_pkg_matfit.domain.geometry import Layer, PackageSpec, compression_package, frame_package, tape_package
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.specimens import CaseSpec, Specimen
@@ -36,9 +42,10 @@ from ap_pkg_matfit.domain.tape_coupon import TapeCoupon, default_coupon, new_cou
 from ap_pkg_matfit.domain.tape_frame import TapeFrame, new_frame
 from ap_pkg_matfit.domain.tape_plan import ArmElastic, plan_load
 from ap_pkg_matfit.domain.tape_static import TapeStaticJig, build_assembly
-from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC
+from ap_pkg_matfit.domain.test_kinds import COMPRESSION_IMPACT, COMPRESSION_STATIC, TAPE_IMPACT, TAPE_STATIC
 
 from .bend_recipes import BendMethod, BendMethodCondition
+from .compression_recipes import COMPRESSION_LINK, CompressionMethod
 from .project_service import ProjectManifest, ProjectService
 from .recipe_combos import CONDITION_SEP, combo_id
 from .recipe_links import RECIPE_LINKS
@@ -49,7 +56,8 @@ if TYPE_CHECKING:
     from .recipe_links import RecipeLinkService
     from .rig_service import RigService
 
-TEMPLATE_IDS = ("standard_2stage", "bending_3point", "chit_impact", "tape_static", "tape_static_fast", "tape_fast")
+TEMPLATE_IDS = ("standard_2stage", "bending_3point", "chit_impact", "tape_static", "tape_static_fast", "tape_fast",
+                "compression_static")
 
 _PACKAGE = PackageSpec("pkg_a", 14.0, 2.0, (Layer("die", 0.2, "die"), Layer("emc", 0.3, "emc")))
 _BASELINE = {
@@ -320,11 +328,74 @@ _ONE_SPEED_STAGE = _FAST_STAGE.replace("[frame_2, frame_3]\n    lock_from: tape_
     "[tape.coh_t1, tape.coh_g1c_inf]", "[tape.coh_t0, tape.coh_g1c]")
 
 
+# ---------------------------------------------------------------- 압축 경화 곡선(단계 29 C3)
+
+COMPRESSION_METHOD_ID = "comp_std"      # 압축 템플릿 시험 레시피(방법): 평판 마찰 0.1·요소 0.5 mm(처음 값)
+COMPRESSION_PROFILE = "mock_test"       # 예시 데이터는 가상 데이터라 실제 솔버 실행 설정으로는 풀 수 없다
+_COMP_ID = "cyl_demo"
+_COMP_SPECIMEN = CompressionSpecimen("cylinder", 10.0, 10.0, material="al")     # 지름 10 · 높이 10 mm 원기둥
+# 예시 재료: 교과서 알루미늄 합금(밀도 2.7 g/cm³, ν 0.33, E 70 GPa). σy·Etan은 탐색 시작값이고 답은 아래 예시 값이다
+_COMP_BASELINE = {"al.rho": 2.7e-9, "al.nu": 0.33, "al.static_e": 7.0e4, "al.sigma_y": 200.0, "al.etan": 1000.0}
+COMPRESSION_EXAMPLE_VALUES = {"sigma_y": 250.0, "etan": 700.0}      # 예시 곡선을 만든 값(찾아야 할 답, 교과서 알루미늄)
+# 예시 곡선의 끝 변위 0.5 mm(높이의 5 %). Mock 곡선은 장비 휨이 없어 탄성 구간이 약 0.03 mm뿐이고, 목적 함수는 곡선을 201점
+# 등간격 밴드로 옮겨 최대 하중 20 % 아래의 점 3개 이상으로 처음 기울기를 잰다: 끝 변위 ≤ 약 20·H·σ/E(높이의 약 7 %)여야
+# 기울기 지표를 잴 수 있다(계약 stage29 §14.3). 1 mm면 점이 2개라 기울기 지표가 판정 불가가 된다
+_COMP_CURVES = (("cyl_1", 0.5),)
+_COMP_VELOCITY = 100.0                  # 준정적 속도 mm/s(실제 시험보다 빠른 준정적, 설명서 처음 값)
+# 평가 60회: 변형률 5 %에서는 접선계수가 최대 하중·흡수 에너지에 약하게만 드러나 40회로는 덜 모인다(계약 §10 잰 값)
+_COMP_STAGE = """  - id: compression_fit
+    test: compression.static@1
+    cases: [cyl_1]
+    material_keys: [al.sigma_y, al.etan]
+    optimizer:
+      id: adaptive_lhs@3
+      max_evaluations: 60
+    objective: compression_curve_v1
+    gate: {policy: stop, profile: compression_qualification_v1}
+    outputs: {lock: compression_properties}
+"""
+
+
+def _compression_cases() -> tuple[CaseSpec, ...]:
+    """준정적 케이스(예시 데이터, 계획에 듦)와 충격 케이스(질량 5 kg·5 m/s, 데이터 없음 — 탭에서 방식 고르기를 보여 준다)."""
+    spec = f"spec_{_COMP_ID}"
+    static = CaseSpec("cyl_1", spec, COMPRESSION_STATIC.test_id, COMPRESSION_STATIC.default_jig, "front", None, "fit",
+                      COMPRESSION_STATIC.load_defaults, condition_id=COMPRESSION_METHOD_ID)
+    impact = CaseSpec("cyl_impact", spec, COMPRESSION_IMPACT.test_id, COMPRESSION_IMPACT.default_jig, "front", None, "fit",
+                      COMPRESSION_IMPACT.load_defaults, condition_id=COMPRESSION_METHOD_ID)
+    return static, impact
+
+
+def _compression_curves(spec: CompressionSpecimen, end_mm: float, values: Mapping[str, float]) -> list[CurveSeries]:
+    """준정적 예시 하중–변위: 재료 값 `values`를 Mock과 같은 해석식(탄성 + 부피 일정 + 마찰 보정)에 넣은 것."""
+    m = spec.material
+    law = CompressionLaw(values[f"{m}.static_e"], values[f"{m}.nu"], values[f"{m}.rho"], values[f"{m}.sigma_y"],
+                         values[f"{m}.etan"])
+    x, y = compression_curve_of(compression_assembly(spec, CompressionJig()), law,
+                                load_of(_COMP_VELOCITY, end_mm / _COMP_VELOCITY))
+    return _series(x, y, AxisKind.DISPLACEMENT, "mm")
+
+
+def _fill_compression(service: ProjectService, links: "RecipeLinkService", tpl: ProjectTemplate) -> None:
+    """압축 템플릿: 시험 레시피 저장 → 시편 확정(케이스에 반영) → 준정적 케이스에 예시 곡선(종료 시간은 곡선의 끝에 맞춘다)."""
+    pids = tuple(p.package_id for p in tpl.packages if p.compression is not None)
+    links.save_method(COMPRESSION_LINK.kind, CompressionMethod(COMPRESSION_METHOD_ID, applies_to=pids))
+    _confirm(links, COMPRESSION_LINK.kind, COMPRESSION_METHOD_ID, pids, tpl.template_id)
+    values = {**tpl.baseline.as_dict(), **dict(tpl.answer)}
+    pkgs = {f"spec_{p.package_id}": p for p in tpl.packages}
+    of = {c.case_id: c for c in tpl.cases}
+    for case_id, end in tpl.curves:
+        spec = pkgs[of[case_id].specimen_id].compression
+        assert spec is not None
+        service.add_example_curves(case_id, _compression_curves(spec, end, values))
+
+
 def _build(profile: str) -> tuple[ProjectTemplate, ...]:
     base = ParameterSet.of(_BASELINE)
     spec_a, spec_pop = Specimen("spec_a", "pkg_a"), Specimen("spec_pop", "pkg_pop")
     coupons = tuple(tape_package(pid, c) for pid, c in _TAPE_COUPONS)
     fast = (*(tape_package(pid, c) for pid, c in _FAST_COUPONS), frame_package(_FAST_FRAME, new_frame()))
+    comp = compression_package(_COMP_ID, _COMP_SPECIMEN)
     return (
         ProjectTemplate(
             "standard_2stage", "표준 2단계(정적 굽힘 → CHIT 충격)",
@@ -371,6 +442,16 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
             tuple(_fast_case(cid, *of) for cid, of in _ONE_SPEED_CASES.items()), ParameterSet.of(_ONE_SPEED_BASELINE),
             _BOUNDS_ALL, _recipe("tape_fast", _ONE_SPEED_STAGE, TAPE_PROFILE, package=_FAST_FRAME),
             packages=fast[-1:], curves=_ONE_SPEED_CURVES, answer=_answer(_ONE_SPEED_ANSWER), profile=TAPE_PROFILE),
+        ProjectTemplate(
+            "compression_static", "압축 경화 곡선 피팅(준정적)",
+            "원기둥 압축 시편을 위·아래 평판으로 누른 하중–변위 곡선으로 항복 응력과 경화(접선계수)를 정한다. 시편과 시험 "
+            "레시피, 예시 데이터까지 갖춰 바로 실행할 수 있고, 충격 압축 케이스도 하나 있어 케이스별 하중에서 방식을 바꿔 볼 수 "
+            "있다. 예시 데이터라 실제 해석에는 측정 데이터로 바꾸세요. 솔버 실행 설정은 시험용 가상 솔버로 정해집니다.",
+            comp, (Specimen(f"spec_{_COMP_ID}", _COMP_ID),), _compression_cases(), ParameterSet.of(_COMP_BASELINE),
+            _BOUNDS_ALL, _recipe("compression_static", _COMP_STAGE, COMPRESSION_PROFILE, package=_COMP_ID),
+            packages=(comp,), curves=_COMP_CURVES,
+            answer=tuple((f"{_COMP_SPECIMEN.material}.{k}", v) for k, v in COMPRESSION_EXAMPLE_VALUES.items()),
+            profile=COMPRESSION_PROFILE),
     )
 
 
@@ -387,7 +468,7 @@ def create_project(service: ProjectService, template_id: str, project_id: str, n
                    rig_source: Path | None = None, rigs: "RigService | None" = None) -> ProjectManifest:
     """템플릿 새 프로젝트(schema 2). 굽힘 케이스가 있는 템플릿은 방법 `bend_std`를 저장하고(확정 안 함), CHIT 템플릿
     (`standard_2stage`·`chit_impact`)은 표준 소형 충격 시험기를 가져와 방법 `chit_rear_comp`를 저장한 뒤 조합
-    `chit_rear_comp--pkg_pop`을 확정한다(CHIT 케이스 없음). 테이프 템플릿 셋은 방법 확정과 예시 데이터까지 넣고, 프로필은
+    `chit_rear_comp--pkg_pop`을 확정한다(CHIT 케이스 없음). 테이프 템플릿 셋과 압축 템플릿은 방법 확정과 예시 데이터까지 넣고, 프로필은
     `ProjectTemplate.profile`(시험용 가상 솔버)로 정한다. 모든 템플릿에 `links`(RecipeLinkService)가 필요하다 — 없으면
     INVALID_STATE. `rigs`·`rig_source`를 안 주면 bootstrap이 ProjectService에 붙인 값(`attach_chit`)을 쓴다."""
     tpl = next((t for t in _build(profile) if t.template_id == template_id), None)
@@ -408,7 +489,9 @@ def create_project(service: ProjectService, template_id: str, project_id: str, n
                 bounds_auto=True)
     service.save(m)
     service.save_recipe(f"recipes/{template_id}.yaml", tpl.recipe_yaml)
-    if tpl.curves:
+    if tpl.curves and any(p.compression is not None for p in tpl.packages):
+        _fill_compression(service, links, tpl)
+    elif tpl.curves:
         _fill_tape(service, links, tpl)
     elif tpl.cases:
         links.save_method("bend", bend_method(tpl.package.package_id))

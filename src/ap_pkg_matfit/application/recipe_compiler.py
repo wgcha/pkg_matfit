@@ -20,7 +20,7 @@ from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade, check
 from ap_pkg_matfit.domain.cohesive import uses_param
-from ap_pkg_matfit.domain.hardening import RATE_KEYS
+from ap_pkg_matfit.domain.hardening import RATE_EXAMPLE, RATE_KEYS, RATE_PAIR_MSG, RateStart
 from ap_pkg_matfit.domain.material_cards import effective_material_modes
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, ParameterSet, RawMaterialCard, check_key_overlap, verify_lock,
@@ -28,11 +28,11 @@ from ap_pkg_matfit.domain.materials import (
 from ap_pkg_matfit.domain.mesh import MeshSpec
 from ap_pkg_matfit.domain.objectives import ComparisonSet, GatePolicy, ObjectiveSpec, RankEntry
 from ap_pkg_matfit.domain.optimization import SearchSpace
-from ap_pkg_matfit.domain.search_bounds import check_bounds, limit_side, model_lower
+from ap_pkg_matfit.domain.search_bounds import KeyBounds, check_bounds, key_bounds, limit_side, model_lower
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.tape_case import empty_value_text
-from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 
 from . import dupont_fit
 from .material_card_library import CardEntry, read_project_card
@@ -47,7 +47,7 @@ from .recipe_links import (
     RECIPE_LINKS, CompileScope, LinkEnv, SnapshotKey, link_for, plan_link_snapshots, plan_order, snapshot_key,
 )
 from .registry import Registry
-from .speed_plan import not_faster, speeds_text
+from .speed_plan import JOINT, joint_rate_count, not_faster, speed_groups, speeds_text
 from .speed_scope import REFERENCE_RATES, FitStage, borrowed_rates, one_speed_kinds, unused_rates, used_speeds
 from .tape_recipes import TapeRecipe
 from .compression_recipes import CompressionRecipe
@@ -303,7 +303,8 @@ class RecipeCompiler:
     def __init__(self, registry: Registry, project: ProjectManifest, catalog: ProfileCatalog,
                  files: ProjectFiles, link_services: Mapping[str, object] | None = None,
                  card_reader: Callable[[str, str], tuple[CardEntry, str]] | None = None,
-                 knowledge: KnowledgeBasis | None = None) -> None:
+                 knowledge: KnowledgeBasis | None = None,
+                 rate_starts: Mapping[str, RateStart] | None = None) -> None:
         # link_services: 시험 레시피 연결 종류 → 확정 서비스(예: "rig" → RigRecipeService). 있으면 연결 검사가
         # 서비스 상태(예: 확정 뒤 시험기 설정 변경)도 오류로 본다(`RecipeLink.check_compile`).
         # card_reader: (card_id, sha256) → (card.json, card.k). None이면 프로젝트 사본(`read_project_card`) — 가상검증
@@ -316,6 +317,9 @@ class RecipeCompiler:
         self._files = files
         # 물리 타당성 근거(단계 22 K1): 분류된 재료의 카탈로그 한계가 탐색 절대 한계 기본값이 된다(사용자 한계가 이긴다)
         self._knowledge = knowledge
+        # 속도 항(cs_c·cs_p)의 참고값(분류된 재료 계열의 추정 항목, `KnowledgeService.rate_starts`): 재료 값이 없을 때 찾는 단계의
+        # 시작값·탐색 범위와, 함께 맞춤에서 고정하는 짝의 값이 된다. 찾거나 고정하지 않으면 계획에 나타나지 않는다
+        self._rate_starts = dict(rate_starts or {})
         self.warnings: tuple[Issue, ...] = ()       # 마지막 compile의 경고(오류 아님)
 
     def _targets(self, package: PackageSpec | None, recipe: RecipeSpec, case_ids: Sequence[str]) -> tuple[PackageSpec, ...]:
@@ -349,7 +353,7 @@ class RecipeCompiler:
         """이 계획이 쓰는 속도 값으로 바꾼 프로젝트(계약 stage28-tape-impact §9.1, stage30-tape-shear §7). 같은 시험의 느린 단계가 넘긴
         정적 값에 속도 항을 더하는 단계가 있으면 기준 속도를 그 느린 단계의 속도로 바꾸고(그 단계보다 빠르지 않은 케이스는 알린다), 한
         속도 시험이 있으면 재료 표에서 쓰지 않는 속도 값을 뺀다. 바꾼 기준 속도를 대신 쓰던 다른 시험에는 재료 표의 값을 제자리에 옮겨
-        적는다. 다른 계획은 그대로."""
+        적는다. 찾지 않는 속도 항 짝은 참고값으로 채운다(`_fixed_rate_pairs`). 다른 계획은 그대로."""
         base, table, stages = self._project.baseline, self._project.baseline.as_dict(), _fit_stages(recipe)
         kinds = {st.test for st in recipe.stages if (k := TEST_KINDS.get(st.test)) is not None and k.rate_by_stage}
         for st in recipe.stages:
@@ -385,7 +389,56 @@ class RecipeCompiler:
                 why = f"{', '.join(k.label for k in one)} 시험은 속도 항 없이 맞추므로" if len(one) < len(kinds) else "한 속도 카드라서"
                 warn("baseline", f"{why} 재료 표의 속도 값({', '.join(given)})은 쓰지 않습니다")
             base = ParameterSet(tuple((k, v) for k, v in base.values if k not in gone))
+        if fixed := self._fixed_rate_pairs(recipe, set(base.as_dict())):
+            for key, (value, label) in fixed.items():
+                warn("baseline", f"{key}는 찾지 않고 참고값표 {label}의 추정값 {value:g}로 고정합니다(재료 값이 없어서) — 재료 값에 넣으면 "
+                                 "그 값을 씁니다")
+            base = base.merged(ParameterSet.of({k: v for k, (v, _label) in fixed.items()}))
         return self._project if base is self._project.baseline else replace(self._project, baseline=base)
+
+    def _rate_start(self, key: str, spec: Any, kb: KeyBounds, project: ProjectManifest,
+                    default_limit: tuple[float, float] | None, path: str, warn: Callable[[str, str], None]) -> KeyBounds:
+        """재료 값과 직접 정한 범위가 없는 속도 항 키의 탐색 범위: 참고값(`rate_starts`)이 있으면 시작값 = 대표값, 범위 = 일반 범위
+        (출처 표시 "reference"), 없으면 모델 범위 그대로. 어느 쪽이든 알린다."""
+        start = self._rate_starts.get(key)
+        if start is None:
+            warn(path, f"{key}의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — 재료 값에 시작값(예: {RATE_EXAMPLE})을 넣거나 탐색 "
+                       "범위를 직접 정하세요")
+            return kb
+        typical, lo, hi, label = start
+        warn(path, f"{key}의 시작값이 비어 있어 참고값표 {label}의 추정값 {typical:g}(범위 {lo:g} ~ {hi:g})에서 찾습니다 — 재료 값에 "
+                   "시작값을 넣거나 탐색 범위를 직접 정하면 그 값을 씁니다")
+        return replace(key_bounds(spec, typical, (lo, hi), project.limits().get(key), default_limit), source="reference")
+
+    def _check_joint(self, kind: TestKind, stage: StageSpec, cases: Sequence[CaseSpec], path: str,
+                     bad: Callable[[str, str], None], warn: Callable[[str, str], None]) -> None:
+        """함께 맞춤 단계의 속도 수: 속도가 다른 곡선이 2개 미만이면 오류(한 곡선으로는 정적 값과 속도 항이 서로 메워진다), 찾는 속도
+        값이 `joint_rate_count`보다 많으면 경고."""
+        n = len(speed_groups(cases, stage.test))
+        found = [k for k in stage.material_keys if k.partition(".")[2] in kind.rate_params]
+        if n < 2:
+            bad(path, f"{', '.join(found)}: 앞 단계 확정값 없이 속도 항을 찾으려면 속도가 다른 곡선이 2개 이상 있어야 합니다 — 한 속도의 "
+                      "곡선으로는 항복 응력과 속도 항이 서로 메워집니다. 속도가 다른 케이스를 넣거나, 정적 단계의 확정값을 받게 하거나, "
+                      "속도 항을 찾을 변수에서 빼세요")
+        elif len({k.partition(".")[2] for k in found}) > (most := joint_rate_count(n, kind)):
+            names = ", ".join(kind.rate_labels[kind.rate_params.index(k.partition(".")[2])] for k in found)
+            warn(path, f"속도 {n}개의 곡선으로 {names}를 정적 값과 함께 찾습니다 — 값이 서로 메워질 수 있어 속도 값은 {most}개까지 "
+                       "권합니다(나머지는 찾을 변수에서 빼면 재료 값으로 고정)")
+
+    def _fixed_rate_pairs(self, recipe: RecipeSpec, given: set[str]) -> dict[str, tuple[float, str]]:
+        """찾는 단계가 속도 항 짝(`RATE_KEYS`)의 한쪽만 찾고 다른 쪽이 재료 값에 없을 때 참고값으로 채울 {키: (값, 계열 이름)}(함께
+        맞춤의 "속도 2개면 p 고정"). 참고값이 없으면 채우지 않는다 — 짝 검사가 그 키 탓으로 막는다."""
+        out: dict[str, tuple[float, str]] = {}
+        for st in recipe.stages:
+            kind = TEST_KINDS.get(st.test)
+            if kind is None or not kind.rate_by_stage:
+                continue
+            for mat in dict.fromkeys(k.partition(".")[0] for k in st.material_keys if k.partition(".")[2] in RATE_KEYS):
+                for name in RATE_KEYS:
+                    k = f"{mat}.{name}"
+                    if k not in st.material_keys and k not in given and (start := self._rate_starts.get(k)) is not None:
+                        out[k] = (start[0], start[3])
+        return out
 
     def _stage_cases(self, stage: StageSpec) -> list[CaseSpec]:
         return [c for cid in stage.cases if (c := self._project.case(cid)) is not None and c.test_id == stage.test]
@@ -495,11 +548,16 @@ class RecipeCompiler:
             if md == "plastic_erosion" and not any(f"{mat}.{n}" in base_keys for n in EROSION_PARAMS):
                 bad(f"baseline.{mat}", f"재료 모드 plastic_erosion에는 baseline 침식 키가 하나 이상 필요하다: "
                                        f"{', '.join(EROSION_PARAMS)}")
+        # 속도 항 짝의 한쪽만 재료 값에 있고 다른 쪽을 단계가 찾으면(함께 맞춤의 p 고정) 기준값만으로는 짝이 비어도 실행에서는 찬다
+        searched_rates = {k for st in recipe.stages for k in st.material_keys if k.partition(".")[2] in RATE_KEYS} \
+            if mode == "recipe" else set()
         if model is not None:
             try:
                 model.resolve(project.baseline, modes)
             except MatfitError as e:
                 for i in e.issues or (Issue(e.code, "baseline", e.message),):
+                    if i.message == RATE_PAIR_MSG and any(f"{i.path.partition('.')[0]}.{n}" in searched_rates for n in RATE_KEYS):
+                        continue
                     empty = next(filter(None, (_empty_text(p, i.path) for p in targets)), None)
                     bad(f"baseline.{i.path}", empty if empty and i.path not in base_keys else i.message, i.code)
 
@@ -629,7 +687,7 @@ class RecipeCompiler:
                     warn(f"{path}.cases[{ci}]", f"케이스 {cid}는 검증 역할인데 피팅 단계 {st.id}에 들어 있어 피팅에 "
                                                 f"쓰인다(3. 시험 케이스·데이터 탭에서 역할을 피팅으로 바꾸거나 단계에서 빼세요)")
                 check_case(c, f"{path}.cases[{ci}]", st.test,
-                           stage_rate(c.test_id, st.lock_from) if mode == "recipe" else None)
+                           stage_rate(c.test_id, st.lock_from, st.material_keys) if mode == "recipe" else None)
                 if mode == "recipe":
                     ref = observation_ref(c, f"{path}.cases[{ci}]")
                     if ref is not None:
@@ -680,8 +738,12 @@ class RecipeCompiler:
                         LockedMaterialSet("", "", "", "", "", "", 0, "", (), lock_keys, ParameterSet(()), ""),
                         st.material_keys):
                     bad(f"{path}.material_keys.{i.path}", i.message, i.code)
-            # 탐색 키
+            # 탐색 키. 함께 맞춤(`TestKind.rate_base` "joint"): 확정값 없는 단계가 정적 값과 함께 그 시험의 속도 값도 찾는다
             want_role = "dynamic" if st.lock_from is not None else "static"
+            test_kind = TEST_KINDS.get(st.test)
+            joint = (want_role == "static" and test_kind is not None and test_kind.rate_base == JOINT
+                     and test_kind.finds_rates(st.material_keys))
+            joint_ok = set(test_kind.rate_params) if joint and test_kind is not None else set()
             lower: list[float] = []
             upper: list[float] = []
             hard_lo: list[float] = []
@@ -709,9 +771,12 @@ class RecipeCompiler:
                     continue
                 if spec is None:
                     continue
-                if k not in lock_keys and spec.role != want_role:
+                if k not in lock_keys and spec.role != want_role and name not in joint_ok:
                     bad(f"{path}.material_keys", f"{k}: {_WRONG_ROLE[spec.role]}")
                 kb = project.key_bounds(k, spec, basis.limit_for(k) if basis is not None else None)
+                if name in RATE_KEYS and k not in base_keys and k not in project.manual_bounds():
+                    kb = self._rate_start(k, spec, kb, project, basis.limit_for(k) if basis is not None else None,
+                                          f"{path}.material_keys", warn)
                 entry = basis.entry(k) if basis is not None else None
                 for msg in check_bounds(k, spec, kb, ", ".join(entry.limit_src) if entry is not None else ""):
                     bad(f"{path}.material_keys", msg + _catalog_note(basis, k, kb.limit_origin, msg))
@@ -738,7 +803,8 @@ class RecipeCompiler:
                 for k, why in fit_key_conflicts(model, project.baseline, mode_of, st.material_keys,
                                                 probe).items():
                     bad(f"{path}.material_keys", f"{k}: {why} — 이 키를 탐색하면 실행에서 실패하거나 효과가 없다")
-            test_kind = TEST_KINDS.get(st.test)
+            if joint and test_kind is not None:
+                self._check_joint(test_kind, st, cases, f"{path}.material_keys", bad, warn)
             for k in st.material_keys:
                 mat, _, name = k.partition(".")
                 ref_rates = REFERENCE_RATES.get(name, ())

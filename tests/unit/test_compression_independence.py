@@ -67,8 +67,12 @@ def test_only_numpy_and_the_standard_library():
     assert not v, v
 
 
-def test_screens_do_not_use_compression_yet():
-    """C1은 화면에 압축을 보이지 않는다(C3에서 연결)."""
-    v = _violations(lambda m: m.startswith(("ap_pkg_matfit.ui", "ap_pkg_matfit.agent")),
-                    lambda m, n: any(_hits(n, b) for b in (*CORE, *INFRA, RECIPES, *PLUGINS)))
+def test_screens_use_only_specimen_values_and_the_recipe_service():
+    """화면은 압축 시편 값(모양·치수·검사, `compression_spec`)과 시험 레시피(방법 값·연결, `compression_recipes`, C3 압축 탭)만
+    쓴다. 메쉬·하중 계획·덱·플러그인은 서비스 뒤에 있다. 에이전트 도구(C3b)는 시편 값만 쓴다(시험 레시피는 `METHOD_RULES`·
+    연결 서비스로)."""
+    later = tuple(b for b in (*CORE, *INFRA, *PLUGINS) if b != f"{DOMAIN}.compression_spec")
+    v = _violations(lambda m: m.startswith("ap_pkg_matfit.ui"), lambda m, n: any(_hits(n, b) for b in later))
+    v += _violations(lambda m: m.startswith("ap_pkg_matfit.agent"),
+                     lambda m, n: any(_hits(n, b) for b in (*later, RECIPES)))
     assert not v, v

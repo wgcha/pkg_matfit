@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
                                QStyleOptionViewItem, QTableWidgetItem, QTabWidget, QWidget)
 
 from ap_pkg_matfit.application.curve_table import TableMapping, monotonic_end_index
-from ap_pkg_matfit.domain.geometry import TAPE_TESTS, is_tape
+from ap_pkg_matfit.domain.geometry import COMPRESSION_TESTS, TAPE_TESTS, is_specimen
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
@@ -121,7 +121,7 @@ CASE_HEADS = ("케이스", "시험", "역할", "시험 데이터", "종료\n시�
 C_CASE, C_TEST, C_ROLE, C_DATA, C_END, C_RECIPE = range(len(CASE_COLUMNS))
 # 1280 창에서 가로 스크롤 없음(긴 상태 글은 툴팁과 표 아래 상태 줄). 산포 분석 탭(넓은 오른쪽)에서도 상태 열이 남는다.
 CASE_CAPS = {C_CASE: 110, C_TEST: 82, C_ROLE: 56, C_DATA: 80, C_END: 70}
-TAPE_CAPS = {**CASE_CAPS, C_TEST: 98, C_DATA: 92, C_END: 84}     # 테이프 시편의 케이스가 있을 때(시험 이름·종료 시간이 길다)
+TAPE_CAPS = {**CASE_CAPS, C_TEST: 98, C_DATA: 92, C_END: 84}     # 테이프·압축 시편의 케이스가 있을 때(시험 이름·종료 시간이 길다)
 ROLES = (("fit", "피팅"), ("validation", "검증"))
 ROLE_TIP = ("피팅 = 4. 해석 계획 › 최적화의 단계가 맞추는 케이스, 검증 = 맞춘 물성을 확인만 하는 케이스(가상검증은 역할과 "
             "관계없이 케이스를 고릅니다). 칸을 더블클릭하거나 F2로 고르면 바로 저장합니다.")
@@ -368,17 +368,17 @@ class TestDataPage(QWidget):
     def refresh_cases(self, select: str | None = None) -> None:
         """케이스 표: 케이스 | 시험 | 역할(피팅/검증 콤보) | 데이터셋 | 종료 시간 | 시험 레시피 상태(`case_status`)."""
         keep = select or self.case_id()
-        coupons: dict[str, str] = {}            # 시편 지정 → "시편 dcb_demo (DCB)"(테이프 시편만)
+        coupons: dict[str, str] = {}            # 시편 지정 → "시편 dcb_demo (DCB)"·"시편 cyl_demo (원기둥)"(테이프·압축 시편만)
         try:
             m = self._app.project_service.load()
             cases = m.cases
-            kinds = {p.package_id: package_makeup(p) for p in m.packages if is_tape(p)}
+            kinds = {p.package_id: package_makeup(p) for p in m.packages if is_specimen(p)}
             coupons = {s.specimen_id: f"시편 {s.package_id} ({kinds[s.package_id]})" for s in m.specimens if s.package_id in kinds}
         except Exception as e:  # noqa: BLE001
             self.case_message.setText(describe_error(e))
             cases = ()
         t = self.case_table
-        caps = TAPE_CAPS if any(c.test_id in TAPE_TESTS for c in cases) else CASE_CAPS
+        caps = TAPE_CAPS if any(c.test_id in (*TAPE_TESTS, *COMPRESSION_TESTS) for c in cases) else CASE_CAPS
         grow = C_CASE if any(_impact_record(c.test_id) for c in cases) else None
         if (caps, grow) != (t.caps, t.grow):
             t.set_caps(caps, grow)
@@ -473,7 +473,7 @@ class TestDataPage(QWidget):
         case = self._cases.get(cid or "")
         target = combo_target(self._app, case) if case is not None and needs_confirm(status) else None
         self._target = (case.test_id, *target) if target is not None and case is not None else None
-        noun = "시편" if case is not None and case.test_id in TAPE_TESTS else "PKG"
+        noun = "시편" if case is not None and case.test_id in (*TAPE_TESTS, *COMPRESSION_TESTS) else "PKG"
         kind = TEST_KINDS.get(case.test_id) if case is not None else None
         self.note_label.setText(kind.data_note if kind is not None else "")
         self.note_label.setVisible(bool(self.note_label.text()))

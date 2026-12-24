@@ -149,8 +149,11 @@ def test_save_and_its_result_are_on_the_first_screen(make_window, project, qapp,
         mp.side_buttons[side].click()
         mp.pkg_save_btn.click()
         qapp.processEvents()
+        # 숨은 단추는 처음 크기(640×480)를 그대로 갖고 있어 겹침 비교에서 뺀다. 압축 시편이 없는 이 프로젝트에서 숨는 것은 압축 시편 단추뿐
+        shown = {k: b for k, b in mp.side_buttons.items() if b.isVisibleTo(mp)}
+        assert list(shown) == ["pkg", "tape"] and not mp.side_buttons["compression"].isVisibleTo(mp)
         view, save, said, *sides = (QRect(x.mapToGlobal(QPoint(0, 0)), x.size())
-                                    for x in (w, mp.pkg_save_btn, mp.pkg_message, *mp.side_buttons.values()))
+                                    for x in (w, mp.pkg_save_btn, mp.pkg_message, *shown.values()))
         assert "저장됨" in mp.pkg_message.text() and view.contains(save) and view.contains(said)
         assert not any(save.intersects(b) for b in sides) and said.top() - save.bottom() < 20
 

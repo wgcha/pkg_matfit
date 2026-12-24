@@ -28,10 +28,13 @@ from ap_pkg_matfit.application.fit_advisor import advisor_for
 from ap_pkg_matfit.application.plan_builder import fit_cases, new_plan_path, plan_head, plan_id, plan_target
 from ap_pkg_matfit.application.recipe_combos import specimen_package
 from ap_pkg_matfit.application.run_service import RunRequest
-from ap_pkg_matfit.application.speed_plan import SpeedChoice, choice_note, choose_speed, current_choice, speed_choices
+from ap_pkg_matfit.application.speed_plan import (
+    SpeedChoice, choice_note, choose_speed, current_choice, speed_choices, stage_role,
+)
 from ap_pkg_matfit.application.tape_fit import tape_fit_for
 from ap_pkg_matfit.domain.errors import Issue
-from ap_pkg_matfit.domain.geometry import FRAME_TEST, TAPE_TESTS, is_tape, mixed_plan_text, package_test_issue
+from ap_pkg_matfit.domain.geometry import (COMPRESSION_TESTS, FRAME_TEST, MIXED_SPECIMEN_MSG, TAPE_TESTS, is_compression,
+                                            is_specimen, is_tape, mixed_plan_text, package_test_issue)
 from ap_pkg_matfit.domain.labels import GATE_POLICY_KO, LOCK_MODE_KO
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
@@ -75,6 +78,18 @@ def _defaults(test: str) -> tuple[str, str]:
     사용자가 YAML에서 바꿀 수 있다."""
     k = TEST_KINDS.resolve(test)
     return k.objective, k.gate_profile
+
+
+def same_kind(pkg: Any, test: str) -> bool:
+    """계획 대상(PKG·시편)과 단계 시험의 종류가 같은가: 테이프 시편 ↔ 테이프 시험, 압축 시편 ↔ 압축 시험, PKG ↔ 나머지."""
+    return is_tape(pkg) == (test in TAPE_TESTS) and is_compression(pkg) == (test in COMPRESSION_TESTS)
+
+
+def mixed_text(tests: list[str]) -> str:
+    """한 계획에 섞을 수 없는 시험(PKG·테이프, 압축·나머지)이 있으면 안내 글, 아니면 빈 글."""
+    if mixed := mixed_plan_text(tests):
+        return mixed
+    return MIXED_SPECIMEN_MSG if len({t in COMPRESSION_TESTS for t in tests}) > 1 else ""
 
 
 def spec_pkg_ids(cases: list[Any], packages: dict[str, str]) -> list[str]:
@@ -271,15 +286,16 @@ class StagePage(QWidget):
         spec_pkg = {sp.specimen_id: sp.package_id for sp in m.specimens} if m is not None else {}
         stale = stale_cases(self._app)          # 4번 ⚠ 재확정 필요: 등록된 모든 시험 레시피 연결
         statuses = {c.case_id: case_status(self._app, c, stale) for c in cases}     # 조합 상태(단계 18 E3)
-        role = "dynamic" if r.lock_from else "static"
+        role = stage_role(r)                  # 확정값을 받으면 dynamic, 충격 압축 함께 맞춤이면 joint(계약 stage29 §17)
         tape = r.test in TAPE_TESTS           # 테이프 단계에는 그 시험의 시편만, 다른 단계에는 PKG만
+        comp = r.test in COMPRESSION_TESTS    # 압축 단계에는 그 시험에 쓸 수 있는 시편만(package_test_issue)
         target = self.recipe_package()
         plan_pkg = m.package(target) if m is not None and target else None
         other = plan_pkg is not None and is_tape(plan_pkg) and not tape     # 테이프 계획에 더한 PKG 단계
-        if (tape or other) and target not in spec_pkg_ids(cases, spec_pkg):    # 새 테이프 단계: 계획 대상이 아직 PKG다
+        if (tape or comp or other) and target not in spec_pkg_ids(cases, spec_pkg):    # 새 시편 단계: 계획 대상이 아직 PKG다
             target = next(iter(spec_pkg_ids([c for c in cases if c.case_id in r.cases] or cases, spec_pkg)), target)
         try:
-            options = seen_options(r.test, ps.fit_key_options(role, target))
+            options = seen_options(r.test, ps.fit_key_options(role, target, r.test))
         except Exception:  # noqa: BLE001
             options = ()
         rated = r.test == FRAME_TEST and bool(r.lock_from)     # 고속 값을 찾는 단계: 앞 단계의 확정값을 재료 값에 덮어 판정한다
@@ -291,8 +307,10 @@ class StagePage(QWidget):
         return StagePickDialog(r.stage_id, r.test, cases, stale, options, r.cases, r.material_keys, role, self,
                                source_of=self._source_of(), statuses=statuses,
                                case_packages={c.case_id: spec_pkg.get(c.specimen_id, "") for c in cases},
-                               packages=[p.package_id for p in m.packages if is_tape(p) == tape and
-                                         (not tape or package_test_issue(p, r.test) is None)] if m is not None else (),
+                               packages=[p.package_id for p in m.packages if
+                                         (package_test_issue(p, r.test) is None if comp else
+                                          is_tape(p) == tape and not is_compression(p) and
+                                          (not tape or package_test_issue(p, r.test) is None))] if m is not None else (),
                                plan_package=self.recipe_package(), advise=self.advise_fn(row),
                                coupons=fit.coupon_kinds([c.case_id for c in cases]) if fit is not None else None,
                                judge=judge, speed_note=speed_note if rated else None)
@@ -340,7 +358,7 @@ class StagePage(QWidget):
         self._mark_dirty()
         self.mark_unknown_keys()
         if note:
-            self.message.setText(note if mixed_plan_text(r.test for r in self.model.rows) else note + " — 저장하면 반영됩니다.")
+            self.message.setText(note if mixed_text([r.test for r in self.model.rows]) else note + " — 저장하면 반영됩니다.")
         return True
 
     def recipe_package(self) -> str | None:
@@ -357,7 +375,7 @@ class StagePage(QWidget):
         fn = getattr(getattr(self._app, "recipe_links", None), "plan_package", None)
         if not isinstance(pi, dict) or fn is None:
             return ""
-        if mixed := mixed_plan_text(r.test for r in self.model.rows):
+        if mixed := mixed_text([r.test for r in self.model.rows]):
             return f"⚠ {mixed}. {SPLIT_HOW}"
         cases = tuple(c for r in self.model.rows for c in r.cases)
         old = pi.get("package")
@@ -365,7 +383,7 @@ class StagePage(QWidget):
             m = self._app.project_service.load()
             tests = [r.test for r in self.model.rows]
             target = m.package(old) if old else None
-            wrong = target is not None and bool(tests) and is_tape(target) != (tests[0] in TAPE_TESTS)    # 시험의 종류를 바꿨다
+            wrong = target is not None and bool(tests) and not same_kind(target, tests[0])    # 시험의 종류를 바꿨다
             if self._new_plan or not old or wrong:
                 pi["package"] = plan_target(m, tests, cases) or old or ""
             pick = fn(cases)
@@ -386,7 +404,7 @@ class StagePage(QWidget):
         if not old or pick.package_id is None:
             return f"계획 대상을 정했습니다: {new}"
         pkg = self._app.project_service.load().package(new)
-        if pkg is not None and is_tape(pkg):
+        if pkg is not None and is_specimen(pkg):
             return f"계획 대상을 확정한 시편에 맞췄습니다: {new}(이전 {old})"
         return f"계획 PKG를 시험 레시피 확정 PKG {new}로 맞췄습니다(이전 {old})"
 
@@ -426,16 +444,16 @@ class StagePage(QWidget):
     def key_problems(self) -> dict[int, dict[str, str]]:
         """행 → {탐색 키: 이유}: 지금 PKG 재료 × 재료 모델 파라미터에 없거나 이 Stage에서 탐색할 수 없는 키.
         Lock 참조 Stage의 키(고정돼 넘어오는 값)는 다시 탐색할 수 없다(컴파일러 KEY_OVERLAP과 같은 규칙)."""
-        cache: dict[str, dict[str, object]] = {}
+        cache: dict[tuple[str, str], dict[str, object]] = {}
 
-        def opts(role: str) -> dict[str, object]:
-            if role not in cache:
+        def opts(role: str, test: str) -> dict[str, object]:
+            if (role, test) not in cache:
                 try:
-                    cache[role] = {o.key: o for o in self._app.project_service.fit_key_options(
-                        role, self.recipe_package())}
+                    cache[role, test] = {o.key: o for o in self._app.project_service.fit_key_options(
+                        role, self.recipe_package(), test)}
                 except Exception:  # noqa: BLE001 - 검사는 보조 표시
-                    cache[role] = {}
-            return cache[role]
+                    cache[role, test] = {}
+            return cache[role, test]
 
         try:
             pkg = self._app.project_service.load().package(self.recipe_package() or "")
@@ -443,10 +461,9 @@ class StagePage(QWidget):
             pkg = None
         out: dict[int, dict[str, str]] = {}
         for i, r in enumerate(self.model.rows):
-            if pkg is not None and is_tape(pkg) != (r.test in TAPE_TESTS):
+            if pkg is not None and not same_kind(pkg, r.test):
                 continue                   # 계획 대상과 종류가 다른 단계(섞은 계획): 대상의 재료로 키를 볼 수 없다
-            role = "dynamic" if r.lock_from else "static"
-            o = {x.key: x for x in seen_options(r.test, opts(role).values())}
+            o = {x.key: x for x in seen_options(r.test, opts(stage_role(r), r.test).values())}
             if not o:
                 continue
             locked = set(self.locked_keys(i))   # 앞 Stage 피팅 키 또는 project: Lock 파일의 keys
@@ -898,7 +915,7 @@ class StagePage(QWidget):
             combo.setItemData(i, c.reason, Qt.ToolTipRole)
             combo.model().item(i).setEnabled(c.enabled)
         combo.setCurrentIndex(-1 if now is None else choices.index(now))
-        self.speed_note.setText(choice_note(now, test))
+        self.speed_note.setText(choice_note(now, test, self.model.rows))
 
     def _speed_picked(self, i: int) -> None:
         """고른 방식으로 단계 표를 바꾼다(저장 전). 계획에서 뺀 단계는 저장한 뒤에도 들고 있다가 속도 항까지를 다시 고르면 되돌린다."""
@@ -935,7 +952,8 @@ class StagePage(QWidget):
         target = next(iter(spec_pkg_ids([c for c in m.cases if c.case_id in cases], spec_pkg)), None)
         fit = self._tape_fit(test)
         kinds = set(fit.coupon_kinds(cases).values()) if fit is not None else None
-        return self._new_row(test, cases, suggest_keys(test, seen_options(test, ps.fit_key_options(role, target)), kinds or None))
+        options = ps.fit_key_options(role, target, test)
+        return self._new_row(test, cases, suggest_keys(test, seen_options(test, options), kinds or None))
 
     def _current(self) -> int:
         return self.table.currentRow()

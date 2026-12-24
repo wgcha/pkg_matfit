@@ -25,6 +25,8 @@
 - 테이프 시편(단계 27 T2-1, `set_view("tape")`): 판(탄성)·테이프(점착 요소) 두 줄에 필요한 열만 보이고 저장 단추 이름은
   [시편 저장]이다. 기본값은 이름이 아니라 `set_rows(defaults=…)`로 받는다. 테이프 줄에는 재료카드를 쓸 수 없다. 좁은 화면에서
   값이 먼저 보이게 재료 종류·재료카드를 값 열 뒤에 두고, 줄마다 정해진 모델 열은 숨긴다(재료 이름의 말풍선에 보인다).
+- 압축 시편(단계 29 C2, `set_view("compression")`): 시편 재료 한 줄(탄소성)의 ρ·ν·E·σy·Etan, 체크 칸으로 동적 E·경화식 열. 테이프
+  보기와 같은 틀(값 열 먼저, 위아래 배치, [시편 저장])이다.
 - 체크 칸으로 여닫는 열은 보기마다, 테이프 보기에서는 DCB·ENF와 듀폰 프레임마다 따로 기억한다. 프레임은 속도 값을 넣어야 하므로
   처음부터 열려 있다(단계 28 §10). 연 시편의 종류는 같은 창의 시편 편집기를 찾아 읽는다.
 - [초기값 추정](단계 27c §6.3): 테이프 보기에서만 [재료 추천] 옆에 보인다. 처음 테이프 보기로 바꿀 때 같은 창의 시편 편집기를 찾아
@@ -113,6 +115,13 @@ VIEWS: Mapping[str, _View] = {
         "칸을 두 번 눌러 초기값(기준값)을 고치고 [시편 저장]을 누르면 저장됩니다. 기울임 흐린 값은 기본값, 회색 칸은 그 재료가 "
         "쓰지 않는 값입니다. 강성은 비우면 E와 ν로 정하고, 평탄 비율은 비우면 0입니다.",
         "시편 재료가 없습니다.", (Qt.Vertical, (150, 250)),          # 늘 두 줄이라 위아래로 놓아 값 열을 넓게 보인다
+        True, 150),
+    "compression": _View(                                         # 압축 시편: 재료 하나, 탄소성(단계 29 §9.1)
+        frozenset({"rho", "nu", "static_e", "sigma_y", "etan"}), frozenset({"dynamic_e", *HARDENING}), False,
+        "경화식·동적 계수 열 보기", "시편 저장",
+        "칸을 두 번 눌러 초기값(기준값)을 고치고 [시편 저장]을 누르면 저장됩니다. 기울임 흐린 값은 기본값입니다. 경화식(Swift·"
+        "HS)을 쓰면 Etan은 비웁니다.",
+        "시편 재료가 없습니다.", (Qt.Vertical, (150, 250)),          # 테이프 시편과 같은 틀
         True, 150),
 }
 MODE_NAMES = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+파단(요소 삭제)",
@@ -392,7 +401,7 @@ class MaterialTable(QWidget):
         return VIEWS[self.view].save
 
     def set_view(self, view: str) -> None:
-        """"pkg" | "tape": 보이는 열, 체크 칸, 안내 글의 저장 단추 이름을 바꾼다. 행은 `set_rows`가 채운다."""
+        """"pkg" | "tape" | "compression": 보이는 열, 체크 칸, 안내 글의 저장 단추 이름을 바꾼다. 행은 `set_rows`가 채운다."""
         self.view = view
         if view == "tape" and self._editor is None:
             self._find_editor()
@@ -990,7 +999,7 @@ class MaterialTable(QWidget):
                             exact = float(card_vals[p])
                     elif key in baseline:
                         it.setText(f"{baseline[key] * scale:g}")
-                        if card is not None or self.view == "tape":     # 시편: 고치지 않은 값을 표시 자릿수로 줄이지 않는다
+                        if card is not None or self.view != "pkg":      # 시편: 고치지 않은 값을 표시 자릿수로 줄이지 않는다
                             exact = float(baseline[key])
                     elif card is None and p in dflt and (own is not None or _shown_default(mode, p)):
                         it.setText(f"{dflt[p] * scale:g}")

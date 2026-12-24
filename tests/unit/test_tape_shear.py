@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 from dataclasses import fields, replace
+from types import SimpleNamespace
 
 import pytest
 
-from ap_pkg_matfit.application.speed_scope import one_speed_kinds, unused_rates
+from ap_pkg_matfit.application.project_service import ProjectManifest
+from ap_pkg_matfit.application.recipe_compiler import RecipeCompiler
+from ap_pkg_matfit.application.speed_scope import one_speed_kinds, speed_scope, unused_rates
 from ap_pkg_matfit.application.tape_shear_recipes import TAPE_SHEAR_LINK
 from ap_pkg_matfit.domain.errors import MatfitError
+from ap_pkg_matfit.domain.hardening import RateStart
+from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import COMPRESSION_IMPACT, TAPE_IMPACT, TAPE_SHEAR, TEST_KINDS
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
@@ -19,7 +24,7 @@ from tests.fixtures.tape_shear import (
 
 LINKED = CaseSpec("shear_1", "spec_a", TAPE_SHEAR.test_id, TAPE_SHEAR.default_jig, "front", None, "fit",
                   TAPE_SHEAR.load_defaults, test_recipe_id="shear_std--shear_a", test_recipe_hash="a" * 64)
-N, S = TAPE_IMPACT.test_id, TAPE_SHEAR.test_id
+N, S, HIT = TAPE_IMPACT.test_id, TAPE_SHEAR.test_id, COMPRESSION_IMPACT.test_id
 
 
 def test_the_kind_differs_from_the_normal_test_only_where_the_direction_matters(tmp_path):
@@ -87,3 +92,37 @@ def test_only_the_rated_test_keeps_its_values_and_their_reference_rates(without)
         assert rates - set(gone) == {*NORMAL_RATES, "tape.coh_edot_t", "tape.coh_edot_g1"}
         assert set(unused_rates([(N, None, NORMAL_KEYS), (S, None, SHEAR_KEYS)], table, ("tape",))) == rates
         assert unused_rates([(N, "a.b", NORMAL_RATES), (S, "a.b", SHEAR_RATES)], table, ("tape",)) == {}
+
+
+@pytest.mark.parametrize(("kind", "keys", "rates"), [(TAPE_IMPACT, NORMAL_KEYS, NORMAL_RATES), (TAPE_SHEAR, SHEAR_KEYS, SHEAR_RATES)])
+def test_compression_and_a_tape_test_leave_each_others_rate_values(kind, keys, rates):
+    """한쪽만 속도 항까지여도 다른 쪽의 속도 값을 지우지 않고, 한 속도인 쪽의 값은 남기지 않는다. 지금은 컴파일이 압축과 테이프를 한 계획에
+    받지 않으므로(`mixed_plan_text`) 속도 값을 정하는 부분만 부른다."""
+    static = {"al.sigma_y": 220.0, "al.etan": 900.0}
+    coh = {k for k in BASELINE if k.partition(".")[2] in kind.rate_params}
+
+    def planned(table: dict[str, float], *stages: tuple) -> tuple[set[str], list[str], str]:
+        """(재료 표에 남은 값의 이름, 경고 글, 카드의 속도 알림)."""
+        told: list[str] = []
+        project = ProjectManifest(1, "p", "p", "ton-mm-s", (), (), (), ParameterSet.of({**BASELINE, **static, **table}), (), "mock")
+        compiler = RecipeCompiler(None, project, None, None, rate_starts={"al.cs_p": RateStart(4.0, 3.0, 5.0, "알루미늄")})
+        recipe = SimpleNamespace(stages=[SimpleNamespace(id=t, test=t, lock_from=lock, material_keys=found, outputs=(), cases=())
+                                         for t, lock, found in stages])
+        base = compiler._with_plan_rates(recipe, ("al", "panel", "tape"), lambda _path, text: pytest.fail(text),
+                                         lambda _path, text: told.append(text)).baseline
+        plan = {"baseline": {"values": base.values}, "stages": [
+            {"kind": "fit", "test_id": t, "lock_source": lock, "search": {"keys": found}, "cases": [{"load": [["velocity", v]]}]}
+            for (t, lock, found), v in zip(stages, (5000.0, 2000.0), strict=True)]}
+        return set(base.as_dict()) - set(static), told, speed_scope(plan)
+
+    with tape_impact_registered(), tape_shear_registered():
+        # 압축은 함께 맞춤(p는 참고값으로 고정), 테이프는 한 속도 카드
+        left, told, scope = planned({}, (HIT, None, (*static, "al.cs_c")), (kind.test_id, None, keys))
+        assert left == {*BASELINE, "al.cs_p"} - coh
+        assert len(told) == 2 and told[0].startswith(f"{kind.label} 시험은 속도 항 없이") and told[1].startswith("al.cs_p는 찾지 않고")
+        assert f"{kind.speed_values[0]} 값은 시험 속도 2 m/s 곡선만으로" in scope and "5 m/s" not in scope
+        # 압축은 한 속도 카드, 테이프는 속도 항까지
+        left, told, scope = planned({"al.cs_c": 6500.0, "al.cs_p": 4.0}, (HIT, None, tuple(static)), (kind.test_id, "project:x", rates))
+        assert left == set(BASELINE)
+        assert len(told) == 1 and told[0].startswith(f"{COMPRESSION_IMPACT.label} 시험은 속도 항 없이")
+        assert f"{COMPRESSION_IMPACT.speed_values[0]} 값은 시험 속도 5 m/s 곡선만으로" in scope and "2 m/s" not in scope

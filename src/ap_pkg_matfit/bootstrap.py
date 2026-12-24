@@ -183,8 +183,8 @@ def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, c
         if TEST_KINDS.get(tape.test_ref) is not None:         # 설명서가 켜졌을 때만(단계 28 B5, 단계 30 B3이 내장 목록에 넣는다)
             _register_test(reg, tape)
     reg.register("material", PlasticErosion.model_ref, PlasticErosion())
-    for t in (CompressionStatic(), CompressionImpact()):
-        if TEST_KINDS.get(t.test_ref) is not None:   # 설명서가 켜졌을 때만(단계 29 C3 전에는 시험 고정 장치)
+    for t in (CompressionStatic(), CompressionImpact()):     # 준정적·충격 압축: 설명서가 켜졌을 때만(단계 29 C3가 내장 목록에 넣음)
+        if TEST_KINDS.get(t.test_ref) is not None:
             _register_test(reg, t)
     reg.register("optimizer", LhsSearchFactory.optimizer_ref, LhsSearchFactory())
     reg.register("optimizer", AdaptiveLhsFactory.optimizer_ref, AdaptiveLhsFactory())

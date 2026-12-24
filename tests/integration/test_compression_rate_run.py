@@ -4,7 +4,8 @@
 - 단위 표에는 기준값에 있거나, 어느 단계가 찾거나, 받는 프로젝트 확정값 파일에 있는 cs 키만 들어간다.
 - "속도 항까지"의 압축 모양(테이프 고속 계약 §9.1의 바탕 단계 ①): 준정적 압축(σy·Etan) → 결과 확정 → 충격 압축 두 속도(2.5·5 m/s)
   에서 cs_c·cs_p를 찾아 합격·확정·발행하고, 발행 카드에 C·P가 실리며 다시 읽으면 같은 값이다.
-- 확정값 없는 단계(정적 role)에서는 속도 항을 찾을 수 없고(기존 역할 검사), 짝이 없으면 그 키 탓으로 막는다.
+- 확정값 없는 단계에서 속도 항을 찾는 함께 맞춤(C3b, `TestKind.rate_base` "joint")은 속도가 다른 곡선이 2개 이상일 때만 되고, 짝이
+  없으면 그 키 탓으로 막는다. 한 속도 계획(C3b부터 충격 압축도 `rate_by_stage`)은 재료 표의 속도 값을 쓰지 않는다.
 
 치수·재료 값은 교과서 예시값(알루미늄, C 6500 /s·p 4)이고 측정 데이터는 Mock 식으로 만든 가상 데이터다. 솔버는 Mock."""
 from __future__ import annotations
@@ -156,9 +157,10 @@ def test_without_rate_values_no_rate_key_appears(c1b, tmp_path, monkeypatch):
 # ---------------------------------------------------------------- 단위 표·후보 행·검사
 
 def test_rate_keys_enter_the_unit_table_from_the_baseline_or_a_stage(env):
-    assert {"al.cs_c", "al.cs_p"} <= units_of(env, FLOW_B)                 # 기준값에 있으면(찾지 않아도) 넣는다
+    assert {"al.cs_c", "al.cs_p"} <= units_of(env, FLOW_A)                 # 기준값에 있으면(찾지 않아도) 넣는다
+    assert not {k for k in units_of(env, FLOW_B) if ".cs_" in k}           # 한 속도 카드는 재료 표의 속도 값을 쓰지 않는다(C3b)
     env.ps.update_baseline({}, clear=["al.cs_c", "al.cs_p"])
-    assert not {k for k in units_of(env, FLOW_B) if ".cs_" in k}           # 없고 찾지 않으면 뺀다
+    assert not {k for k in units_of(env, FLOW_A) if ".cs_" in k}           # 없고 찾지 않으면 뺀다
     assert {"al.cs_c", "al.cs_p"} <= units_of(env, RATE_FLOW)              # 찾는 단계가 있으면 넣는다
 
 
@@ -171,10 +173,11 @@ def test_rate_rows_show_when_values_exist(env):
 
 
 def test_rate_keys_need_a_lock_and_their_pair(env):
-    err = compile_error(env, rate_stage(lock_from=None))                   # 확정값 없는 단계 = 정적 role(기존 역할 검사)
-    assert any(i.message.startswith("al.cs_c: 빠른 시험으로 정하는 값") for i in err.issues), err.issues
-    env.ps.update_baseline({}, clear=["al.cs_p"])                          # 기준값에 C만: 어느 계획이든 그 키 탓
-    err = compile_error(env, FLOW_B)
+    err = compile_error(env, rate_stage(lock_from=None, cases=HIT))         # 확정값 없이 한 속도로 속도 항: 함께 맞춤은 2속도부터(C3b)
+    assert any(i.message.startswith("al.cs_c, al.cs_p: 앞 단계 확정값 없이 속도 항을 찾으려면 속도가 다른 곡선이 2개 이상")
+               for i in err.issues), err.issues
+    env.ps.update_baseline({}, clear=["al.cs_p"])                          # 기준값에 C만: 속도 항을 쓰는 계획이면 그 키 탓
+    err = compile_error(env, FLOW_A)
     assert any(i.path == "baseline.al.cs_c" and i.message == RATE_PAIR_MSG for i in err.issues), err.issues
     env.ps.update_baseline({}, clear=["al.cs_c"])                          # 기준값에 없고 C만 찾음: 찾는 키 탓
     err = compile_error(env, STATIC_STAGE + rate_stage(keys="al.cs_c"))
