@@ -107,7 +107,7 @@ def _schema_text(e: jsonschema.ValidationError) -> str:
     if e.validator == "uniqueItems":
         return f"{what} 값이 겹칩니다: {_shown(got)}"
     if e.validator == "type":
-        return f"{what} 값은 {_TYPE_KO.get(str(want), f"{want} 꼴이어야")} 합니다(지금 {_shown(got)})"
+        return f"{what} 값은 {_TYPE_KO.get(str(want), f'{want} 꼴이어야')} 합니다(지금 {_shown(got)})"
     if e.validator == "minimum":
         return f"{what} 값은 {want} 이상이어야 합니다(지금 {_shown(got)})"
     if e.validator == "maxLength":

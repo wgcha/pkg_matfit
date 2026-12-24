@@ -504,7 +504,7 @@ def _cmd_recipe_combo_confirm(args: argparse.Namespace, out: _Out) -> int:
         else:
             lines.append(f"{r.combo_id}\t실패\t{r.error.code}: {r.error.message}")
     if not results:
-        lines.append(f"확정할 {noun} 없음: 시험 레시피 {args.method}의 대상 {noun}{"가" if noun == "PKG" else "이"} 모두 확정되어 있습니다")
+        lines.append(f"확정할 {noun} 없음: 시험 레시피 {args.method}의 대상 {noun}{'가' if noun == 'PKG' else '이'} 모두 확정되어 있습니다")
     out.emit({"kind": args.kind, "method_id": args.method, "results": rows}, lines)
     failed = [r.error for r in results if r.error is not None]
     if not failed:
