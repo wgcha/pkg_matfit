@@ -39,7 +39,7 @@
 | 27 | [stage27-tape-static.md](stage27-tape-static.md) | 테이프 정적 시험 DCB·ENF(T2): 시편·지그·메쉬·LS-DYNA 덱, 1차원 보 계산기(정할 수 있는 계수·초기값), 흡수 에너지 지표(A부) · 시편 설계 탭·시험 레시피·MCP 연결(B부, 다른 PR 병합 뒤) |
 | 27 B | [stage27b-coupon-tab.md](stage27b-coupon-tab.md) | 시편 설계 탭(T2-1): 테이프 시편(DCB·ENF) 저장·편집 화면, PKG와 전환, 시험과 시편의 짝 검사, 점착 요소 재료 칸, 에이전트 `package_get`·`package_patch` |
 | 27 C | [stage27c-tape-tab.md](stage27c-tape-tab.md) | 테이프 정적 탭(T2-2): 시험 종류 `tape.static@1`, 시험 레시피(지그·마찰·메쉬 × 시편) 확정, 덱·Mock·지표 연결, 정할 수 있는 변수 알림과 [초기값 추정], 템플릿·라이브러리, 에이전트 `method_get`·`method_patch`·`case_add` |
-| 28 | [stage28-tape-impact.md](stage28-tape-impact.md) | 테이프 고속 시험(T3, 듀폰 지그 두께 방향): 시험 종류 `tape.impact@1`, 프레임 시편, 소형충격 시험기 위의 받침·듀폰 지그 판(있음/없음)·테이프 부착 판, 원형·사각 구멍 자료형과 메쉬, 덱·계산기·판정, 정적 → 고속 두 단계 피팅(PR A), 화면·도구·라이브러리·템플릿(PR B) |
+| 28 | [stage28-tape-impact.md](stage28-tape-impact.md) | 테이프 고속 시험(T3, 듀폰 지그 두께 방향): 시험 종류 `tape.impact@1`, 프레임 시편(테이프 테두리·창판), 소형충격 시험기 위의 받침과 듀폰 지그 판 하나(원형·사각 구멍, 치수·오프셋), 구멍 메쉬, 덱·계산기·판정, 정적 → 고속 두 단계 피팅(PR A), 화면·도구·라이브러리·템플릿(PR B) |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
 
 ## 1. 레이어 위치와 import 규칙
