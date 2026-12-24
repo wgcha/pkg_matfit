@@ -8,7 +8,7 @@ from test_module_independence import PKG, _hits, _imports, _module, _violations
 DOMAIN = "ap_pkg_matfit.domain"
 LSDYNA = "ap_pkg_matfit.infrastructure.solvers.lsdyna"
 TAPE = ("tape_coupon", "tape_static", "tape_stack", "tape_mesh", "tape_beam", "tape_identify", "tape_plan",
-        "tape_case")
+        "tape_case", "tape_frame")
 CORE = tuple(f"{DOMAIN}.{m}" for m in (*TAPE, "energy_check"))
 INFRA = (f"{LSDYNA}.tape_deck", f"{LSDYNA}.energies")
 

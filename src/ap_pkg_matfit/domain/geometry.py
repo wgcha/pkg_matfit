@@ -12,10 +12,12 @@ from .errors import ErrorCode, Issue, MatfitError
 from .hashing import OMIT_DEFAULT
 from .package_import import ImportedPackage, PackageKind, validate_imported_config
 from .tape_coupon import TapeCoupon, coupon_issues
+from .tape_frame import TapeFrame
 from .tests import JigProfile, TestSetup
 
 if TYPE_CHECKING:   # chit_spec이 이 모듈(PackageSpec)을 import하므로 순환을 피한다
     from .chit_spec import ChitAssembly
+    from .dupont_spec import DupontAssembly
     from .tape_static import TapeAssembly
 
 _MATERIAL_RE = re.compile(r"^[a-z0-9_]+$")
@@ -63,8 +65,9 @@ class PackageSpec:
     """`kind="layered"`: 층 적층(기존). `kind="imported"`: 가져온 .k 조립(단계 9) — `layers`는 연결 재료 키마다
     1개인 '재료 슬롯'(두께 합 = 패키지 높이), length/width = 배치 회전 뒤 장착면 투영 bbox(파생값).
     `blocks`(단계 16)가 있으면 다단 블록 PKG: `blocks[0]` = PKG 외곽(length/width), `layers`는 블록 순서로 평탄화.
-    `kind="tape"`: 테이프 시편(단계 27 T2-1) — `tape`가 원본이고 length/width·`layers`(판·테이프·판)는 거기서 늘 다시
-    만드는 파생값이다. 만들 때는 `tape_package`만 쓴다."""
+    `kind="tape"`: 테이프 시편 — `tape`(DCB·ENF, 단계 27)나 `frame`(듀폰 프레임, 단계 28) 가운데 하나가 원본이고
+    length/width·`layers`(판·테이프·판 또는 창판·테이프)는 거기서 늘 다시 만드는 파생값이다. 만들 때는 `tape_package`나
+    `frame_package`만 쓴다."""
     package_id: str
     length_mm: float
     width_mm: float
@@ -73,21 +76,41 @@ class PackageSpec:
     imported: ImportedPackage | None = None
     blocks: tuple[Block, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
     tape: TapeCoupon | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    frame: TapeFrame | None = field(default=None, metadata={OMIT_DEFAULT: True})
 
     def __post_init__(self) -> None:
-        c = self.tape
-        if not is_tape(self) or c is None:
+        c, f = self.tape, self.frame
+        if not is_tape(self):
             return
-        layers = (Layer("arm_lower", c.arm_thickness_mm, c.arm_material, material_model="elastic"),
-                  Layer("tape", c.tape_thickness_mm, c.tape_material, material_model="cohesive"),
-                  Layer("arm_upper", c.arm_thickness_mm, c.arm_material, material_model="elastic"))
-        for name, value in (("length_mm", c.length_mm), ("width_mm", c.width_mm), ("layers", layers)):
+        if c is not None:
+            size = (c.length_mm, c.width_mm)
+            layers = (Layer("arm_lower", c.arm_thickness_mm, c.arm_material, material_model="elastic"),
+                      Layer("tape", c.tape_thickness_mm, c.tape_material, material_model="cohesive"),
+                      Layer("arm_upper", c.arm_thickness_mm, c.arm_material, material_model="elastic"))
+        elif f is not None:
+            size = (f.panel_a_mm, f.panel_b_mm)
+            layers = (Layer("panel", f.panel_thickness_mm, f.panel_material, material_model="elastic"),
+                      Layer("tape", f.tape_thickness_mm, f.tape_material, material_model="cohesive"))
+        else:
+            return
+        for name, value in (("length_mm", size[0]), ("width_mm", size[1]), ("layers", layers)):
             object.__setattr__(self, name, value)
 
 
 def tape_package(package_id: str, coupon: TapeCoupon) -> PackageSpec:
     """테이프 시편을 프로젝트에 저장하는 모양으로 싼다."""
     return PackageSpec(package_id, coupon.length_mm, coupon.width_mm, (), "tape", tape=coupon)
+
+
+def frame_package(package_id: str, frame: TapeFrame) -> PackageSpec:
+    """듀폰 프레임 시편을 프로젝트에 저장하는 모양으로 싼다."""
+    return PackageSpec(package_id, frame.panel_a_mm, frame.panel_b_mm, (), "tape", frame=frame)
+
+
+def tape_material_of(pkg: PackageSpec) -> str | None:
+    """테이프 시편(DCB·ENF·듀폰 프레임)의 테이프 재료 이름. 테이프 시편이 아니거나 정보가 없으면 None."""
+    specimen = pkg.tape or pkg.frame
+    return None if specimen is None else specimen.tape_material
 
 
 def is_layered(pkg: PackageSpec) -> bool:
@@ -238,6 +261,7 @@ class Geometry:
     # 다단 블록(단계 16). 있으면 layers·layer_z는 블록 1(바닥 블록)의 층·경계이고 나머지 블록은 여기로만 본다
     blocks: tuple[BlockGeom, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
     tape: TapeAssembly | None = field(default=None, metadata={OMIT_DEFAULT: True})   # tape.static@1 조립 형상
+    dupont: DupontAssembly | None = field(default=None, metadata={OMIT_DEFAULT: True})   # tape.impact@1 조립 형상(정준 좌표)
 
 
 def _pos(x: object) -> bool:
