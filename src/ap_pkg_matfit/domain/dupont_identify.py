@@ -231,12 +231,16 @@ def estimate(case: ImpactCase, law: ModeLaw, time: np.ndarray, force: np.ndarray
         begin = _onset(curve.time, curve.force, ONSET * peak)
         return None if begin is None else (np.interp(t + begin, curve.time, curve.force) - f) / peak
 
-    scanned = [(float((r ** 2).mean()), i, x) for i, x in enumerate(_starts(case, law, peak, keys))
-               if (r := residual(x)) is not None]
+    # 테이프가 항복하지 않는 출발값은 모두 곡선이 같아 더 고칠 방향이 없다: 오차가 같은 것은 하나만 둔다
+    scanned: dict[float, np.ndarray] = {}
+    for x in _starts(case, law, peak, keys):
+        if (r := residual(x)) is not None:
+            scanned.setdefault(round(float((r ** 2).mean()), 12), x)
     if not scanned:
         raise MatfitError(ErrorCode.NUMERICAL_FAILURE, "빠른 계산기가 이 조건에서 측정 곡선과 견줄 곡선을 만들지 못했습니다 — "
                                                        "팁의 속도와 질량, 테이프의 강성 계수가 맞는지 확인하세요")
-    x, error = min((_least_squares(residual, x) for _, _, x in sorted(scanned)[:TRY_BEST]), key=lambda found: found[1])
+    x, error = min((_least_squares(residual, scanned[e]) for e in sorted(scanned)[:TRY_BEST]),
+                   key=lambda found: found[1])
     best = fitted(x)
     return ImpactEstimate(tuple((k, getattr(best, k)) for k in keys), math.sqrt(error), judge(case, best, rated=rated))
 

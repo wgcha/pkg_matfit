@@ -114,7 +114,7 @@ def test_deck_writes_four_cases_the_program_can_read(written):
         ("fast_rect", 3000.0, 6.0e-4, True, True)]
     fast, slow, static, rect = d["cases"]
     assert fast["mass_t"] == pytest.approx({"tip": 5.0e-5, "panel": 9.9225e-6, "plate": 1.22e-4}, rel=2e-3)
-    assert (fast["expected"]["max_force_n"], fast["expected"]["rate_1_s"]) == pytest.approx((2227.0, 1735.0), rel=2e-3)
+    assert (fast["expected"]["max_force_n"], fast["expected"]["rate_1_s"]) == pytest.approx((2226.5, 1666.0), rel=2e-3)
     assert static["expected"]["tape_energy_mj"] == pytest.approx(0.15 * 248.0)
     # 넷의 차이: slow는 하중만, fast_static은 재료만, fast_rect는 형상만 다르다
     same = {n: [f for f in files if (written / n / f).read_bytes() == (written / "fast" / f).read_bytes()] for n in NAMES[1:]}
@@ -169,7 +169,7 @@ def test_calculator_results_pass(decks, capsys):
     assert code == 0 and failed(rows) == set(), out
     assert rows["fast", "파단 여부"][0].startswith("테이프 네 변 가운데 4곳") and rows["slow", "파단 여부"][0].startswith("테이프 네 변 가운데 0곳")
     assert ("slow", "파괴 에너지") not in rows and rows["fast·fast_static", "속도 항"][0] == "지그 판 힘의 최대 2224 / 1248 N"
-    assert rows["fast", "지그 판 힘의 최대"] == ["2224 N(-0%)", "계산기 2227 N", "참고", ""]
+    assert rows["fast", "지그 판 힘의 최대"] == ["2224 N(-0%)", "계산기 2226 N", "참고", ""]
     assert rows["slow", "센서 충격량"][:2] == ["0.04745 N·s", "지그 판 힘의 충격량 0.0949 N·s"]
     assert rows["fast", "지그 판 강성"][1] == "계산기 498 kN/mm" and "까닭" in out.splitlines()[0]
 

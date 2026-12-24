@@ -145,6 +145,14 @@ def test_only_the_strength_comes_back_when_the_tape_holds():
         assert ratios(found, STRUCTURAL) == pytest.approx([1.0], abs=0.15)
 
 
+def test_the_strength_comes_back_when_the_tape_just_yields():
+    """기본 예 테이프를 1 m/s로: 기울기가 참값의 1.2배를 넘으면 항복하지 않아 곡선이 다 같다. 그런 출발값에 갇히지 않는다."""
+    case = hit(1000.0, tape_mm=0.1, end_s=1.0e-3)
+    for seed in range(5):
+        found = estimate(case, EXAMPLE, *measured(case, EXAMPLE, seed), ("strength_rate",))
+        assert ratios(found, EXAMPLE) == pytest.approx([1.0], abs=0.1)
+
+
 def psa(modulus: float, slope: float, fast_energy: float) -> ModeLaw:
     """정적 최대 응력 0.3 MPa, 정적 파괴 에너지 0.3 N/mm인 테이프."""
     return ModeLaw(modulus, 0.3, 0.3, 0.0, slope, 2.0, fast_energy, 2.0)
