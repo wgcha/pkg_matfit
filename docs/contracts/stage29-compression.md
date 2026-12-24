@@ -278,7 +278,7 @@ class CompressionPreview:
 | 끝 변위 | v·t_end > 0.7 H | 오류 "끝 변위가 시편 높이의 70%를 넘습니다(끝 변위 N mm, 높이 H mm) — 데이터 끝을 줄이거나 높은 시편을 쓰세요" |
 | 많이 누름 | > 0.5 H | 경고 "옆면이 평판에 접혀 닿기 시작합니다 — 결과는 확인 전입니다" |
 | 준정적 | t_end < 50 × T1, T1 = 4H·√(ρ/E) | 경고 "누르는 시간이 시편이 떨리는 주기의 50배보다 짧아 관성 하중이 섞입니다 — 속도를 낮추세요" |
-| 계산 단계 수 | t_end / (0.9·size·√(ρ/E)) > 5e6 | 경고 "계산 단계가 너무 많습니다(어림 N회) — 속도를 높이거나 시간 간격 늘리기(DT2MS)를 쓰세요" |
+| 계산 단계 수 | t_end / (0.9·L_min·√(ρ/E)) > 5e6, L_min = 가장 짧은 요소 변(`min_edge_mm`: 직육면체는 세 변 L/ceil(L/size) 중 최소, 원기둥·원뿔대는 O-그리드 중심 칸 변 약 0.45·size — C1b 앞 R2에서 고침) | 경고 "계산 단계가 너무 많습니다(어림 N회) — 속도를 높이거나 시간 간격 늘리기(DT2MS)를 쓰세요" |
 
 ### 6.4 GPU·판정·결과
 
@@ -391,7 +391,7 @@ C1·C2는 혼자 병합돼도 화면에 압축이 나타나지 않는다(C2의 �
 | PR | 파일(새 *) | 새 시험 | 지킬 기존 시험 | 완료 기준 |
 | --- | --- | --- | --- | --- |
 | **C1 백엔드(숨김)** | `domain/compression_spec.py`*·`compression_mesh.py`*·`compression_case.py`*, `plugins/test_types/compression_static.py`*, `application/compression_recipes.py`*, `lsdyna/compression_deck.py`*, 프로필 json 2*, `tools/compression_decks.py`*; `package_import.py`, `geometry.py`, `chit_spec.py`, `test_kinds.py`(정의만), `recipe_compiler.py`, `recipe_links.py`, `project_service.py`, `deck.py`, `mock.py`, `bootstrap.py`(서비스) — 약 20 | `unit/test_compression_spec.py`, `test_compression_mesh.py`, `test_compression_deck.py`, `test_compression_case.py`, `test_compression_kind.py`, `test_compression_independence.py`; `integration/test_compression_recipes.py`, `test_compression_run.py`, `test_compression_solver.py` — 9 | `unit/test_legacy_goldens.py`, `test_legacy_chit_goldens.py`, `test_recipe_compiler.py`, `test_tape_*.py` 전부(특히 `test_tape_deck.py`·`test_tape_coupon.py`·`test_tape_static_kind.py`·`test_tape_independence.py`), `test_package_kind_rules.py`(ALLOWED 한 줄), `test_layering.py`, `test_module_independence.py`, `test_test_kinds.py`; `integration/test_nondefault_snapshot.py`, `test_knowledge_hash_invariance.py`, `test_tape_run.py`, `test_tape_*.py` 전부 | 저장·해시(모양별 쓰는 칸만)·`cleaned` 왕복, 짝 표(§3.4) 전 칸, 세 모양 메쉬 검사 통과·요소 수 어림 ±10 %, 덱 = `tools/compression_decks.py` 결과와 같은 바이트(두 번 만들어도 같음), 채널 부호, 컴파일 검사 네 글, Mock 피팅 → 합격 → 확정 → 발행(등록 고정 장치), 섞인 계획 거절, PKG·테이프 저장 파일·계획 해시·덱 golden 불변, `python3.11 tools/ci/check_syntax.py` 통과(이 도구는 저장소에 있다 — C1 확인) |
-| **C1b 충격 압축(숨김, §16)** | `plugins/test_types/compression_impact.py`*, 프로필 json 2*; `test_kinds.py`(정의·준정적 표시 이름), `geometry.py`(`COMPRESSION_TESTS`), `compression_case.py`, `compression_deck.py`, `mock.py`(`_mapping` 한 줄 + 압축 함수), `compression_recipes.py`, `recipe_links.py`(`per_case_test`·`retarget`), `project_service.py`(`set_case_test`), `bootstrap.py`(등록 두 줄), `tools/compression_decks.py`, `tests/fixtures/compression.py` — 약 13. 화면은 C3(§16.10) | `unit/test_compression_impact_kind.py`, `test_compression_impact_case.py`, `test_compression_impact_deck.py`; `integration/test_compression_impact_run.py`, `test_compression_impact_solver.py` — 5 | C1 목록 + C1 압축 시험 9개, `unit/test_mock_chit.py`·`test_mock_solver.py`·`test_lsdyna_chit_deck.py`·`test_gpu_chit_output.py`, `integration/test_project_editing.py`. 고치는 것은 `unit/test_compression_kind.py` 41(표시 이름)뿐 | §16.12: 흐름 A(정적 → 확정 → 충격)·흐름 B(충격만) Mock 끝까지, 한 확정본에 두 방식, 방식 바꾸기, 종료 시간 1.5 × 데이터 길이, 준정적 덱·payload·계획 해시 바이트 불변, 시험 ID 분기 0, 3.11 문법 |
+| **C1b 충격 압축(숨김, §16)** | `plugins/test_types/compression_impact.py`*, 프로필 json 2*; `test_kinds.py`(정의·준정적 표시 이름), `geometry.py`(`COMPRESSION_TESTS`), `compression_case.py`, `compression_deck.py`, `mock.py`(`_mapping` 한 줄 + 압축 함수), `compression_recipes.py`, `recipe_links.py`(`per_case_test`·`retarget`), `project_service.py`(`set_case_test`), `bootstrap.py`(등록 두 줄), `tools/compression_decks.py`, `tests/fixtures/compression.py`, 구현 때 더한 `compression_static.py`(질량 함수를 도메인에서 가져옴) — 새 4·고침 14. 화면은 C3(§16.10) | `unit/test_compression_impact_kind.py`, `test_compression_impact_case.py`, `test_compression_impact_deck.py`; `integration/test_compression_impact_run.py`, `test_compression_impact_solver.py` — 5 | C1 목록 + C1 압축 시험 9개, `unit/test_mock_chit.py`·`test_mock_solver.py`·`test_lsdyna_chit_deck.py`·`test_gpu_chit_output.py`, `integration/test_project_editing.py`. 고치는 것은 `unit/test_compression_kind.py` 41(표시 이름)과 `test_compression_independence.py`(§16.12) | §16.12: 흐름 A(정적 → 확정 → 충격)·흐름 B(충격만) Mock 끝까지, 한 확정본에 두 방식, 방식 바꾸기, 종료 시간 1.5 × 데이터 길이, 준정적 덱·계획 해시 바이트 불변, 준정적 곡선·payload는 C1 값과 같음, 시험 ID 분기 0, 3.11 문법 |
 | **C2 시편 설계 탭** | `ui/pages/compression_editor.py`*, `ui/compression_diagram.py`*; `model_page.py`, `material_table.py`, `combo_tabs.py`, `agent/tools/model.py`, `agent/__init__.py`, 스냅숏 json, `features.yaml`, `changelog.yaml` — 약 10 | `ui/test_compression_tab.py`, `integration/test_agent_tools_compression.py` — 2 | `ui/test_coupon_tab.py`, `test_six_tabs.py`, `test_tape_*.py`, `test_help.py`, `test_ui_terms_leftover`·`test_ui_terms_stored`; `unit/test_help_content.py`; 에이전트 스냅숏 시험(`test_cli`·`test_agent_e2e_a2`·`test_agent_mcp`·`test_agent_tools_r0`·`test_agent_schema_rules`·`test_agent_workspace`·`test_agent_compat`·`test_agent_schema_export`) | (등록 고정 장치로) 모양 바꾸기 → 칸 바뀜 → 저장·복사·삭제, 검사 글, 1280 × 720. 고정 장치 없이는 PKG만·테이프만 프로젝트의 시편 설계 탭 픽셀 불변(종류 콤보 항목도 없음). `package_get`·`package_patch` 왕복, 컴파일 확인 |
 | **C3 압축 탭·켜기** | `ui/pages/compression_panel.py`*·`compression_jig_editor.py`*; `model_page.py`, `method_panel.py`, `chit_panel.py`, `stage_page.py`, `verify_plan.py`, `test_data_page.py`, `ui/fit_keys.py`, `verify_service.py`, `test_kinds.py`·`recipe_links.py`(등록 줄), `bootstrap.py`, `method_fields.py`, `recipe_library_kinds.py`, `builtin.yaml`, `ui/recipe_library_model.py`, `project_templates.py`, `agent/tools/{model,recipe_library}.py`, 도움말 yaml 셋, `docs/decisions.md` — 약 25 | `ui/test_compression_panel.py`, `test_compression_flow.py`, `test_compression_screens.py`; `integration/test_compression_template.py`, `test_compression_library.py` — 5 | C2의 목록 + `unit/test_tape_static_kind.py` 50~59(연결 목록 고정 → 새 값으로), `test_test_kinds.py` 85·117·243, `ui/test_recipe_link_ui.py` 100, `ui/test_model_test_tabs.py` 37, `integration/test_project_templates.py` 18·25, `test_recipe_library.py` 1063, `test_agent_tools_method.py` 104 | 템플릿 → Mock 피팅 → 합격 → 결과 확정이 화면과 MCP에서 각각 끝까지, 되찾기 기준(§10), [+ 시험] → 압축 탭, 시편 없음 안내, 기존 템플릿 바이트·PKG 화면 갈무리 불변(의도한 차이: [+ 시험] 메뉴·4번 시험 고르기 항목 하나, 시편 설계 탭 종류 콤보 항목 하나), 컴파일 확인 |
 | **C4 가져온 모델 압축**(T3 PR A 뒤) | `geometry.py`(`IMPORTED_TESTS`·글), `compression_mesh.py`, `compression_deck.py`, `compression_recipes.py`, `compression_case.py`, `compression_panel.py`, `compression_editor.py`(안내), `changelog.yaml` — 약 8 | `integration/test_compression_imported.py`, `unit/test_compression_imported_mesh.py` — 2 | `unit/test_tape_coupon.py` 147~165(고정 글 → 새 글), CHIT 가져온 모델 시험 전부(`integration/test_package_import*.py`, `test_legacy_chit_goldens.py`) | 가져온 PKG가 압축 탭 대상에 보이고 확정·실행, 장착면 = 아래 평판, 원본 카드 keep, CHIT 덱 golden 불변 |
@@ -481,7 +481,7 @@ COMPRESSION_IMPACT = TestKind(
 ```
 
 - C1 `COMPRESSION_STATIC.label`을 "준정적 압축"으로(208 한 줄, 고정한 시험 `unit/test_compression_kind.py` 41도 고침).
-- 예시 값(교과서 수준): 위 평판 질량 5 kg(화면 5000 g)·닿는 속도 5 m/s(낙하 높이 약 1.3 m, ½mv₀² = 62.5 J). §10 예시 시편(알루미늄 원기둥 D10·H10, σy 250 MPa·Etan 700 MPa, μ 0.1)을 §16.4 식으로 풀면 최대 압하 2.1 mm(높이의 21 %), 최대 하중 약 43 kN, 접촉 시간 약 0.88 ms, 충격량 29 N·s(mv₀ = 25 N·s, 되튐 몫 약 0.16)다(C1b 설계 때 C1의 해석식으로 잰 값). 종료 시간 1.5 ms는 접촉 시간의 1.7배라 펄스가 다 나온다. 데이터를 넣으면 1.5 × 데이터 길이로 다시 계산한다.
+- 예시 값(교과서 수준): 위 평판 질량 5 kg(화면 5000 g)·닿는 속도 5 m/s(낙하 높이 약 1.3 m, ½mv₀² = 62.5 J). §10 예시 시편(알루미늄 원기둥 D10·H10, σy 250 MPa·Etan 700 MPa, μ 0.1)을 §16.4 식으로 풀면 최대 압하 2.08 mm(높이의 21 %), 최대 하중 약 42.8 kN, 접촉 시간 약 0.86 ms, 충격량 28.2 N·s(mv₀ = 25 N·s, 되튐 몫 약 0.13)다(C1b 구현의 1자유도 식으로 잰 값 — 설계 때 어림은 43 kN·0.88 ms·29 N·s). 종료 시간 1.5 ms는 접촉 시간의 1.7배라 펄스가 다 나온다. 데이터를 넣으면 1.5 × 데이터 길이로 다시 계산한다.
 - T3 칸(`rate_by_stage`·`unseen_keys`·`unseen_reason`)은 쓰지 않는다. 기본값이라 T3 병합 뒤에도 정의 글자가 그대로 맞다. `rate_by_stage`를 켜지 않는 까닭: 확정값 없이 도는 충격 단계(§16.8 흐름 B)는 충격 속도의 재료 값을 찾는 뜻이라 그때도 e는 dynamic_e여야 한다.
 - 등록은 C1과 같이 C3 마지막 커밋에서 `BUILTIN_TEST_KINDS`·`__all__` 끝에 하나. 그 전까지는 고정 장치(`tests/fixtures/compression.py`의 `compression_registered()`가 둘 다 등록·해제, `attach_compression`이 플러그인 둘)로 돈다. `bootstrap.py` 177~178은 `for t in (CompressionStatic(), CompressionImpact()):` + "설명서가 켜졌을 때만 등록"으로 바꾼다.
 - `domain/geometry.py` 163 `COMPRESSION_TESTS`에 `"compression.impact@1"`을 더한다. 짝 표(§3.4)·가상검증 제외(§2 `verify_*`)·4번 대상 목록·`_unfit_reason`(`compression_recipes.py` 142~147)이 그대로 따라온다. C4의 `IMPORTED_TESTS`에도 둘 다 넣는다.
@@ -493,24 +493,24 @@ COMPRESSION_IMPACT = TestKind(
 - `validate`: `validate_case`(`tests.py` 180) + C1과 같은 레시피 반영·지그 덮어쓰기 거절 + 충격체 거절("충격 압축의 위 평판은 강체입니다 — 질량은 하중 칸에 넣으세요") + 질량: 없으면 "충격 압축에는 위 평판 질량이 필요합니다 — 케이스별 하중의 질량 [g]에 넣으세요", 0 이하·숫자 아님이면 C1 글(`compression_static.py` 60).
 - `setup`: `LoadSpec("initial_velocity", v₀, end, impactor_mass_t=mass, dt2ms_s=load_dt2ms(load))`.
 - `profile`: `curve="force_time"`, `curves=("force_time", "force_displacement")`, 위 지표, `FailureRule()`.
-- `platen_mass`·`MASS_KEY`는 `compression_static.py`에서 가져온다(새 상수 없음).
+- `platen_mass`·`MASS_KEY`는 `domain/compression_case.py`로 옮겨 두 플러그인이 함께 가져온다(새 상수 없음). 구현 때 고침: 같은 종류의 플러그인끼리는 서로 가져오지 않는다(`unit/test_module_independence.py`). `compression_static.py`는 두 이름을 그대로 내보인다(기존 `from …compression_static import MASS_KEY` 그대로).
 
 ### 16.4 하중 계획·1자유도 식·검사(`domain/compression_case.py`)
 
 - `CompressionLoad`(44~55)에 `kind: Literal["prescribed_velocity", "initial_velocity"] = field(default="prescribed_velocity", metadata={OMIT_DEFAULT: True})`. 기본값이면 Mock payload와 덱 메타(`compression_deck.py` 188 `to_jsonable(inp.load)`)에서 빠져 준정적 바이트가 그대로다. `end_mm`은 처방 운동에서만 뜻이 있다(독스트링에 적고 충격 길은 쓰지 않는다 — 예시에서 v₀·t_end = 7.5 mm라 쓰면 70 % 검사가 잘못 걸린다).
 - `load_of(velocity, end_time, mass=None, dt2ms=None, kind="prescribed_velocity")`: `"initial_velocity"`인데 질량이 없으면 INVALID_INPUT(플러그인 글과 같음).
-- `resistance(asm, law, delta) -> np.ndarray`: `curve_of`(143~163)의 `F = min(k·δ, σf(εp)·A·f)`를 떼어 낸 함수. `curve_of`는 이것을 부른다(연산 순서가 같아 준정적 곡선이 바이트까지 같음을 시험으로 고정).
-- `impact_history(asm, law, load, t_stop) -> ImpactHistory(time, force, delta)`: m = `load.mass_t`, 처음 속도 v₀, 1자유도 m·ü = −F(아래로 + δ).
-  - 누름(u > 0): F = resistance(δ). 되돌기(u가 처음 0 이하가 된 뒤): F = max(0, F_max − k_u·(δ_max − δ)), k_u = E·A_now/(H − δ_max), A_now = V/(H − δ_max)(눌려 짧고 굵어진 시편의 탄성 강성). F가 0이 되면 떨어짐(그 뒤 F = 0, 다시 닿지 않음 — 중력 없음).
-  - 적분: 속도를 먼저 고치는 반암시 오일러, 고정 간격 Δt = min(t_y / 20, t_stop / 4000), t_y = F_y / (k·v₀)(탄성 올라감 시간, F_y = 처음 항복 하중). 예시에서 Δt 0.35 μs, 4,200걸음, 한 번 약 10 ms.
-  - δ가 `MAX_REDUCTION`·H를 넘으면 NUMERICAL_FAILURE("시편이 높이의 70 %보다 많이 눌렸습니다 — 이 재료 값으로는 충격 에너지를 다 받지 못합니다"): 탐색 중 무른 후보를 나쁜 후보로 돌린다(`require_valid`와 같은 길).
-- `impact_estimate(asm, law, load) -> (δ_max, t_sep)`: 같은 적분을 떨어질 때까지(상한 t = 2·m·v₀/F_y + π·√(m/k)).
+- `resistance(asm, law, delta) -> np.ndarray`: `curve_of`(143~163)의 `F = min(k·δ, σf(εp)·A·f)`를 떼어 낸 함수. `curve_of`는 이것을 부른다(연산 순서가 같아 `curve_of`와 `resistance`가 바이트까지 같고 C1 곡선과 같음을 시험으로 고정).
+- `impact_history(asm, law, load, t_stop) -> ImpactHistory(time, force, delta, separated_s)`(`separated_s` = 떨어진 시각, 안 떨어졌으면 None — `pulse_incomplete`·`delta_max`·`loading()`을 함께 둔다): m = `load.mass_t`, 처음 속도 v₀, 1자유도 m·ü = −F(아래로 + δ).
+  - 누름(u̇ > 0): F = resistance(δ)(0 ~ 0.95 H를 8,192점 표로 만들어 선형 보간 — 걸음마다 부르지 않는다). 되돌기(u̇가 처음 0 이하가 된 뒤): F = max(0, F_max − k_u·(δ_max − δ)), k_u = k·(H/(H − δ_max))², k = E / `elastic_length`(처음 탄성 강성). 원기둥·직육면체에서는 눌려 짧고 굵어진 시편의 E·A_now/(H − δ_max)(A_now = V/(H − δ_max))와 같은 값이고, 원뿔대에도 같은 식을 쓴다(구현 때 일반화 — 설계 글의 E·A_now 식은 기둥꼴에서만 뜻이 섬). F가 0이 되면 떨어짐(그 뒤 F = 0, 다시 닿지 않음 — 중력 없음).
+  - 적분: 속도를 먼저 고치는 반암시 오일러, 고정 간격 Δt = min(t_y / 20, t_stop / 4000)(걸음 수 상한 200,000, 넘으면 간격을 늘림), t_y = F_y / (k·v₀)(탄성 올라감 시간, F_y = 처음 항복 하중 = σ₀·A₀·(1 + μ·d/(3H))). 예시에서 Δt 0.37 μs, 4,065걸음, 한 번 약 2~4 ms.
+  - δ가 `MAX_REDUCTION`·H를 넘으면 NUMERICAL_FAILURE(`TOO_DEEP_MSG` "시편이 높이의 70%보다 많이 눌렸습니다 — 이 재료 값으로는 충격 에너지를 다 받지 못합니다"): 탐색 중 무른 후보를 나쁜 후보로 돌린다(`require_valid`와 같은 길).
+- `impact_estimate(asm, law, load) -> (δ_max, t_sep)`: 같은 적분을 떨어질 때까지(상한 t = 2·m·v₀/F_y + π·√(m/k)). 0.95 H를 넘게 눌리면 거기서 멈추고 (그 δ, inf).
 - `load_issues`(122~138)는 `load.kind`로 나눈다. 처방 운동은 지금 네 검사 그대로, 처음 속도는 `impact_issues`(경로 앞에 "케이스 <ID>: ", §6.3과 같은 규칙). 준정적 검사(t_end < 50·T1)는 충격에 걸지 않는다.
 
 | 검사 | 기준 | 종류·글(경로) |
 | --- | --- | --- |
-| 많이 눌림 | δ_max > 0.7 H | 오류 "충격 에너지가 커서 시편이 높이의 70%보다 많이 눌립니다(어림 N mm, 높이 H mm) — 질량이나 속도를 줄이세요"(`load.mass`) |
-| 옆면 접힘 | δ_max > 0.5 H | 경고 §6.3과 같은 글(`load.mass`) |
+| 많이 눌림 | δ_max > 0.7 H | 오류 "충격 에너지가 커서 시편이 높이의 70%보다 많이 눌립니다(어림 N mm, 높이 H mm) — 질량이나 속도를 줄이세요"(`load.mass`). 이때는 떨어지는 시각이 뜻이 없어 아래 옆면 접힘·펄스 잘림을 보지 않는다(구현 때 정함) |
+| 옆면 접힘 | δ_max > 0.5 H | 경고 `FOLD_MSG` "옆면이 평판에 접혀 닿기 시작합니다 — 결과는 확인 전입니다"(`load.mass`) |
 | 펄스 잘림 | t_end < t_sep | 경고 "종료 시간이 하중이 끝나는 어림 시간(N s)보다 짧아 펄스가 잘립니다 — 종료 시간을 늘리세요"(`load.end_time`) |
 | 계산 단계 수 | `estimate_steps` > 5e6 | 경고 §6.3과 같은 글(`load.dt2ms`) |
 | 질량 더하기 | DT2MS < 0이고 \|DT2MS\| > 시편 요소 시간 간격 | 경고 "충격 시험에서 시편에 질량을 더하면(mass scaling) 하중이 바뀝니다 — Time step을 비우거나 줄이세요"(`load.dt2ms`) |
@@ -529,7 +529,7 @@ $#     pid        vx        vy        vz       vxr       vyr       vzr
 
 - `output_mapping`(178~182): 처음 속도면 `contact_force` = rcforc 접촉 2의 z × +1(D7과 같은 자리·부호), `impactor_displacement` = nodout `track_node`의 z × −1(`rigid_pid` 3), 곡선 `("force_time", "time", "contact_force")`·`("force_displacement", "impactor_displacement", "contact_force")`. 판독기는 시간 곡선을 그대로, 변위 곡선은 늘어나는 구간만 읽는다(`output.py` 303, 124~131) → F–δ는 되튐 전까지다.
 - `meta_of`(185~190)는 그대로(`load`에 `kind`가 함께 적힌다).
-- `tools/compression_decks.py`: 예시에 충격 하나(`--impact` 질량·속도), `compare`에 충격 확인(위·아래 접촉 최대 하중 차이, 처음 운동 에너지 ½mv₀² 대 끝의 내부 + 운동 + 미끄럼 에너지, 되튐 속도).
+- `tools/compression_decks.py`: 예시 넷째 `cylinder_impact`(5 kg·5 m/s·1.5 ms), 명령줄 `--impact --mass M [--velocity V] [--end-time T]`(충격이면 속도 기본 5000 mm/s, 질량 필수). `compare`의 충격 확인(구현): 최대 하중·접촉 시간이 Mock과 ±15 %, 위·아래 접촉 최대 하중 차이 5 %, 펄스 잘림, 끝의 (내부 + 운동 + 모래시계) / 처음 운동 에너지 ½mv₀²가 0.90 ~ 1.01(아래쪽 여유는 도구가 읽지 않는 GLSTAT 미끄럼 에너지 몫), 모래시계 / 내부 10 %, 되튐 속도(끝 5 % 구간의 기울기, 보이기만). 화면 덱과 예시 덱이 바이트까지 같음을 `integration/test_compression_impact_solver.py`가 고정한다.
 
 ### 16.6 Mock(`infrastructure/solvers/mock.py`)
 
@@ -547,8 +547,8 @@ $#     pid        vx        vy        vz       vxr       vyr       vzr
 - **확정본 공유 검토(16h)**: `compression_recipe_hash`(90~93)·`changed_reason`·`stale`·`check_compile`의 확정 검사는 시험을 보지 않는다. 시험에 따라 달라지는 것은 `_check_load`(위에서 고침)와 `build_model` 키(266, 시험·지그 포함 → 모델 ID만 다르고 메쉬 지문은 같다)뿐이다. 그래서 케이스 방식을 바꿔도 다시 확정하지 않는다. 메쉬는 계획 안에서 시험마다 한 번씩 만든다(원기둥 0.1초 남짓).
 - **케이스 방식 바꾸기**:
   - `RecipeLink.per_case_test: bool = False`(기본형 끝, `for_package` 189 다음), `CompressionRecipeLink.per_case_test = True`.
-  - `RecipeLink.retarget(case, test_id) -> CaseSpec`(순수). 거절: `per_case_test` 거짓, 새 시험의 `recipe_link`·`model_tab`이 지금과 다름, 데이터가 붙은 케이스("케이스 X에 시험 데이터가 붙어 있어 방식을 바꿀 수 없습니다(준정적은 하중–변위, 충격은 하중–시간 데이터) — [하중 추가]로 새 케이스를 만드세요"). 바꿈: `test_id`, `jig_profile_id` = 새 `default_jig`, 하중 = 새 설명서 `load_defaults`에 지금의 `mass`·`dt2ms`를 얹음(속도·종료 시간은 뜻이 달라 처음 값), `end_time_manual = False`. 레시피 연결·조건·시편·역할은 그대로다.
-  - `ProjectService.set_case_test(case_id, test_id)`(`update_case` 817 다음): `retarget` → 저장 → 옛 시험의 단계에서 빼고(`_prune_recipes`) 새 시험의 피팅 단계에 넣는다(`_join_recipes`, `add_case` 717~718과 같은 규칙). 안내 글은 `recipe_refs_note`·`recipe_joins_note`.
+  - `RecipeLink.retarget(case, test_id) -> CaseSpec`(순수). 거절(INVALID_INPUT, 이슈 경로 `test_id`, 데이터면 `dataset_id`): `per_case_test` 거짓이거나 이 연결의 케이스가 아님, 새 시험의 `recipe_link`·`model_tab`이 지금과 다름, 데이터가 붙은 케이스("케이스 X에 시험 데이터가 붙어 있어 방식을 바꿀 수 없습니다(준정적 압축은 하중–변위, 충격 압축은 하중–시간 데이터) — [하중 추가]로 새 케이스를 만드세요", 괄호 안 이름은 설명서 `label`). 같은 시험이면 그대로 돌려준다. 바꿈: `test_id`, `jig_profile_id` = 새 `default_jig`, 하중 = 새 설명서 `load_defaults`에 지금의 `RecipeLink.CARRIED_LOADS`(`mass`·`dt2ms`)를 얹음(속도·종료 시간은 뜻이 달라 처음 값), `end_time_manual = False`. 레시피 연결·조건·시편·역할은 그대로다.
+  - `ProjectService.set_case_test(case_id, test_id)`(`update_case` 817 다음): `retarget` → 저장 → 옛 시험의 단계에서 빼고(`_prune_recipes`) 새 시험의 피팅 단계에 넣는다(`_join_recipes`, `add_case` 717~718과 같은 규칙). 안내 글은 `recipe_refs_note`·`recipe_joins_note`. 없는 케이스는 NOT_FOUND, 연결이 없는 케이스는 INVALID_INPUT(`test_id`), 같은 시험이면 아무것도 쓰지 않고 두 내역을 비운다.
   - 새 충격 케이스는 `case_for_condition`(398~402, 준정적 케이스) 뒤에 `retarget`한다. 서비스 함수 모양은 그대로다.
 
 ### 16.8 4번 단계 흐름(기존 규칙으로 됨 — 확인)
@@ -599,14 +599,15 @@ $#     pid        vx        vy        vz       vxr       vyr       vzr
 
 새 시험(5):
 - `unit/test_compression_impact_kind.py`: 설명서 값, `by_jig_kind`가 두 시험을 가름(지그 종류가 시험마다 하나), `auto_end_time_s("compression_impact", …)` = 1.5 × 길이, 플러그인 검사 글(질량 없음·0 이하·충격체·지그 덮어쓰기·레시피 없음), setup의 `initial_velocity`·질량, 지표·곡선, 목적·게이트 파일, `package_test_issue` 짝 표의 충격 열, 시험 ID 글이 정한 곳(설명서·`COMPRESSION_TESTS`·플러그인) 밖에 없음.
-- `unit/test_compression_impact_case.py`: 탄성만이면(σy를 아주 크게) 반정현과 같음(최대 v₀√(km), 접촉 π√(m/k), 1 % 안), 충격량 = m(v₀ + v_되튐)(1e-3 안), δ_max가 에너지 균형(½mv₀² = ∫F dδ)과 1 % 안, 마찰이 크면 최대↑·접촉↓, 짧은 종료 시간이면 `pulse_incomplete`, 70 %를 넘으면 NUMERICAL_FAILURE, 같은 입력 두 번 같은 바이트, 컴파일 검사 다섯 글, `resistance`로 바꾼 `curve_of`가 C1 곡선과 같은 바이트.
+- `unit/test_compression_impact_case.py`: 탄성만이면(σy를 아주 크게) 반정현과 같음(최대 v₀√(km), 접촉 π√(m/k), 1 % 안), 충격량 = m(v₀ + v_되튐)(1e-3 안), δ_max가 에너지 균형(½mv₀² = ∫F dδ)과 1 % 안, 마찰이 크면 최대↑·접촉↓, 짧은 종료 시간이면 `pulse_incomplete`, 70 %를 넘으면 NUMERICAL_FAILURE, 같은 입력 두 번 같은 바이트, 컴파일 검사 다섯 글, `resistance`로 바꾼 `curve_of`가 `resistance`와 같은 바이트이고 C1 곡선과 같음(아래 기준값, 실수 상대 1e-9).
 - `unit/test_compression_impact_deck.py`: `main.k`에 처음 속도 카드(pid 3, vz −v₀)만 있고 처방 운동·속도 곡선이 없음, `model.k` 밀도 = m / 부피, 같은 질량이면 준정적·충격 `model.k`가 같은 글, 채널·부호·곡선, 줄 80자, 준정적 `main.k`·`model.k`·메타 바이트 불변(첫 커밋에서 C1 결과의 지문을 떠서 고정 — T3 A0와 같은 방식).
 - `integration/test_compression_impact_run.py`: 등록 고정 장치 + Mock. 흐름 A(정적 → 확정 → 충격 dynamic_e) 합격·확정·발행, 흐름 B(충격만, σy·Etan)로 가짜 측정값 되찾기(σy 5 % 안), 한 확정본에 두 방식 케이스, 데이터 등록 → 종료 시간 1.5 × 길이(간극 0), `set_case_test`(데이터 없으면 바뀜·단계 옮김·질량 유지, 데이터 있으면 거절, 굽힘 케이스 거절), 준정적 계획 해시 불변.
 - `integration/test_compression_impact_solver.py`: 가짜 LS-DYNA 결과(`tests/fixtures/lsda_writer.py`)로 F–t·F–δ 판독, GPU 판독(`c2_fz`·`rb3_dz`), 펄스 잘림 표시.
 
-고칠 기존 시험: `unit/test_compression_kind.py` 41(표시 이름)뿐. 고정 장치 `tests/fixtures/compression.py`는 충격도 등록하도록 넓힌다(기존 호출 그대로).
+고칠 기존 시험: `unit/test_compression_kind.py` 41(표시 이름), 그리고 구현 때 더한 `unit/test_compression_independence.py`(플러그인 둘을 함께 보고, `compression_case`가 가져올 수 있는 모듈에 `hashing`을 더함 — `CompressionLoad.kind`의 OMIT_DEFAULT). 고정 장치 `tests/fixtures/compression.py`는 충격도 등록하도록 넓힌다(기존 호출 그대로; 더한 것: `KINDS`·`IMPACT_LOAD`·`TRIGGER_S`, `compression_case(impact=, end_time=)`, `write_results(time=, top_scale=, energies=)`, `measured_impact`·`add_impact_dataset`).
 지킬 기존 시험: C1 압축 시험 9개 전부, `unit/test_mock_chit.py`·`test_mock_solver.py`(매핑 조건 변경), `test_lsdyna_chit_deck.py`·`test_gpu_chit_output.py`·`test_legacy_chit_goldens.py`·`test_legacy_goldens.py`, `test_test_kinds.py`, `test_recipe_compiler.py`, `test_tape_*.py`, `test_package_kind_rules.py`, `test_module_independence.py`·`test_layering.py`; `integration/test_nondefault_snapshot.py`·`test_knowledge_hash_invariance.py`·`test_project_editing.py`.
-완료 기준: 위 시험 통과, 시험 ID로 가르는 코드 0, 준정적 덱·Mock payload·계획 해시 바이트 불변, `python3.11 tools/ci/check_syntax.py` 통과. 화면에는 아직 보이지 않는다(등록은 C3 마지막 커밋).
+완료 기준: 위 시험 통과, 시험 ID로 가르는 코드 0, 준정적 덱·계획 해시 바이트 불변, 준정적 곡선·Mock payload는 C1 값과 같음, `python3.11 tools/ci/check_syntax.py` 통과. 화면에는 아직 보이지 않는다(등록은 C3 마지막 커밋).
+바이트 불변은 C1 커밋(R2 뒤 c04cc5b)에서 뜬 지문으로 고정했다: 준정적 덱(세 모양 × 하중 둘, main.k·model.k·메타·출력 정의) `d030d6c9…f185`(`unit/test_compression_impact_deck.py`), 세 모양 준정적 계획 해시 `a7ddcb08…c68b`(`integration/test_compression_impact_run.py`, Linux에서만: 계획에 든 확정본 메쉬 지문(cos·sin 좌표 바이트)·메쉬 검사 실수와 합성 곡선의 dataset_id 끝자리가 Windows numpy에서 달라 같은 해시가 나올 수 없고, 메쉬 값은 시험 입력을 반올림해도 막을 수 없다). 준정적 곡선(`unit/test_compression_impact_case.py`)과 Mock payload(`integration/test_compression_impact_solver.py`)는 log·pow·cos·sin의 끝자리가 OS·numpy 판마다 달라 바이트 지문이 Windows에서 갈리므로, 같은 C1 코드로 만든 값(`tests/fixtures/compression_c1_reference.json`)과 비교한다: 구조·키·글·정수는 그대로, 실수는 상대 1e-9, payload의 메쉬 지문은 케이스 메쉬의 지문인지와 좌표 1e-9 mm 반올림 지문(`legacy_bend.rounded_mesh_digest`)으로 본다.
 
 ### 16.13 위험·LS-DYNA 확인 항목
 
@@ -614,7 +615,7 @@ $#     pid        vx        vy        vz       vxr       vyr       vzr
 - **하중계 떨림**: 시험 F–t에는 하중계·받침의 떨림이 섞이고 해석에는 없어 R²·처음 기울기가 흔들린다. 필터는 넣지 않는다(T3와 같음).
 - **질량 배율**: Time step이 음수면 시편에 질량이 붙어 하중이 바뀐다(경고만).
 - **질량 비**: 위 평판(예시 5 kg)이 시편(약 2 g)의 2천 배다. 접촉 벌점 강성은 시편 쪽에서 정해져 괜찮다고 보지만(가정) 확인한다.
-- LS-DYNA로 돌려 볼 것(§14.2 목록에 ⑨~⑭로 더한다): ⑨ `*INITIAL_VELOCITY_RIGID_BODY`가 CON1 4·CON2 7 강체에 z 속도만 주는지 ⑩ 처음 운동 에너지 ½mv₀² = 끝의 내부 + 운동 + 미끄럼 에너지(GLSTAT, 1 % 안) ⑪ 충격에서 모래시계 에너지 < 내부 에너지 10 % ⑫ 위·아래 접촉 최대 하중 차이(응력파·시편 관성, 5 % 안 기대) ⑬ 되튐 뒤 접촉이 떨어지고 다시 붙지 않는지 ⑭ GPU에서 처음 속도 강체의 `rb3_dz`·`c2_fz`. 출력 간격(종료 시간/1000, 예시 1.5 μs)이면 탄성 올라감(예시 7 μs)에 점이 다섯 개다 — 모자라면 충격만 간격을 줄인다(덱 상수 하나).
+- LS-DYNA로 돌려 볼 것(§14.2 목록에 ⑨~⑭로 더한다): ⑨ `*INITIAL_VELOCITY_RIGID_BODY`가 CON1 4·CON2 7 강체에 z 속도만 주는지 ⑩ 처음 운동 에너지 ½mv₀² = 끝의 내부 + 운동 + 미끄럼 에너지(GLSTAT, 1 % 안 — 확인 도구는 미끄럼 에너지를 읽지 않아 (내부 + 운동 + 모래시계)를 0.90 ~ 1.01로 본다) ⑪ 충격에서 모래시계 에너지 < 내부 에너지 10 % ⑫ 위·아래 접촉 최대 하중 차이(응력파·시편 관성, 5 % 안 기대) ⑬ 되튐 뒤 접촉이 떨어지고 다시 붙지 않는지 ⑭ GPU에서 처음 속도 강체의 `rb3_dz`·`c2_fz`. 출력 간격(종료 시간/1000, 예시 1.5 μs)이면 탄성 올라감(예시 7 μs)에 점이 다섯 개다 — 모자라면 충격만 간격을 줄인다(덱 상수 하나).
 
 ### 16.14 사용자에게 물을 것(결과를 바꾸는 것만)
 

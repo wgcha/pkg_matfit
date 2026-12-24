@@ -25,6 +25,7 @@ from ap_pkg_matfit.domain.geometry import is_compression, mixed_package_text
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
+from ap_pkg_matfit.domain.tests import DT2MS_KEY
 
 from .recipe_combos import (
     COMBO_SEP, ComboResult, ComboStatus, case_combo, combo_id, condition_method, specimen_package, split_combo,
@@ -102,6 +103,8 @@ class RecipeLink:
     auto_velocity: bool = False          # 속도도 데이터 끝 변위에서 정한다(`auto_load`): 속도를 직접 고칠 수 없다.
                                          # 속도가 자동인지는 서비스·화면 모두 이 값으로만 정한다
     by_materials: bool = False           # 테이프 이름이 같으면 대상이 여럿이어도 한 계획에 쓴다(계획의 대상은 재료 번호·카드만 정한다)
+    per_case_test: bool = False          # 케이스마다 같은 연결·같은 탭의 시험 중 하나를 고른다(`retarget`, 압축: 준정적·충격).
+                                         # 확정 해시에 시험이 들어가지 않는 연결만 켠다(굽힘은 방법이 시험을 정한다)
 
     # -------------------------------------------------------------- 케이스 칸
 
@@ -197,6 +200,37 @@ class RecipeLink:
     def for_package(self, service: object, case: CaseSpec, package_id: str) -> tuple[CaseSpec, Any]:
         """S9 설계안별 패키지: 같은 조건으로 그 패키지 스냅샷을 (파생·)확정해 연결한 케이스와 스냅샷."""
         raise NotImplementedError(f"{self.kind}: 설계안별 패키지 파생 없음")
+
+    # -------------------------------------------------------------- 케이스 방식 바꾸기(per_case_test)
+
+    CARRIED_LOADS: tuple[str, ...] = ("mass", DT2MS_KEY)   # 방식을 바꿔도 남기는 하중 칸(속도·종료 시간은 뜻이 달라 처음 값)
+
+    def retarget(self, case: CaseSpec, test_id: str) -> CaseSpec:
+        """케이스를 같은 연결·같은 모델 탭의 다른 시험으로 바꾼 케이스(순수, 저장 안 함). 시험 ID·지그 프로필(새 기본) ·하중(새
+        설명서 기본값에 지금의 질량·Time step을 얹음)을 바꾸고 종료 시간은 자동으로 되돌린다. 레시피 연결·조건·시편·역할은
+        그대로다. 이 연결이 케이스 방식 바꾸기를 받지 않거나, 시험이 다른 연결·탭이거나, 시험 데이터가 붙은 케이스면
+        INVALID_INPUT(데이터의 가로축이 시험마다 다르다). 같은 시험이면 그대로 돌려준다."""
+        if case.test_id == test_id:
+            return case
+        def refuse(path: str, msg: str) -> MatfitError:
+            return MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, path, msg),))
+
+        if not (self.per_case_test and self.handles(case)):
+            raise refuse("test_id", f"케이스 {case.case_id}는 시험 방식을 바꿀 수 없습니다(이 시험 레시피는 케이스마다 방식을 "
+                                    "고르지 않습니다)")
+        old, new = TEST_KINDS.require(case.test_id), TEST_KINDS.require(test_id)
+        if (new.recipe_link, new.model_tab) != (old.recipe_link, old.model_tab):
+            raise refuse("test_id", f"케이스 {case.case_id}: {test_id}는 {old.model_tab_label} 탭에서 고를 수 있는 방식이 "
+                                    "아닙니다")
+        if case.dataset_id is not None:
+            data = {"displacement": "하중–변위", "time": "하중–시간"}
+            raise refuse("dataset_id", f"케이스 {case.case_id}에 시험 데이터가 붙어 있어 방식을 바꿀 수 없습니다({old.label}은 "
+                                       f"{data.get(old.x_axis, old.x_axis)}, {new.label}은 {data.get(new.x_axis, new.x_axis)} 데이터) — [하중 추가]로 새 "
+                                       "케이스를 만드세요")
+        kept = {k: v for k, v in dict(case.load).items() if k in self.CARRIED_LOADS}
+        load = tuple(sorted({**dict(new.load_defaults), **kept}.items()))
+        return dataclasses.replace(case, test_id=new.test_id, jig_profile_id=new.default_jig, load=load,
+                                   end_time_manual=False)
 
 
 class RecipeLinkCatalog:

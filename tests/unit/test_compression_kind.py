@@ -38,7 +38,7 @@ def paths(issues) -> list[str]:  # noqa: ANN001
 def test_the_kind_describes_a_static_compression_test():
     k = COMPRESSION_STATIC
     assert (k.test_id, k.label, k.family, k.model_tab, k.model_tab_label, k.input_panel, k.recipe_link) == (
-        "compression.static@1", "압축", "compression", "compression", "압축", "compression", "compression")
+        "compression.static@1", "준정적 압축", "compression", "compression", "압축", "compression", "compression")
     assert (k.jig_kind, k.default_jig, k.x_axis, k.rate, k.curve_label) == (
         "compression_platen", "jig.compression.std@1", "displacement", "static", "압축 F–δ")
     assert k.load_defaults == (("end_time", 0.03), ("velocity", 100.0)) and "mass" not in dict(k.load_defaults)

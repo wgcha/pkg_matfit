@@ -9,6 +9,7 @@ import math
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 
+from ap_pkg_matfit.domain.compression_case import MASS_KEY, platen_mass  # 위 평판 질량(D15): 충격 압축과 나눠 쓴다
 from ap_pkg_matfit.domain.curves import ABSORBED_ENERGY, FailureRule
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
@@ -24,16 +25,9 @@ JIG_PROFILES: Mapping[str, JigProfile] = MappingProxyType({
 })
 
 _LOAD_KEYS = ("velocity", "end_time")
-MASS_KEY = "mass"   # 위 평판 질량 t(D15). 비우면 위 평판은 강 밀도
 _CHANNELS = ("punch_force", "punch_displacement")
 _METRICS = ("stiffness", "max_load", ABSORBED_ENERGY)
 _SAMPLES = 1000  # 출력 샘플 수: sampling_dt = end_time / _SAMPLES
-
-
-def platen_mass(load: Mapping[str, float]) -> float | None:
-    """케이스 하중의 위 평판 질량 t(없으면 None)."""
-    v = load.get(MASS_KEY)
-    return None if v is None else float(v)
 
 
 class CompressionStatic:

@@ -211,9 +211,10 @@ CHIT_IMPACT = TestKind(
 )
 
 # 압축 정적(단계 29 C1). 아직 BUILTIN_TEST_KINDS에 넣지 않는다(화면에 보이게 하는 일은 C3의 마지막 커밋) — 시험은 등록·해제
-# 고정 장치로 돌린다. 하중 `mass`(위 평판 질량 t)는 기본값이 없다: 비우면 위 평판은 강 밀도다.
+# 고정 장치로 돌린다. 하중 `mass`(위 평판 질량 t)는 기본값이 없다: 비우면 위 평판은 강 밀도다. 같은 압축 탭의 충격 압축과
+# 나란히 서므로 표시 이름은 "준정적 압축"이다(탭 이름은 "압축").
 COMPRESSION_STATIC = TestKind(
-    test_id="compression.static@1", label="압축", model_tab="compression", model_tab_label="압축",
+    test_id="compression.static@1", label="준정적 압축", model_tab="compression", model_tab_label="압축",
     jig_kind="compression_platen", default_jig="jig.compression.std@1", x_axis="displacement", rate="static",
     load_defaults=(("end_time", 0.03), ("velocity", 100.0)), end_time=end_time_by_displacement,
     curve_label="압축 F–δ", fit_keys=_STATIC_KEYS,
@@ -221,6 +222,22 @@ COMPRESSION_STATIC = TestKind(
     input_panel="compression", recipe_link="compression", mass_scaling=True,
     data_note="하중은 아래 평판(로드셀) 값, 변위는 위 평판이 내려온 거리입니다. 장비가 휜 양이 섞이면 처음 기울기(탄성계수)가 "
               "작게 나옵니다",
+)
+
+# 충격 압축(단계 29 C1b, 계약 stage29-compression §16). 같은 압축 탭·같은 시험 레시피(시편 × 방법 확정본)를 쓰고 케이스마다
+# 준정적과 고른다. 위 평판(질량 m 필수)이 닿는 속도 v₀로 누르며 느려지다 되튄다. 지그 종류가 다른 까닭: 지그 종류로 설명서를 찾는
+# 곳(종료 시간 식·Mock 출력)이 첫 설명서를 돌려준다. 재료 모델에 변형률 속도 항이 없어 정적 결과를 받은 충격 단계가 찾을 수 있는
+# 값은 dynamic_e뿐이다(§16.8). C1과 같이 아직 BUILTIN_TEST_KINDS에 넣지 않는다.
+_IMPACT_COMPRESSION_KEYS: tuple[tuple[str, ...], tuple[str, ...]] = (("dynamic_e",), ())
+COMPRESSION_IMPACT = TestKind(
+    test_id="compression.impact@1", label="충격 압축", model_tab="compression", model_tab_label="압축",
+    jig_kind="compression_impact", default_jig="jig.compression.impact@1", x_axis="time", rate="dynamic",
+    load_defaults=(("end_time", 1.5e-3), ("mass", 5.0e-3), ("velocity", 5000.0)), end_time=end_time_by_duration,
+    curve_label="충격 압축 F–t", fit_keys=_IMPACT_COMPRESSION_KEYS,
+    objective="compression_impact_v1", gate_profile="compression_impact_qualification_v1", role_metric="peak_force",
+    input_panel="compression", recipe_link="compression", mass_scaling=True,
+    data_note="하중은 아래 평판(하중계) 값, 가로축은 시간입니다. 첫 충격이 끝난 곳까지만 자른 곡선을 넣으세요(되튄 위 평판이 "
+              "다시 떨어져 부딪힌 하중은 빼세요). 질량과 닿는 순간의 속도는 시험의 실제 값을 넣으세요",
 )
 
 # 테이프 정적(단계 27c). 종료 시간은 연결 어댑터가 시편·지그의 진동 주기로 정한다(`RecipeLink.auto_load`): `end_time` 식은

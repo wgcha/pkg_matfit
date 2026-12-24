@@ -864,6 +864,32 @@ class ProjectService:
             return replace(m, cases=tuple(case if c.case_id == case.case_id else c for c in m.cases))
         return self._mutate(fn)
 
+    def set_case_test(self, case_id: str, test_id: str) -> ProjectManifest:
+        """케이스의 시험 방식 바꾸기(단계 29 C1b, 예: 준정적 ↔ 충격 압축): 케이스마다 시험을 고르는 연결
+        (`RecipeLink.per_case_test`)에서 같은 연결·같은 탭의 시험으로만, 시험 데이터가 없을 때만 바꾼다(`RecipeLink.retarget`).
+        바꾼 뒤 옛 시험의 레시피 단계에서 빼고(내역 = `last_recipe_refs`) 피팅 케이스면 새 시험의 단계에 넣는다(`last_recipe_joins`,
+        `add_case`와 같은 규칙). 같은 시험이면 아무것도 쓰지 않는다. 없는 케이스 → NOT_FOUND, 바꿀 수 없음 → INVALID_INPUT.
+        읽기·검사(데이터 붙은 케이스 거절)·`retarget`·교체를 한 프로젝트 잠금 안에서 한다(`_mutate`와 같은 까닭: 잠금 밖에서
+        읽은 케이스로 갈아 끼우면 그사이 다른 쓰기가 붙인 데이터 연결을 덮는다). 같은 시험이면 저장하지 않으려고 `_mutate`
+        대신 잠금을 직접 잡는다."""
+        with self.hold_lock():
+            m = self.load()
+            case = m.case(case_id)
+            if case is None:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+            if case.test_id == test_id:
+                self.last_recipe_refs, self.last_recipe_joins = (), ()
+                return m
+            link = link_for(case)
+            if link is None:
+                raise _invalid(f"케이스 {case_id}는 시험 방식을 바꿀 수 없습니다(시험 레시피를 쓰지 않는 시험)", "test_id")
+            new = link.retarget(case, test_id)
+            m = replace(m, cases=tuple(new if c.case_id == case_id else c for c in m.cases))
+            self.save(m)
+        self.last_recipe_refs = self._prune_recipes(self._files, case_id) if callable(self._prune_recipes) else ()
+        self._join(new, True)
+        return m
+
     def case_geometry_issues(self, case_id: str) -> tuple[Issue, ...]:
         """케이스 시험 설정(지그·span·스팬 이동)이 그 PKG에 맞는지 메쉬 없이 검사한다(저장 때 바로 알림용).
         PKG = 케이스 시편의 패키지(없으면 그 시험에 쓸 수 있는 첫 패키지)."""

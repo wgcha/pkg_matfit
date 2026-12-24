@@ -1,8 +1,10 @@
-"""압축 시험 레시피(계약 stage29-compression §5.2): 방법 하나가 평판 마찰과 요소 크기를 갖고 대상 시편마다 확정한다.
+"""압축 시험 레시피(계약 stage29-compression §5.2·§16.7): 방법 하나가 평판 마찰과 요소 크기를 갖고 대상 시편마다 확정한다.
 
 `tape_recipes`를 본뜬다. 저장 배치와 방법·대상·상태 처리는 `method_store`와 같고 폴더는 `compression_recipes/`다.
 케이스 칸은 소형충격·테이프와 같은 `test_recipe_id`·`test_recipe_hash`를 쓴다. 평판 크기·두께는 시편에서 자동으로 정하므로
 (G4) 방법에 칸이 없다. 위 평판 질량은 케이스 하중(`mass`)이라 확정에 들어가지 않는다.
+확정본(시편 × 방법)은 준정적·충격 압축 두 시험이 함께 쓴다(확정 해시에 시험이 없다). 방식은 케이스의 시험·하중이 정하고
+(`RecipeLink.per_case_test`), 시험에 따라 다른 것은 설명서(`x_axis`·`rate`)로 가른다.
 """
 from __future__ import annotations
 
@@ -12,7 +14,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
-from ap_pkg_matfit.domain.compression_case import GPU_NOTE, laws_of, load_issues, load_of
+from ap_pkg_matfit.domain.compression_case import GPU_NOTE, INITIAL, PRESCRIBED, LoadKind, laws_of, load_issues, load_of
 from ap_pkg_matfit.domain.compression_mesh import mesh_assembly
 from ap_pkg_matfit.domain.compression_spec import (
     CompressionAssembly, CompressionJig, CompressionSpecimen, assembly_warnings, build_assembly, jig_errors, jig_issues,
@@ -24,7 +26,7 @@ from ap_pkg_matfit.domain.geometry import Geometry, PackageSpec, package_test_is
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, to_jsonable
 from ap_pkg_matfit.domain.mesh import CheckResult, MeshResult
 from ap_pkg_matfit.domain.specimens import CaseSpec
-from ap_pkg_matfit.domain.test_kinds import COMPRESSION_STATIC
+from ap_pkg_matfit.domain.test_kinds import COMPRESSION_STATIC, TEST_KINDS, TestKind
 from ap_pkg_matfit.domain.tests import MetricProfile, TestSetup, load_dt2ms
 
 from ._codec import decode
@@ -155,12 +157,18 @@ def compression_geometry(package: PackageSpec, asm: CompressionAssembly, setup: 
         jigs=(), initial_gap_mm=0.0, flexure=None, jig=setup.jig, compression=asm)
 
 
-def case_load(case: CaseSpec):  # noqa: ANN201 - CompressionLoad
-    """케이스 하중 → 하중 계획(속도·종료 시간·위 평판 질량·Time step). 값이 틀리면 INVALID_INPUT."""
+def load_kind(kind: TestKind) -> LoadKind:
+    """시험 설명서 → 하중 계획 종류: 가로축이 시간이면 처음 속도(충격), 아니면 처방 속도(준정적). 플러그인 `setup`의
+    `LoadSpec.kind`와 같다(어댑터의 컴파일 검사에는 setup이 없어 설명서를 읽는다)."""
+    return INITIAL if kind.x_axis == "time" else PRESCRIBED
+
+
+def case_load(case: CaseSpec, kind: LoadKind = PRESCRIBED):  # noqa: ANN201 - CompressionLoad
+    """케이스 하중 → 하중 계획(속도·종료 시간·위 평판 질량·Time step, 방식). 값이 틀리면 INVALID_INPUT."""
     load = dict(case.load)
     mass = load.get(MASS_KEY)
     return load_of(float(load["velocity"]), float(load["end_time"]), None if mass is None else float(mass),
-                   load_dt2ms(load))
+                   load_dt2ms(load), kind)
 
 
 # ---------------------------------------------------------------- 연결 어댑터
@@ -176,9 +184,10 @@ class CompressionRecipeLink(RecipeLink):
     hash_field = "test_recipe_hash"
     builds_model = True
     plan_field = "compression_recipes"
-    recompute_end_time = True           # 종료 시간 = 데이터 끝 변위 / 속도
+    recompute_end_time = True           # 종료 시간 = 데이터 끝 변위 / 속도(충격: 1.5 × 데이터 길이)
     auto_velocity = False
     by_materials = True
+    per_case_test = True                # 케이스마다 준정적·충격 압축 중 고른다(확정본은 같다)
 
     def latest_hash(self, files: ProjectFiles, recipe_id: str) -> str | None:
         return COMPRESSION_FOLDER.latest_hash(files, recipe_id)
@@ -239,17 +248,20 @@ class CompressionRecipeLink(RecipeLink):
 
     @staticmethod
     def _check_load(scope: CompileScope, case: CaseSpec, recipe: CompressionRecipe, asm: CompressionAssembly) -> None:
-        """기준값으로 만든 재료와 케이스 하중으로 하중 계획 검사를 한 번 한다. 빠진 재료 값·하중과 계획에 함께 쓸 수 없는 시편은
-        다른 검사가 알리므로 넘어간다."""
+        """기준값으로 만든 재료와 케이스 하중으로 하중 계획 검사를 한 번 한다(재료 속도 구분·하중 방식은 케이스 시험의 설명서).
+        빠진 재료 값·하중(충격의 질량 포함)과 계획에 함께 쓸 수 없는 시편은 다른 검사가 알리므로 넘어간다."""
         if scope.package is None or material_names(scope.package) != material_names(recipe.package):
             return
-        fields = scope.material_fields(COMPRESSION_STATIC.rate)
-        load = dict(case.load)
+        kind = TEST_KINDS.require(case.test_id)
+        fields = scope.material_fields(kind.rate)
+        load, plan = dict(case.load), load_kind(kind)
         if fields is None or not all(load.get(k, 0.0) > 0 for k in ("velocity", "end_time")):
             return
+        if plan == INITIAL and MASS_KEY not in load:
+            return                              # 시험 정의 validate가 "질량이 필요합니다"를 알린다
         path = f"cases.{case.case_id}.load"
         try:
-            found = load_issues(asm, laws_of(asm, fields), case_load(case))
+            found = load_issues(asm, laws_of(asm, fields), case_load(case, plan))
         except MatfitError as e:
             scope.bad(path, f"케이스 {case.case_id}: {e.message}", e.code)
             return
@@ -280,9 +292,17 @@ class CompressionRecipeLink(RecipeLink):
         geo, mesh, fp = builder.cached(key, make)
         return BuiltModel("m-" + fp[:12], case, setup, geo, mesh, profile, fp)
 
+    def initial_gap(self, files: ProjectFiles, case: CaseSpec) -> float | None:
+        """위 평판이 시편에 닿은 채 시작한다(간극 0). 충격 압축의 종료 시간 식(1.5 × 데이터 길이 + 간극 / 속도)이 쓴다."""
+        return 0.0
+
     def auto_load(self, files: ProjectFiles, project: "ProjectManifest", case: CaseSpec,
-                  end_mm: float) -> Mapping[str, float]:
-        """데이터의 끝 변위까지 지금 속도로 누르는 종료 시간(= 끝 변위 / 속도). 속도는 그대로 둔다."""
+                  end_mm: float) -> Mapping[str, float] | None:
+        """데이터의 끝 변위까지 지금 속도로 누르는 종료 시간(= 끝 변위 / 속도). 속도는 그대로 둔다. 가로축이 시간인 시험(충격
+        압축)은 None: 공용 식(설명서 `end_time` = 1.5 × 데이터 길이, 간극은 `initial_gap`)이 데이터 처음·끝 시각으로 정한다."""
+        described = TEST_KINDS.get(case.test_id)
+        if described is not None and described.x_axis == "time":
+            return None
         if not end_mm > 0:
             raise invalid(f"케이스 {case.case_id}: 데이터의 끝 변위는 0보다 커야 합니다(지금 {end_mm:g} mm)", "dataset")
         v = dict(case.load).get("velocity")
@@ -410,4 +430,4 @@ class CompressionRecipeService(MethodStore[CompressionMethod, CompressionRecipe]
 
 __all__ = ["COMPRESSION_FOLDER", "COMPRESSION_LINK", "CompressionMethod", "CompressionPreview", "CompressionRecipe",
            "CompressionRecipeLink", "CompressionRecipeService", "case_load", "changed_reason", "cleaned_jig",
-           "compression_geometry", "compression_recipe_hash", "load_compression_recipe", "method_path"]
+           "compression_geometry", "compression_recipe_hash", "load_compression_recipe", "load_kind", "method_path"]

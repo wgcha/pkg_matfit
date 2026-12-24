@@ -109,7 +109,10 @@ def test_too_many_steps():
     a = asm()
     slow = load_of(1.0, 2.0)                                                    # 2 mm를 2초에
     steps = estimate_steps(a, LAW, slow)
-    assert steps == pytest.approx(2.0 / (0.9 * 0.5 * math.sqrt(2.7e-9 / 7.0e4))) and steps > MAX_STEPS
+    core = 2.0 * 0.5 * 5.0 / math.sqrt(2.0) / 16                               # O-그리드 중심 칸 변(q = 16) ≈ 0.44 × 크기
+    assert steps == pytest.approx(2.0 / (0.9 * core * math.sqrt(2.7e-9 / 7.0e4))) and steps > MAX_STEPS
+    box = estimate_steps(asm(BOX), LAW, slow)                                   # 10 mm를 0.5로 나누어떨어져 요소 크기 그대로
+    assert box == pytest.approx(2.0 / (0.9 * 0.5 * math.sqrt(2.7e-9 / 7.0e4))) and steps / box == pytest.approx(0.5 / core)
     found = load_issues(a, LAW, slow)
     assert [i.path for i in found] == ["load.dt2ms"] and found[0].severity == "warning"
     assert found[0].message.startswith("계산 단계가 너무 많습니다(어림 ") and "시간 간격 늘리기(DT2MS)" in found[0].message

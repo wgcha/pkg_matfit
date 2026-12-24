@@ -1,4 +1,4 @@
-"""압축 시험(단계 29 C1)의 공용 시험 장치. 시험 종류와 연결을 프로그램에 켜기 전(C3 전)이라, 시험이 도는 동안에만 등록했다가
+"""압축 시험(단계 29 C1·C1b)의 공용 시험 장치. 시험 종류와 연결을 프로그램에 켜기 전(C3 전)이라, 시험이 도는 동안에만 등록했다가
 되돌린다(이미 켜져 있으면 그대로 둔다). 치수·재료 값은 모두 교과서 예시값(알루미늄)이고 솔버는 Mock이다.
 
 쓰는 법: conftest의 고정 장치 `compression`(전역 등록부, 시험 하나) 또는 `compression_registered()`(모듈 고정 장치 안에서) +
@@ -20,7 +20,7 @@ from ap_pkg_matfit.application.project_service import ProjectManifest
 from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
 from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app
 from ap_pkg_matfit.domain import units as U
-from ap_pkg_matfit.domain.compression_case import curve_of, law_of, load_of
+from ap_pkg_matfit.domain.compression_case import INITIAL, curve_of, impact_history, law_of, load_of
 from ap_pkg_matfit.domain.compression_mesh import mesh_assembly
 from ap_pkg_matfit.domain.compression_spec import CompressionJig, CompressionSpecimen, build_assembly
 from ap_pkg_matfit.domain.curves import AxisKind, BandSpec, CurveSeries
@@ -28,10 +28,11 @@ from ap_pkg_matfit.domain.geometry import Layer, PackageSpec, compression_packag
 from ap_pkg_matfit.domain.materials import MaterialState, ParameterSet
 from ap_pkg_matfit.domain.specimens import CaseSpec, Specimen
 from ap_pkg_matfit.domain.tests import DT2MS_KEY
-from ap_pkg_matfit.domain.test_kinds import COMPRESSION_STATIC, TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import COMPRESSION_IMPACT, COMPRESSION_STATIC, TEST_KINDS
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.solvers.mock import MockOptions
 from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
+from ap_pkg_matfit.plugins.test_types.compression_impact import CompressionImpact
 from ap_pkg_matfit.plugins.test_types.compression_static import MASS_KEY, CompressionStatic
 from tests.fixtures.lsda_writer import lsda_bytes
 from tests.fixtures.make_project import FakeClock, Sleeper
@@ -55,26 +56,31 @@ MIDS = (("al", 1),)                        # 덱의 재료 번호
 MESHES: dict = {}                          # 조립 형상 → 메쉬(원기둥 하나에 0.1초쯤 걸려 나눠 쓴다)
 
 
+KINDS = (COMPRESSION_STATIC, COMPRESSION_IMPACT)     # 준정적(C1)·충격(C1b): 같은 압축 탭·같은 연결
+
+
 @contextmanager
 def compression_registered() -> Iterator[None]:
-    """`COMPRESSION_STATIC`·`COMPRESSION_LINK`를 전역 등록부에 넣었다가 되돌린다."""
-    kinds = TEST_KINDS.get(COMPRESSION_STATIC.test_id) is None
+    """`COMPRESSION_STATIC`·`COMPRESSION_IMPACT`·`COMPRESSION_LINK`를 전역 등록부에 넣었다가 되돌린다."""
+    kinds = [k for k in KINDS if TEST_KINDS.get(k.test_id) is None]
     links = RECIPE_LINKS.get(COMPRESSION_LINK.kind) is None
-    TEST_KINDS.register(COMPRESSION_STATIC)
+    for k in KINDS:
+        TEST_KINDS.register(k)
     RECIPE_LINKS.register(COMPRESSION_LINK)
     try:
         yield
     finally:
         if links:
             RECIPE_LINKS.unregister(COMPRESSION_LINK.kind)
-        if kinds:
-            TEST_KINDS.unregister(COMPRESSION_STATIC.test_id)
+        for k in kinds:
+            TEST_KINDS.unregister(k.test_id)
 
 
 def attach_compression(app: App) -> CompressionRecipeService:
-    """앱에 시험 플러그인과 압축 확정 서비스를 붙인다(이미 있으면 그대로)."""
-    if COMPRESSION_STATIC.test_id not in app.registry.refs("test"):
-        app.registry.register("test", COMPRESSION_STATIC.test_id, CompressionStatic())
+    """앱에 시험 플러그인 둘과 압축 확정 서비스를 붙인다(이미 있으면 그대로)."""
+    for plugin in (CompressionStatic(), CompressionImpact()):
+        if plugin.test_ref not in app.registry.refs("test"):
+            app.registry.register("test", plugin.test_ref, plugin)
     assert app.recipe_links is not None
     svc = app.recipe_links.service(COMPRESSION_LINK.kind)
     if svc is None:
@@ -152,6 +158,30 @@ def add_measured_dataset(app: App, case_id: str, end_mm: float, package_id: str)
     app.project_service.apply_auto_end_time(case_id)
 
 
+TRIGGER_S = 5.0e-5          # 충격 데이터: 기록 시작(트리거)부터 위 평판이 닿기까지 s
+
+
+def measured_impact(package_id: str = CYL, truth: Mapping[str, float] = MappingProxyType(TRUTH), *,
+                    velocity: float = 5000.0, mass: float = 5.0e-3, window: float = 1.0e-3,
+                    samples: int = 401) -> tuple[np.ndarray, np.ndarray]:
+    """기본 지그의 위 평판(질량 t, 닿는 속도 mm/s)이 그 시편을 친 하중–시간(시간 s, 하중 N, Mock 1자유도 식). 기록은 닿기
+    `TRIGGER_S` 앞에서 시작해 닿은 뒤 `window`까지다(떨어진 뒤는 0)."""
+    asm = build_assembly(SPECIMENS[package_id], JIG)
+    model = PlasticErosion().resolve(ParameterSet.of({**BASELINE, **truth}), (("al", "plastic"),), "dynamic")
+    hist = impact_history(asm, law_of(dict(model.materials[0].fields)), load_of(velocity, window, mass, kind=INITIAL), window)
+    t = np.linspace(0.0, TRIGGER_S + window, samples)
+    return t, np.interp(t - TRIGGER_S, hist.time, hist.force, left=0.0, right=0.0)
+
+
+def add_impact_dataset(app: App, case_id: str, package_id: str = CYL, **kw: float) -> None:
+    """`TRUTH`로 만든 충격 하중–시간 반복 곡선 2개(±1 %, 합성)를 등록하고 종료 시간을 맞춘다(`measured_impact`의 인자)."""
+    t, f = measured_impact(package_id, **kw)                                       # type: ignore[arg-type]
+    curves = [CurveSeries(t, f * s, AxisKind.TIME, AxisKind.FORCE, U.TIME, U.FORCE, source_sha256=None,
+                          synthetic=True, label=f"r{k + 1:02d}") for k, s in enumerate((0.99, 1.01))]
+    app.project_service._register_dataset(case_id, curves, BandSpec())  # noqa: SLF001 - 시험 보조
+    app.project_service.apply_auto_end_time(case_id)
+
+
 def write_compression_recipe(root: Path, cases: Sequence[str] = tuple(CASES), *, keys: Sequence[str] = tuple(TRUTH),
                              evaluations: int = 12, package: str = CYL, profile: str = "mock_test", batch: int = 4,
                              lock_confirmation: str = "auto") -> str:
@@ -194,16 +224,22 @@ def compression_state(**changes: float) -> MaterialState:
     return PlasticErosion().resolve(ParameterSet.of(values), (("al", "plastic"),), "static")
 
 
+IMPACT_LOAD = {"velocity": 5000.0, "mass": 5.0e-3, "end_time": 1.5e-3}     # 충격 압축 예시(5 kg·5 m/s, 계약 §16.2)
+
+
 def compression_case(spec: CompressionSpecimen = SPECIMENS[CYL], jig: CompressionJig = JIG, *, velocity: float = 100.0,
                      end_mm: float = 0.5, mass: float | None = None, dt2ms: float | None = None,
-                     state: MaterialState | None = None, job_id: str = "r1.s1.c0001.cyl_1") -> SimulationCase:
-    """확정된 시험 레시피가 만들 케이스(시험 종류 없이 바로): 하중은 속도와 끝 변위에서 정한 종료 시간으로 저장된다."""
-    load = {"end_time": end_mm / velocity, "velocity": velocity}
+                     state: MaterialState | None = None, job_id: str = "r1.s1.c0001.cyl_1",
+                     impact: bool = False, end_time: float | None = None) -> SimulationCase:
+    """확정된 시험 레시피가 만들 케이스(확정본 없이 바로): 준정적은 속도와 끝 변위에서 정한 종료 시간으로, 충격(`impact`)은
+    닿는 속도·질량·종료 시간(`end_time`)으로 저장된다."""
+    load = {"end_time": end_mm / velocity if end_time is None else end_time, "velocity": velocity}
     load |= {} if mass is None else {MASS_KEY: mass}
     load |= {} if dt2ms is None else {DT2MS_KEY: dt2ms}
-    case = CaseSpec("cyl_1", "spec_cyl", COMPRESSION_STATIC.test_id, "jig.compression.std@1", "front", None, "fit",
+    kind, plugin = (COMPRESSION_IMPACT, CompressionImpact()) if impact else (COMPRESSION_STATIC, CompressionStatic())
+    case = CaseSpec("cyl_1", "spec_cyl", kind.test_id, kind.default_jig, "front", None, "fit",
                     tuple(sorted(load.items())), test_recipe_id=f"{METHOD}--{CYL}", test_recipe_hash="0" * 64)
-    setup = CompressionStatic().setup(case)
+    setup = plugin.setup(case)
     asm = build_assembly(spec, jig)
     if asm not in MESHES:
         MESHES[asm] = mesh_assembly(asm)
@@ -213,12 +249,16 @@ def compression_case(spec: CompressionSpecimen = SPECIMENS[CYL], jig: Compressio
 
 
 def write_results(files: LocalProjectFiles, folder: str, case: SimulationCase, deck: DeckRef, delta: np.ndarray,
-                  force: np.ndarray, *, text: bool = False, records: int | None = None) -> None:
+                  force: np.ndarray, *, text: bool = False, records: int | None = None, time: np.ndarray | None = None,
+                  top_scale: float = 1.0, energies: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None) -> None:
     """하중–변위를 LS-DYNA 결과로 쓴다: 접촉 힘(rcforc, 시편 쪽 master: 아래 평판 +z, 위 평판 −z)과 위 평판 절점의 z
-    변위(nodout, 내려오므로 −). `text` = ASCII 파일, 아니면 `binout0000`. `records` = 앞의 몇 기록만 쓰고 멈춤."""
-    node = next(c.entity_id for c in deck.output_mapping.channels if c.channel == "punch_displacement")
+    변위(nodout, 내려오므로 −). `text` = ASCII 파일, 아니면 `binout0000`. `records` = 앞의 몇 기록만 쓰고 멈춤.
+    `time` = 기록 시각(충격, 주지 않으면 위 평판이 일정한 속도로 내려온 시각), `top_scale` = 위 평판 하중 배율(위·아래 차이),
+    `energies` = binout glstat의 (운동, 내부, 아워글라스) 에너지 mJ(기록마다)."""
+    node = next(c.entity_id for c in deck.output_mapping.channels
+                if c.channel in ("punch_displacement", "impactor_displacement"))
     end = case.setup.load.end_time_s
-    t = end * np.asarray(delta, dtype=float) / float(delta[-1])            # 위 평판은 일정한 속도로 내려온다
+    t = end * np.asarray(delta, dtype=float) / float(delta[-1]) if time is None else np.asarray(time, dtype=float)
     n = len(t) if records is None else records
     rows = [(float(t[i]), float(force[i]), -float(delta[i])) for i in range(n)]
     if text:
@@ -232,16 +272,20 @@ def write_results(files: LocalProjectFiles, folder: str, case: SimulationCase, d
         return
     tree: dict = {"/nodout/metadata/ids": [node], "/rcforc/metadata/ids": [1, 2, 1, 2], "/rcforc/metadata/side": [0, 0, 1, 1]}
     for i, (at, f, d) in enumerate(rows):
-        key = f"d{i + 1:06d}"
+        key, ft = f"d{i + 1:06d}", f * top_scale
         tree |= {f"/rcforc/{key}/time": [at], f"/nodout/{key}/time": [at],
                  f"/rcforc/{key}/x_force": [0.0] * 4, f"/rcforc/{key}/y_force": [0.0] * 4,
-                 f"/rcforc/{key}/z_force": [f, -f, -f, f],
+                 f"/rcforc/{key}/z_force": [ft, -f, -ft, f],
                  f"/nodout/{key}/x_displacement": [0.0], f"/nodout/{key}/y_displacement": [0.0],
                  f"/nodout/{key}/z_displacement": [d]}
+        if energies is not None:
+            tree |= {f"/glstat/{key}/time": [at], **{f"/glstat/{key}/{name}_energy": [float(e[i])] for name, e in zip(
+                ("kinetic", "internal", "hourglass"), energies)}}
     files.write_bytes_atomic(f"{folder}/binout0000", lsda_bytes(tree), "test_result")
 
 
-__all__ = ["BASELINE", "BOX", "CASES", "CYL", "FRU", "JIG", "MIDS", "METHOD", "RECIPE", "SPECIMENS", "TRUTH",
-           "CompressionProject", "add_line_dataset", "add_measured_dataset", "attach_compression", "compression_case",
-           "compression_registered", "compression_state", "make_compression_project", "measured", "write_compression_recipe",
-           "write_results"]
+__all__ = ["BASELINE", "BOX", "CASES", "CYL", "FRU", "IMPACT_LOAD", "JIG", "KINDS", "MIDS", "METHOD", "RECIPE", "SPECIMENS",
+           "TRIGGER_S", "TRUTH",
+           "CompressionProject", "add_impact_dataset", "add_line_dataset", "add_measured_dataset", "attach_compression",
+           "compression_case", "compression_registered", "compression_state", "make_compression_project", "measured",
+           "measured_impact", "write_compression_recipe", "write_results"]

@@ -287,6 +287,20 @@ def specimen_divisions(spec: CompressionSpecimen, size_mm: float) -> tuple[int, 
     return (*disk_divisions(max(_diameters(spec)), size_mm), nz)
 
 
+def min_edge_mm(spec: CompressionSpecimen, size_mm: float) -> float:
+    """시편 요소의 가장 짧은 변 mm(메쉬 없이 분할식에서, 계산 단계 수 어림용). 직육면체는 구조 격자가 각 변 L을
+    ceil(L/크기)칸으로 고르게 나누므로 세 변의 L/칸 수 중 작은 것이다(크기 이하, 예: 9.3×4.1×7 mm, 크기 1 → 4.1/5 = 0.82).
+    원기둥·원뿔대는 O-그리드의 중심 칸 변 2s/q(s = CORE_FRACTION·r/√2, 약 0.45 × 크기), 대각선 링 두께
+    (1 − CORE_FRACTION)·r/m, 층 높이 H/nz 중 작은 것이다. 분할은 큰 쪽 지름으로 정하므로 r은 작은 쪽 반지름이다."""
+    if spec.shape == "box":
+        nx, ny, nz = specimen_divisions(spec, size_mm)
+        return min(float(spec.length_mm) / nx, float(spec.width_mm) / ny, float(spec.height_mm) / nz)
+    q, m, nz = specimen_divisions(spec, size_mm)
+    r = min(_diameters(spec)) / 2.0
+    core = 2.0 * CORE_FRACTION * r / math.sqrt(2.0) / q
+    return min(core, (1.0 - CORE_FRACTION) * r / m, float(spec.height_mm) / nz)
+
+
 def platen_divisions(asm: CompressionAssembly) -> int:
     """평판 한 변의 분할 수(한 겹)."""
     return _cells(asm.platen_mm, asm.jig.mesh.size_mm)
@@ -348,4 +362,5 @@ __all__ = ["CORE_FRACTION", "FLAT_RATIO", "MAX_ELEMENTS", "MAX_REDUCTION", "MAX_
            "CompressionJig", "CompressionMeshSpec", "CompressionShape", "CompressionSpecimen", "area_at",
            "assembly_warnings", "build_assembly", "cleaned", "default_specimen", "diameter_at", "disk_divisions",
            "elastic_length", "estimate_elements", "footprint", "jig_errors", "jig_issues", "jig_warnings", "lateral_min",
-           "platen_divisions", "size_label", "specimen_divisions", "specimen_errors", "specimen_warnings", "volume"]
+           "min_edge_mm", "platen_divisions", "size_label", "specimen_divisions", "specimen_errors", "specimen_warnings",
+           "volume"]
