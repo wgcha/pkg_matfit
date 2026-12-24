@@ -96,7 +96,9 @@ def main(argv: list[str]) -> int:
                 if want_log:
                     out = subprocess.run(["gh", "api", f"repos/{repo}/actions/jobs/{r['id']}/logs"],
                                          capture_output=True, text=True, encoding="utf-8", errors="replace")
-                    for line in out.stdout.splitlines()[-60:]:
+                    lines = out.stdout.splitlines()
+                    cut = next((i for i, x in enumerate(lines) if x.endswith("Post job cleanup.")), len(lines))
+                    for line in lines[:cut][-60:]:                       # 정리 단계 로그는 빼고 끝 60줄
                         text = ANSI.sub("", STAMP.sub("", line, count=1))     # 줄 앞 시각·색 코드 떼기
                         print(f"    | {text}")
                 else:

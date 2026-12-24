@@ -29,8 +29,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
       - run: python tools/ci/check_syntax.py
@@ -46,12 +46,14 @@ jobs:
         # 화면 시험은 창을 여느라 느려(시험당 3~4초) 파일을 번갈아 두 묶음으로 나눈다
         part: [unit, integration, ui-1, ui-2]
     steps:
-      - uses: actions/checkout@v4
-      - name: Qt offscreen libraries
+      - uses: actions/checkout@v5
+      - name: Qt offscreen libraries and Korean font
+        # 한글 폰트가 없으면 글자 폭·그림 시험이 달라진다: 개발 컨테이너와 같은 WenQuanYi Zen Hei
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libegl1 libxkbcommon0 libfontconfig1 libdbus-1-3 > /dev/null
-      - uses: actions/setup-python@v5
+          sudo apt-get install -y -qq --no-install-recommends libegl1 libxkbcommon0 libfontconfig1 libdbus-1-3 \
+            fonts-wqy-zenhei > /dev/null
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
@@ -63,11 +65,11 @@ jobs:
         run: |
           set +e
           part="${{ matrix.part }}"
-          case "$part" in
-            ui-*) targets=$(ls tests/ui/test_*.py | sort | awk -v k="${part#ui-}" 'NR % 2 == k % 2') ;;
-            *)    targets="tests/$part" ;;
+          case "$part" in   # <폴더>-<1|2>: 그 폴더의 시험 파일을 번갈아 두 묶음으로
+            *-[12]) targets=$(ls tests/${part%-*}/test_*.py | sort | awk -v k="${part##*-}" 'NR % 2 == k % 2') ;;
+            *)      targets="tests/$part" ;;
           esac
-          python -m pytest $targets -n auto -p no:cacheprovider -q -rfE --tb=short --timeout=900 > pytest.log 2>&1
+          python -m pytest $targets -n auto -p no:cacheprovider -rfE --tb=short --color=no --timeout=900 > pytest.log 2>&1
           code=$?
           tail -n 40 pytest.log
           python tools/ci/pytest_summary.py pytest.log "$code" "$part (Linux)"
@@ -80,10 +82,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [unit, integration]
+        part: [unit, integration-1, integration-2]     # Windows 통합 시험은 한 묶음이면 18분이라 둘로
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11.9"      # 설치 PC와 같은 판
           cache: pip
@@ -94,7 +96,12 @@ jobs:
         shell: bash
         run: |
           set +e
-          python -m pytest "tests/${{ matrix.part }}" -n auto -p no:cacheprovider -q -rfE --tb=short --timeout=900 > pytest.log 2>&1
+          part="${{ matrix.part }}"
+          case "$part" in   # <폴더>-<1|2>: 그 폴더의 시험 파일을 번갈아 두 묶음으로
+            *-[12]) targets=$(ls tests/${part%-*}/test_*.py | sort | awk -v k="${part##*-}" 'NR % 2 == k % 2') ;;
+            *)      targets="tests/$part" ;;
+          esac
+          python -m pytest $targets -n auto -p no:cacheprovider -rfE --tb=short --color=no --timeout=900 > pytest.log 2>&1
           code=$?
           tail -n 40 pytest.log
           python tools/ci/pytest_summary.py pytest.log "$code" "${{ matrix.part }} (Windows)"
