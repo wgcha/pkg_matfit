@@ -58,7 +58,7 @@ def test_preview_text_states():
     assert cm.preview_text(ok, "k") == "통과 2/2"
     assert cm.preview_text(ok, "other") == "변경됨"
     bad = _pv("pkg_a", ("front", True), ("rear", False))
-    assert cm.preview_text(bad, "k") == "실패 · rear: mid_span_gap"
+    assert cm.preview_text(bad, "k") == "실패 · rear: 가압 간극"
     err = cm.PackagePreview("pkg_a", (cm.ConditionPreview("front", (), "지지 스팬이 PKG보다 길다"),), "k")
     assert not err.passed and cm.preview_text(err, "k") == "실패 · front: 지지 스팬이 PKG보다 길다"
 
@@ -129,4 +129,4 @@ def test_error_lines_from_mesh_invalid_issues():
     lines = cm.error_lines((Issue(ErrorCode.MESH_INVALID, "aspect_ratio", "종횡비 12 (한도 10)"),))
     assert lines == (cm.CheckLine("aspect_ratio", False, None, "", "종횡비 12 (한도 10)"),)
     cp = cm.ConditionPreview("front", lines, "메쉬 검사 실패: aspect_ratio")
-    assert not cp.passed and cp.first_fail() == "aspect_ratio"
+    assert not cp.passed and cp.first_fail() == "종횡비"

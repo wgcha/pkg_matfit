@@ -12,15 +12,15 @@ SINCE = "0.1.0"
 CURVE_POINTS = ("0", "16", "32")
 
 _FLAGS_HELP = (
-    "플래그: PLATEAU 개선 정체, NOT_CONVERGED 미수렴(시도 횟수 늘리기 검토), "
-    "AT_BOUND:<변수> 최적값이 탐색 범위 끝에 있음, SEARCH_STOPPED 첫 해석 오차가 커서 탐색 중단(입력 확인), "
-    "뒤에 :<케이스>가 붙는 것(CURVE_TRUNCATED 해석 곡선이 시험보다 짧음, POST_PEAK_MISMATCH 피크 뒤 곡선 불일치, "
-    "FAILURE_MISMATCH 파손 여부 불일치, METRIC_NOT_EVALUATED 지표를 계산하지 못함, TIME_SHIFT_LARGE 시작점 맞춤 이동량이 "
-    "큼, KINETIC_ENERGY_HIGH 하중이 너무 빠름 → 종료 시간 늘리기), JOB_FAILURES:<코드>=<n> 해석 실패 n건, "
-    "FLAT_KEY_EST:<변수> 영향이 거의 없어 보임(추정), CORRELATED_KEYS_EST 효과가 겹쳐 보이는 변수 쌍(추정), "
-    "RANK_INVERSIONS=<n> 검증 순위 뒤바뀜, LOCK_PENDING 결과 확정 대기, PLAUSIBILITY_CAUTION·AT_PHYSICAL_LIMIT·"
-    "PLAUSIBILITY_UNPHYSICAL:<변수>·PLAUSIBILITY_UNCLASSIFIED:<재료> 물리 타당성 주의·한계에 닿음·불가능·종류 미지정"
-    "(plausibility_check).")
+    "플래그: PLATEAU 개선 정체, NOT_CONVERGED 미수렴, "
+    "AT_BOUND:<변수> 최적값이 탐색 범위 끝, SEARCH_STOPPED 첫 오차가 커서 탐색 중단(입력 확인), "
+    ":<케이스>가 붙는 것(CURVE_TRUNCATED 해석 곡선이 짧음, POST_PEAK_MISMATCH 피크 뒤 불일치, "
+    "FAILURE_MISMATCH 파손 불일치, METRIC_NOT_EVALUATED 지표 계산 못 함, TIME_SHIFT_LARGE 시작점 이동이 "
+    "큼, KINETIC_ENERGY_HIGH 하중이 너무 빠름), ESTIMATE_DIFFERS:<변수> 어림값과 다름, "
+    "SINGLE_SPEED 한 속도 카드(테이프, notes), JOB_FAILURES:<코드>=<n> 해석 실패, FLAT_KEY_EST:<변수> 영향이 거의 없음, "
+    "CORRELATED_KEYS_EST 효과가 겹치는 변수 쌍(추정), RANK_INVERSIONS=<n> 검증 순위 뒤바뀜, LOCK_PENDING 결과 확정 대기, "
+    "PLAUSIBILITY_CAUTION·AT_PHYSICAL_LIMIT·PLAUSIBILITY_UNPHYSICAL·PLAUSIBILITY_UNCLASSIFIED 물리 타당성 주의·"
+    "한계에 닿음·불가능·종류 미지정(plausibility_check).")
 
 
 def _hints(**by_code: tuple[str, ...]) -> Mapping[str, tuple[str, ...]]:
@@ -74,7 +74,7 @@ RESULT_STAGE_DIGEST = ToolSpec(
         "변수마다 값·마지막 탐색 범위 lo/hi·위치 pos 0~1·at_bound), 케이스(목적함수 큰 순 6개: R²·지표 오차 %·판정·"
         "파손 여부 일치·시작점 맞춤·피크 앞뒤 NRMSE), 수렴(지금까지 최적값 8점·마지막 20% 개선율·plateau), 영향 추정"
         "(estimate: true; basis lhs_all 전체 LHS·initial_doe 적응형 탐색의 첫 DOE·unknown 그 밖, 표본 수 n, 영향 작은 "
-        "변수·효과가 겹치는 변수, 표본 부족이면 insufficient), 마지막 탐색 범위 기록, flags. " + _FLAGS_HELP))
+        "변수·겹치는 변수, 표본 부족이면 insufficient), 마지막 탐색 범위 기록, flags, notes(경고 글). " + _FLAGS_HELP))
 
 RESULT_CASE_DIGEST = ToolSpec(
     name="result_case_digest", title="케이스 결과 요약", tier=Tier.R0, since=SINCE, handler=_case_digest, core=True,

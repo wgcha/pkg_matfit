@@ -35,6 +35,7 @@ _UNIT_ALIASES: dict[str, tuple[str, str]] = {
     "mm": ("mm", "length"), "um": ("um", "length"), "µm": ("µm", "length"), "μm": ("µm", "length"),
     "m": ("m", "length"),
     "s": ("s", "time"), "sec": ("s", "time"), "ms": ("ms", "time"), "msec": ("ms", "time"),
+    **dict.fromkeys(("us", "µs", "μs", "usec", "µsec", "μsec", "microsec", "microsecond", "microseconds"), ("us", "time")),
     "n": ("N", "force"), "kn": ("kN", "force"),
 }
 _PAREN_RE = re.compile(r"[\(\[]\s*([^\)\]]+?)\s*[\)\]]")
@@ -293,7 +294,8 @@ def build_curve(data: bytes, mapping: TableMapping, end_index: int | None, sourc
     )
     curve = CurveSeries(x[: end + 1], y[: end + 1], kind, AxisKind.FORCE, x_unit, U.FORCE,
                         source_sha256=source_sha256 or None, synthetic=False, label=label, history=history)
-    failed, fidx = detect_failure(curve, FailureRule())
+    # 충격 하중은 늘 0으로 돌아오므로 파손으로 읽지 않는다
+    failed, fidx = (None, None) if impact and kind == AxisKind.TIME else detect_failure(curve, FailureRule())
     return curve, TrimInfo(n_raw, rec, end, fidx, failed)
 
 
@@ -323,7 +325,7 @@ def preview(data: bytes, mapping: TableMapping | None = None, prefer_x: str = "d
             if impact and kind == AxisKind.TIME:
                 rec = first_impact_end(x[: rec + 1], y[: rec + 1])
             c = CurveSeries(x[: rec + 1], y[: rec + 1], kind, AxisKind.FORCE, unit, U.FORCE, source_sha256=None)
-            failed, fidx = detect_failure(c, FailureRule())
+            failed, fidx = (None, None) if impact and kind == AxisKind.TIME else detect_failure(c, FailureRule())
             trim = TrimInfo(int(x.size), rec, rec, fidx, failed)
             if impact and kind == AxisKind.TIME:
                 issues.extend(Issue(ErrorCode.INVALID_INPUT, "데이터", n, "warning") for n in record_notes(c.x, c.y))

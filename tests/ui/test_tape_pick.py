@@ -183,7 +183,7 @@ def test_a_new_tape_stage_offers_the_tape_values(tape):
     dlg = page.picker_dialog(0)
     assert set(dlg.checked_keys()) == DCB_KEYS | ENF_KEYS
     page.apply_pick(0, dlg.checked_cases(), dlg.checked_keys())
-    assert page.recipe_package() == "dcb" and page.message.text().startswith("계획 대상을 확정한 시편 dcb(으)로 맞췄습니다(이전 pkg_a)")
+    assert page.recipe_package() == "dcb" and page.message.text().startswith("계획 대상을 확정한 시편에 맞췄습니다: dcb(이전 pkg_a)")
 
 
 def test_the_recommend_button_uses_the_same_judgement(tape):

@@ -11,18 +11,21 @@ from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.chit_spec import RigMethod
+from ap_pkg_matfit.domain.dupont_spec import TapeImpactMethod, default_spec
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec, package_test_issue
 from ap_pkg_matfit.domain.labels import internal_error
 from ap_pkg_matfit.domain.hashing import to_jsonable
 from ap_pkg_matfit.domain.recipe_library import flatten
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
-from ap_pkg_matfit.domain.test_kinds import TAPE_STATIC, TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC, TEST_KINDS
 
 from ._codec import decode
 from .bend_recipes import BEND_LINK, BendMethod, BendRecipeService
 from .recipe_links import side_name
+from .rig_methods import RigMethodStore
 from .rig_recipes import RIG_LINK, RigRecipeService
+from .tape_impact_recipes import TAPE_IMPACT_LINK, TapeImpactRecipeService
 from .tape_recipes import TAPE_LINK, TapeMethod
 
 if TYPE_CHECKING:
@@ -153,19 +156,39 @@ class BendLibraryKind(RecipeLibraryKind):
         return (f"메쉬 설정 {method.mesh_id}의 내용이 등록 때와 다릅니다",)
 
 
-class RigLibraryKind(RecipeLibraryKind):
-    """시험기(CHIT) 시험 레시피 `RigMethod`. 대상은 적층·가져온 PKG. 시험기 이름은 PC마다 다를 수 있어 비교하지 않는다."""
+class _RigUsingKind(RecipeLibraryKind):
+    """시험기를 쓰는 종류의 공통 부분. 시험기 이름은 PC마다 다를 수 있어 비교하지 않는다."""
+
+    hidden = ("rig.rig_id",)
+
+    @staticmethod
+    def _draft_rig(service: RigMethodStore, rig_id: str | None) -> "RigConfig":
+        """만드는 법만 적힌 레시피를 채울 시험기의 지금 설정. 고른 시험기가 없으면 대역 시험기."""
+        rig_id = rig_id or STANDIN_RIG_ID
+        config = service.current_rig_config(rig_id)
+        if config is None:
+            raise missing_rig_error(rig_id)
+        return config
+
+    def rig(self, method: Any) -> "RigConfig":
+        return method.rig
+
+    def with_rig(self, method: Any, config: "RigConfig") -> Any:
+        return dataclasses.replace(method, rig=config)
+
+    def with_rigs(self, service: RigMethodStore, rigs: Any) -> RigMethodStore:
+        return service.with_rigs(rigs)
+
+
+class RigLibraryKind(_RigUsingKind):
+    """시험기(CHIT) 시험 레시피 `RigMethod`. 대상은 적층·가져온 PKG."""
 
     kind = RIG_LINK.kind
     method_type = RigMethod
-    hidden = ("rig.rig_id",)
 
     def draft(self, service: RigRecipeService, template: Mapping, rig_id: str | None) -> RigMethod:
         load, side = self._template(template)
-        rig_id = rig_id or STANDIN_RIG_ID           # 고른 시험기가 없으면 대역 시험기로 채운다
-        if service.current_rig_config(rig_id) is None:
-            raise missing_rig_error(rig_id)
-        return service.draft_method("draft", rig_id, load, side)
+        return service.draft_method("draft", self._draft_rig(service, rig_id).rig_id, load, side)
 
     @staticmethod
     def _template(template: Mapping) -> tuple[Any, Any]:
@@ -181,15 +204,6 @@ class RigLibraryKind(RecipeLibraryKind):
         load, side = self._template(template)
         return LOAD_TEXTS[load], side_name(side)
 
-    def rig(self, method: RigMethod) -> "RigConfig":
-        return method.rig
-
-    def with_rig(self, method: RigMethod, config: "RigConfig") -> RigMethod:
-        return dataclasses.replace(method, rig=config)
-
-    def with_rigs(self, service: RigRecipeService, rigs: Any) -> RigRecipeService:
-        return service.with_rigs(rigs)
-
 
 class TapeLibraryKind(RecipeLibraryKind):
     """테이프 정적 시험 레시피 `TapeMethod`: DCB·ENF 지그, 마찰, 메쉬. 시험기와 방향이 없다. 시편 치수는 프로젝트의 시편이 갖는다."""
@@ -201,6 +215,26 @@ class TapeLibraryKind(RecipeLibraryKind):
 
     def summary(self, method: TapeMethod) -> tuple[str, str]:
         return TAPE_STATIC.label, ""
+
+
+class TapeImpactLibraryKind(_RigUsingKind):
+    """테이프 고속 시험 레시피 `TapeImpactMethod`: 시험기 설정과 듀폰 지그(받침·지그 판·구멍·팁)·마찰·메쉬가 한 조합으로 저장된다.
+    만드는 법(`template`)에는 정할 것이 없다: 고른 시험기에 지그의 처음 치수(`default_spec`)를 쓴다."""
+
+    kind = TAPE_IMPACT_LINK.kind
+    method_type = TapeImpactMethod
+    subject = TAPE_IMPACT_LINK.noun
+
+    def draft(self, service: TapeImpactRecipeService, template: Mapping, rig_id: str | None) -> TapeImpactMethod:
+        if template:
+            raise _invalid(f"기본 시험 레시피의 만드는 법을 읽을 수 없습니다: {dict(template)}")
+        return TapeImpactMethod("draft", self._draft_rig(service, rig_id), default_spec())
+
+    def summary(self, method: TapeImpactMethod) -> tuple[str, str]:
+        return TAPE_IMPACT.label, ""
+
+    def template_summary(self, template: Mapping) -> tuple[str, str]:
+        return TAPE_IMPACT.label, ""
 
 
 def _unknown_fields(data: object, value: object, path: str = "") -> Iterator[str]:
@@ -247,8 +281,8 @@ class RecipeLibraryKinds:
         return tuple(self._kinds.values())
 
 
-RECIPE_LIBRARY_KINDS = RecipeLibraryKinds((BendLibraryKind(), RigLibraryKind(), TapeLibraryKind()))
+RECIPE_LIBRARY_KINDS = RecipeLibraryKinds((BendLibraryKind(), RigLibraryKind(), TapeLibraryKind(), TapeImpactLibraryKind()))
 
 
-__all__ = ["RecipeLibraryKind", "BendLibraryKind", "RigLibraryKind", "TapeLibraryKind", "RecipeLibraryKinds",
-           "RECIPE_LIBRARY_KINDS", "missing_rig_error", "unfit_rig_error", "MESH_HASH_KEY", "LOAD_TEXTS"]
+__all__ = ["RecipeLibraryKind", "BendLibraryKind", "RigLibraryKind", "TapeLibraryKind", "TapeImpactLibraryKind",
+           "RecipeLibraryKinds", "RECIPE_LIBRARY_KINDS", "missing_rig_error", "unfit_rig_error", "MESH_HASH_KEY", "LOAD_TEXTS"]

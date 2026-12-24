@@ -310,7 +310,8 @@ class MaterialCardLibrary:
 
     def commit_data(self, data: bytes, source_file: str, unit_system: str = U.REQUIRED_UNIT_SYSTEM,
                     picks: Mapping[int, str] | None = None, *,
-                    fits: Mapping[int, tuple[tuple[str, float], ...]] | None = None) -> tuple[CardEntry, ...]:
+                    fits: Mapping[int, tuple[tuple[str, float], ...]] | None = None,
+                    notes: Mapping[int, str] | None = None) -> tuple[CardEntry, ...]:
         """`commit`의 바이트 판(19b §8.1): `source_file`은 card.json 출처 칸(파일 이름 또는 "최적화 승인 <run>")이다.
         판정·멱등·덮어쓰기 거부 규칙은 `commit`과 같다.
 
@@ -318,7 +319,8 @@ class MaterialCardLibrary:
         내용·손상된 card.json이 다른 내용을 가리킴·쓸 자리에 파일이 아닌 것) 아무것도 쓰지 않고 막힌 재료의 이유를 한
         오류에 모두 쓴다(재료가 하나면 그 오류 그대로). 같은 내용은 그대로 둔다(쓰지 않음). 확인 뒤에도 쓰기가 도중에
         실패하면(I/O) 그때까지 등록한 항목을 `PartialCommitError.written`에 담아 알린다. `fits`(MID → 확인한 fit_values,
-        `register_approved`)는 그 재료 항목의 card.json `fit_values`가 된다(이미 있는 항목은 `_store` 규칙)."""
+        `register_approved`)는 그 재료 항목의 card.json `fit_values`가 된다(이미 있는 항목은 `_store` 규칙). `notes`(MID → 글)는
+        새 항목의 메모다."""
         parsed = self._parse_data(data, source_file, unit_system)
         by_mid: dict[int, list[ParsedMaterialCard]] = {}
         for c in parsed:
@@ -343,7 +345,8 @@ class MaterialCardLibrary:
         written: list[CardEntry] = []
         for c, name in chosen:
             try:
-                written.append(self._store(c, name, source_file, unit_system, (fits or {}).get(c.source_mid, ())))
+                written.append(self._store(c, name, source_file, unit_system, (fits or {}).get(c.source_mid, ()),
+                                           (notes or {}).get(c.source_mid, "")))
             except (MatfitError, OSError) as e:
                 if not written:
                     raise
@@ -367,8 +370,8 @@ class MaterialCardLibrary:
                 f"재료 {len(chosen)}개 중 {len(blocked)}개를 등록할 수 없어 아무것도 등록하지 않았다 — " + "; ".join(parts),
                 issues=tuple(Issue(e.code, f"materials.{label}", part) for (label, e), part in zip(blocked, parts)))
 
-    def register_approved(self, data: bytes, run_id: str,
-                          fit_values: Mapping[str, float] | None = None) -> tuple[CardEntry, ...]:
+    def register_approved(self, data: bytes, run_id: str, fit_values: Mapping[str, float] | None = None,
+                          notes: Mapping[str, str] | None = None) -> tuple[CardEntry, ...]:
         """승인·발행된 물성 카드(`publish/material.k` 바이트, `ApprovalService.approved_card`)를 재료마다 등록한다(19b §8.1):
         `commit_data(data, "최적화 승인 <run_id>", picks=모든 MID)`. 새 항목 이름 = "<재료 제목>_fit_<MMDD>"(run_id 날짜).
         같은 내용은 같은 card_id라 다시 불러도 항목 수가 같다(이미 있으면 이름·메모 유지, 숨김이면 다시 보임). 값/원본 판정은
@@ -377,20 +380,23 @@ class MaterialCardLibrary:
 
         `fit_values`(승인 물성 `<재료 키>.<파라미터>`, 단계 27 결정 1)를 주면 값 카드마다 그 재료(카드 제목 = 재료 키)의
         피팅 값 중 카드에 쓰이는 키 + `dynamic_e`를 card.json `fit_values`로 함께 보관한다(그 값으로 다시 쓴 카드가 card.k와
-        바이트가 같을 때만 — `fit_problem`). 같은 card.k가 이미 있으면 처음 보관한 fit_values를 그대로 둔다(없었으면 더한다)."""
+        바이트가 같을 때만 — `fit_problem`). 같은 card.k가 이미 있으면 처음 보관한 fit_values를 그대로 둔다(없었으면 더한다).
+        `notes`(재료 키 → 글, `ApprovedCard.notes`)는 그 재료의 새 항목의 메모가 된다."""
         mmdd = _run_mmdd(run_id)
         source = f"최적화 승인 {run_id}"
         picks: dict[int, str] = {}
         fits: dict[int, tuple[tuple[str, float], ...]] = {}
+        memos: dict[int, str] = {}
         for c in self._parse_data(data, source, U.REQUIRED_UNIT_SYSTEM):
             base = c.title.strip() or _default_name(c)
             picks.setdefault(c.source_mid, safe_card_name(f"{base}_fit_{mmdd}", f"MID {c.source_mid}_fit_{mmdd}"))
             fit = self._fit_for(c, fit_values or {})
             if fit:
                 fits.setdefault(c.source_mid, fit)
+            memos.setdefault(c.source_mid, (notes or {}).get(c.title.strip(), ""))
         if not picks:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"승인 물성 카드에 재료가 없다: {run_id}")
-        return self.commit_data(data, source, U.REQUIRED_UNIT_SYSTEM, picks, fits=fits)
+        return self.commit_data(data, source, U.REQUIRED_UNIT_SYSTEM, picks, fits=fits, notes=memos)
 
     def _fit_for(self, c: ParsedMaterialCard, fit_values: Mapping[str, float]) -> tuple[tuple[str, float], ...]:
         """승인 물성에서 값 카드 `c`의 fit_values: 재료 키 = 카드 제목, 키 = 카드에 쓰이는 키(판독 값) + dynamic_e.
@@ -511,9 +517,9 @@ class MaterialCardLibrary:
         return ""
 
     def _store(self, c: ParsedMaterialCard, name: str, source_file: str, unit_system: str,
-               fit: tuple[tuple[str, float], ...] = ()) -> CardEntry:
-        """등록(`_existing`으로 확인한 뒤 쓴다). 같은 내용이면 이름·메모를 유지하고(숨김은 해제), card.json 판정 필드가
-        손상됐으면 새로 쓴다. `fit`(확인한 fit_values)은 새 항목이나 fit_values가 없는(또는 확인에 실패한) 기존 항목에만
+               fit: tuple[tuple[str, float], ...] = (), note: str = "") -> CardEntry:
+        """등록(`_existing`으로 확인한 뒤 쓴다). `note`는 새 항목의 메모다. 같은 내용이면 이름·메모를 유지하고(숨김은 해제), card.json
+        판정 필드가 손상됐으면 새로 쓴다. `fit`(확인한 fit_values)은 새 항목이나 fit_values가 없는(또는 확인에 실패한) 기존 항목에만
         넣는다 — 같은 card.k를 다른 실행에서 다시 등록해도 처음 보관한 값을 그대로 둔다(단계 27 결정 1). 새 `fit`이 없으면
         저장된 fit_values는 확인에 실패해도 그대로 두고(확인 결과·이유는 쓰지 않음) 돌려주는 항목은 `get`과 같다."""
         cid, sha, data, old = self._existing(c)
@@ -527,7 +533,7 @@ class MaterialCardLibrary:
                 keep = _replace(keep, hidden=False)
             return self._save_edit(keep) if keep != old else view
         entry = CardEntry(
-            card_id=cid, sha256=sha, name=check_card_name(name) if name else _default_name(c), notes="",
+            card_id=cid, sha256=sha, name=check_card_name(name) if name else _default_name(c), notes=note,
             hidden=False, kind=c.status,  # type: ignore[arg-type]
             keyword=c.keyword, base_keyword=c.base_keyword, source_file=source_file, source_mid=c.source_mid,
             unit_system=unit_system, imported_utc=self._clock.now_utc(), mode=c.mode,

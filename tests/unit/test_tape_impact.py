@@ -21,25 +21,26 @@ from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
 from ap_pkg_matfit.plugins.test_types.tape_impact import TapeImpact
 from tests.fixtures.tape_impact import FRAME_A, measured, tape_impact_registered
 
+OTHERS = tuple(k for k in BUILTIN_TEST_KINDS if k is not TAPE_IMPACT)
 LINKED = CaseSpec("imp_1", "spec_a", TAPE_IMPACT.test_id, TAPE_IMPACT.default_jig, "front", None, "fit",
                   TAPE_IMPACT.load_defaults, test_recipe_id="dupont--frame", test_recipe_hash="a" * 64)
 
 
-def test_the_kind_is_defined_but_not_turned_on():
+def test_the_kind_is_registered_last():
     k = TAPE_IMPACT
-    assert k not in BUILTIN_TEST_KINDS and TEST_KINDS.get(k.test_id) is None
+    assert BUILTIN_TEST_KINDS == (*OTHERS, k) and TEST_KINDS.get(k.test_id) is k
     assert (k.x_axis, k.rate, k.rate_by_stage, k.mass_scaling) == ("time", "dynamic", True, True)
     assert k.recipe_link == TAPE_IMPACT_LINK.kind and TAPE_IMPACT_LINK.builds_model
     assert dict(k.load_defaults) == {"velocity": 2000.0, "mass": 5.0e-5, "end_time": 1.0e-3}
     assert not set(k.unseen_keys) & set(k.fit_keys[0]) and "ENF" in k.unseen_reason
-    assert not any(b.unseen_keys for b in BUILTIN_TEST_KINDS)                 # 다른 시험의 계획은 그대로다
+    assert not any(b.unseen_keys for b in OTHERS)                 # 다른 시험의 계획은 그대로다
 
 
 def test_only_the_tape_impact_turns_the_rate_off_without_a_lock():
     with tape_impact_registered():
         assert [stage_rate(TAPE_IMPACT.test_id, lock) for lock in (None, "low.low")] == ["static", "dynamic"]
         assert material_rate(TAPE_IMPACT.test_id) == "dynamic"                  # 검증·발행은 단계가 없다
-    for k in BUILTIN_TEST_KINDS:
+    for k in OTHERS:
         assert {stage_rate(k.test_id, lock) for lock in (None, "low.low")} == {material_rate(k.test_id)}
     assert stage_rate(TAPE_STATIC.test_id, "low.low") == "static"
 
@@ -111,5 +112,5 @@ def test_data_that_ends_with_load_left_is_compared_up_to_its_end(cut, tmp_path):
 
 def test_the_other_objectives_still_compare_the_whole_curve(tmp_path):
     catalog = FileProfileCatalog(tmp_path)
-    for k in BUILTIN_TEST_KINDS:
+    for k in OTHERS:
         assert "compare_range" not in to_jsonable(catalog.objective(k.objective)) and not k.impact_record

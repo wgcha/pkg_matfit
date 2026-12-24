@@ -2,12 +2,14 @@
 다른 시험의 등록은 그대로다. 데이터는 빠른 계산기로 만든 가상 곡선이다."""
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from ap_pkg_matfit.cli import main
 from ap_pkg_matfit.domain.curves import impact_features
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import CHIT_IMPACT
@@ -66,6 +68,23 @@ def test_a_zero_offset_is_told_before_and_after_the_import(project, tmp_path):
     assert issue.severity == "warning" and "빼고 넣으세요" in issue.message
     project.import_table([src], seen.mapping, CASE)
     assert project.last_data_notes == (issue.message,)
+
+
+def test_the_command_line_keeps_the_same_part_and_tells_the_same(tmp_path, capsys):
+    """CLI `data import`도 화면·도구와 같다: 첫 충격까지만 남기고, 고칠 것을 알리고, 종료 시간을 데이터에 맞춘다."""
+    fx, app = make_impact_project(tmp_path)
+    ps = app.project_service
+    src = write(tmp_path, "zero.csv", 20_000, 1.0e-3, zero=0.02)
+    want = ps.import_table([src], ps.preview_table(src, None, CASE).mapping, CASE)
+    notes, load = ps.last_data_notes, dict(ps.load().case(CASE).load)
+    mapping = tmp_path / "m.json"
+    mapping.write_text(json.dumps({"x_column": "Time (s)", "y_column": "Load (N)", "x_kind": "time", "x_unit": "s", "y_unit": "N"}),
+                       encoding="utf-8")
+    capsys.readouterr()
+    assert main(["--project", str(fx.root), "data", "import", "--case", CASE, "--mapping", str(mapping), str(src)]) == 0
+    assert notes and f"경고: {notes[0]}" in capsys.readouterr().out
+    got = fx.app().project_service
+    assert np.array_equal(got.observation(CASE).target.y, want.target.y) and dict(got.load().case(CASE).load) == load
 
 
 def test_other_tests_are_registered_as_before(project, tmp_path):

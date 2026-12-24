@@ -27,9 +27,10 @@ from ap_pkg_matfit.domain.digest import clip_text
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues
 from ap_pkg_matfit.domain.geometry import (
-    LAYER_MATERIAL_MODES, PackageSpec, is_imported, is_tape, package_height, tape_package,
+    LAYER_MATERIAL_MODES, PackageSpec, frame_package, is_imported, is_tape, package_height, tape_package,
 )
-from ap_pkg_matfit.domain.tape_coupon import COUPON_SIZES, TapeCoupon, coupon_issues
+from ap_pkg_matfit.domain.tape_coupon import COUPON_SIZES, coupon_issues
+from ap_pkg_matfit.domain.tape_frame import FRAME_SIZES
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.tests import DT2MS_KEY, friction_allowed, friction_only_message
 
@@ -56,8 +57,10 @@ MAX_METHOD_ISSUES = 10
 PATH_TEXT_MAX = 120
 VALUE_TEXT_MAX = 2000
 REASON_MAX = 160
-_TAPE_SIZES = tuple(name for name, _label in COUPON_SIZES)
-_TAPE_MATERIALS = ("arm_material", "tape_material")
+# 테이프 시편의 응답·입력 칸 → (치수 칸, 재료 이름 칸). DCB·ENF = tape, 듀폰 프레임 = frame
+_SPECIMENS: Mapping[str, tuple[tuple[str, ...], tuple[str, ...]]] = MappingProxyType({
+    "tape": (tuple(name for name, _label in COUPON_SIZES), ("arm_material", "tape_material")),
+    "frame": (tuple(row[0] for row in FRAME_SIZES), ("panel_material", "tape_material"))})
 HUMAN_HINT = ("request_human_action",)
 COMBO_HINT = ("combo_status",)
 
@@ -190,9 +193,18 @@ def _package_row(pkg: PackageSpec, combos: Sequence[Mapping[str, Any]]) -> dict[
             "combos": list(combos)}
 
 
-def _tape_row(c: TapeCoupon) -> dict[str, Any]:
-    return {"kind": c.kind, **{k: float(getattr(c, k)) for k in _TAPE_SIZES},
-            **{k: getattr(c, k) for k in _TAPE_MATERIALS}}
+def _part(pkg: PackageSpec) -> str | None:
+    """테이프 시편의 치수가 든 칸 이름("tape" | "frame"). 테이프 시편이 아니거나 치수가 없으면 None."""
+    return next((k for k in _SPECIMENS if getattr(pkg, k) is not None), None)
+
+
+def _specimen_row(pkg: PackageSpec) -> dict[str, Any]:
+    part = _part(pkg)
+    if part is None:
+        return {}
+    (sizes, materials), c = _SPECIMENS[part], getattr(pkg, part)
+    return {part: {**({"kind": c.kind} if part == "tape" else {}), **{k: float(getattr(c, k)) for k in sizes},
+                   **{k: getattr(c, k) for k in materials}}}
 
 
 def _package_detail(pkg: PackageSpec, combos: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -204,7 +216,7 @@ def _package_detail(pkg: PackageSpec, combos: Sequence[Mapping[str, Any]]) -> di
         "blocks": [{"index": i, "name": b.name, "length_mm": float(b.length_mm), "width_mm": float(b.width_mm),
                     "on_block": int(b.on_block), "offset_x_mm": float(b.offset_x_mm),
                     "offset_y_mm": float(b.offset_y_mm)} for i, b in enumerate(pkg.blocks)],
-        **({"tape": _tape_row(pkg.tape)} if pkg.tape is not None else {}),
+        **_specimen_row(pkg),
         "combos": list(combos)}
 
 
@@ -234,7 +246,10 @@ PACKAGE_GET = ToolSpec(
         "미확정). 주면 그 PKG의 layers[{index, name, thickness_mm, material, material_model, block}]·blocks[{index, name, "
         "length_mm, width_mm, on_block, offset_x_mm, offset_y_mm}]까지 준다. 테이프 시편(kind=tape)이면 tape{kind(dcb|enf), "
         "length_mm, width_mm, arm_thickness_mm(판 한 장), tape_thickness_mm, crack_length_mm(초기 균열), arm_material, "
-        "tape_material}도 준다(layers는 tape에서 만든 값). 칸을 고치려면 이 index나 tape 칸으로 package_patch를 부른다. "
+        "tape_material}이나, 듀폰 프레임이면 frame{tape_a_mm·tape_b_mm(테이프 테두리의 바깥 가로·세로), tape_width_mm(테이프 폭), "
+        "tape_thickness_mm, panel_a_mm·panel_b_mm·panel_thickness_mm(창판), panel_material, tape_material}도 준다(layers는 "
+        "여기서 만든 값. 지그 판과 구멍은 시편이 아니라 시험 레시피에 있다 — method_get kind tape_impact). 칸을 고치려면 이 "
+        "index나 tape·frame 칸으로 package_patch를 부른다. "
         "길이 mm. 읽기만 한다."))
 
 
@@ -322,15 +337,17 @@ def _patched(pkg: PackageSpec, args: Mapping[str, Any]) -> tuple[PackageSpec, li
     return new, list(dict.fromkeys(changed))
 
 
-def _patched_tape(pkg: PackageSpec, args: Mapping[str, Any]) -> tuple[PackageSpec, list[str]]:
-    """지금 테이프 시편에 준 `tape` 칸만 덮은 시편과 실제로 바뀐 칸 경로."""
-    if any(args.get(k) not in (None, []) for k in ("length_mm", "width_mm", "layers", "blocks")):
-        raise invalid("tape", "테이프 시편은 tape 칸으로 고칩니다")
-    given = args.get("tape") or {}
-    upd: dict[str, Any] = {k: _positive(given, k, f"tape.{k}") for k in _TAPE_SIZES}
-    upd.update({k: given.get(k) for k in _TAPE_MATERIALS})
-    upd = {k: v for k, v in upd.items() if v is not None and v != getattr(pkg.tape, k)}
-    return tape_package(pkg.package_id, replace(pkg.tape, **upd)), [f"tape.{k}" for k in upd]
+def _patched_specimen(pkg: PackageSpec, part: str, args: Mapping[str, Any]) -> tuple[PackageSpec, list[str]]:
+    """지금 테이프 시편에 준 `part`("tape" | "frame") 칸만 덮은 시편과 실제로 바뀐 칸 경로."""
+    others = ("length_mm", "width_mm", "layers", "blocks", *(k for k in _SPECIMENS if k != part))
+    if any(args.get(k) not in (None, [], {}) for k in others):
+        raise invalid(part, f"{'듀폰 프레임' if part == 'frame' else '테이프'} 시편은 {part} 칸으로 고칩니다")
+    (sizes, materials), now, given = _SPECIMENS[part], getattr(pkg, part), args.get(part) or {}
+    upd: dict[str, Any] = {k: _positive(given, k, f"{part}.{k}") for k in sizes}
+    upd.update({k: given.get(k) for k in materials})
+    upd = {k: v for k, v in upd.items() if v is not None and v != getattr(now, k)}
+    build = tape_package if part == "tape" else frame_package
+    return build(pkg.package_id, replace(now, **upd)), [f"{part}.{k}" for k in upd]
 
 
 def _classified_rekey(m: Any, old: PackageSpec, new: PackageSpec) -> None:
@@ -341,8 +358,9 @@ def _classified_rekey(m: Any, old: PackageSpec, new: PackageSpec) -> None:
     범위·한계·카드 연결도 같이 옮길지, 옛 키를 다른 층·PKG가 쓰는지)는 사람이 판단할 일이라서다. 새 키가 같은 계열로
     분류돼 있으면 가드가 그대로라 허용한다. 재료 키 바꾸기는 사람이 GUI에서 한다."""
     fams = {f.material: f.family_id for f in getattr(m, "material_families", ())}
-    if old.tape is not None:
-        pairs = [(f"tape.{k}", getattr(old.tape, k), getattr(new.tape, k)) for k in _TAPE_MATERIALS]
+    part = _part(old)
+    if part is not None:
+        pairs = [(f"{part}.{k}", getattr(getattr(old, part), k), getattr(getattr(new, part), k)) for k in _SPECIMENS[part][1]]
     else:
         pairs = [(f"layers[{i}].material", a.material, b.material) for i, (a, b) in enumerate(zip(old.layers, new.layers))]
     for i, (path, was, now) in enumerate(pairs):
@@ -354,7 +372,7 @@ def _classified_rekey(m: Any, old: PackageSpec, new: PackageSpec) -> None:
             f"{path}: 종류가 지정된 재료 이름 {was}({fid})를 {now}(으)로 바꿀 수 없습니다. 바꾸면 그 층이 "
             "재료 종류(물리 타당성 검사·참고값표의 물리 한계)를 잃습니다. 재료 이름 바꾸기는 사람이 GUI에서 합니다"
             "(request_human_action)", hint=HUMAN_HINT, retryable=False,
-            detail=(("reason", "MATERIAL_CLASSIFIED"), *((("index", str(i)),) if old.tape is None else ()),
+            detail=(("reason", "MATERIAL_CLASSIFIED"), *((("index", str(i)),) if part is None else ()),
                     ("material", was), ("family_id", fid), ("new_material", now)),
             issues=(Issue(ErrorCode.POLICY_DENIED, path, f"종류가 지정된 재료 이름 {was}({fid})는 도구로 바꾸지 않습니다"),))
 
@@ -370,12 +388,14 @@ def _package_patch(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         if is_imported(pkg):
             raise invalid("package_id", f"가져온 PKG(kind=imported) {pid}는 도구로 고치지 않습니다. 사람이 GUI에서 "
                           "가져오기를 다시 합니다(request_human_action kind setup)", hint=HUMAN_HINT)
-        if is_tape(pkg) and pkg.tape is None:                   # 손상된 파일: 층도 치수도 없다
+        part = _part(pkg)
+        if is_tape(pkg) and part is None:                       # 손상된 파일: 층도 치수도 없다
             raise invalid("package_id", f"테이프 시편 {pid}에 치수와 재료 정보가 없어 도구로 고칠 수 없습니다. 사람이 GUI의 "
                           "시편 설계 탭에서 지우고 새로 만듭니다(request_human_action kind setup)", hint=HUMAN_HINT)
-        if pkg.tape is None and args.get("tape"):
-            raise invalid("tape", f"PKG {pid}는 테이프 시편이 아닙니다")
-        new, changed = _patched(pkg, args) if pkg.tape is None else _patched_tape(pkg, args)
+        wrong = next((k for k in _SPECIMENS if args.get(k)), None) if part is None else None
+        if wrong is not None:
+            raise invalid(wrong, f"PKG {pid}는 테이프 시편이 아닙니다")
+        new, changed = _patched(pkg, args) if part is None else _patched_specimen(pkg, part, args)
         _classified_rekey(m, pkg, new)
         if changed:
             ps.update_package(new, allow_drop_blocks=False)
@@ -409,6 +429,11 @@ _TAPE_ITEM = {"type": "object", "additionalProperties": False, "properties": {
     "arm_material": {"type": "string", "maxLength": 32, "description": "판의 재료 이름(영문 소문자·숫자·_)"},
     "tape_material": {"type": "string", "maxLength": 32, "description": "테이프의 재료 이름(판과 다르게)"}}}
 
+_FRAME_ITEM = {"type": "object", "additionalProperties": False, "properties": {
+    **{name: {"type": "number", "description": f"{label} mm({lo:g} ~ {hi:g})"} for name, label, lo, hi in FRAME_SIZES},
+    "panel_material": {"type": "string", "maxLength": 32, "description": "창판의 재료 이름(영문 소문자·숫자·_)"},
+    "tape_material": {"type": "string", "maxLength": 32, "description": "테이프의 재료 이름(창판과 다르게)"}}}
+
 PACKAGE_PATCH = ToolSpec(
     name="package_patch", title="PKG 칸 고치기", tier=Tier.R1, since=SINCE, handler=_package_patch,
     input_schema=with_hash({
@@ -419,18 +444,20 @@ PACKAGE_PATCH = ToolSpec(
                    "description": "고칠 층(index로 지정, 준 칸만 바뀜)"},
         "blocks": {"type": "array", "maxItems": MAX_BLOCK_PATCH, "items": _BLOCK_ITEM,
                    "description": "고칠 블록(블록 PKG만, index로 지정)"},
-        "tape": {**_TAPE_ITEM, "description": "테이프 시편(kind=tape)에서 고칠 칸(준 칸만 바뀜)"},
+        "tape": {**_TAPE_ITEM, "description": "DCB·ENF 테이프 시편에서 고칠 칸(준 칸만 바뀜)"},
+        "frame": {**_FRAME_ITEM, "description": "듀폰 프레임 시편에서 고칠 칸(준 칸만 바뀜)"},
     }, ["package_id"]),
     hints=_hints(CONFLICT=("project_overview",), NOT_FOUND=("package_get",), INVALID_INPUT=("package_get",)),
     description=(
         "화면: 2. 모델(시편 설계). 지금 PKG에 준 칸만 덮어 저장한다(길이·폭, 층 두께·재료·재료 모델 종류, 블록 치수·오프셋). "
         "층·블록의 추가·삭제·순서 변경은 하지 않는다(없는 index → INVALID_INPUT, 사람이 GUI에서). 가져온 PKG(imported)는 "
-        "고치지 않는다. 테이프 시편(kind=tape)은 tape 칸으로만 고친다(length_mm·width_mm·layers·blocks → INVALID_INPUT). "
+        "고치지 않는다. 테이프 시편(kind=tape)은 DCB·ENF면 tape 칸, 듀폰 프레임이면 frame 칸으로만 고친다(length_mm·width_mm·layers·blocks → "
+        "INVALID_INPUT). "
         "종류가 지정된 층의 재료 이름을 다른(같은 재료 종류로 지정되지 않은) 이름으로 바꾸면 POLICY_DENIED "
         "MATERIAL_CLASSIFIED(사람만 가능 — request_human_action). 블록 PKG는 PKG 길이·폭과 바닥 블록(blocks[0])이 같이 "
         "바뀐다. 형상이 바뀌면 그 PKG의 시험 모델은 다시 확정해야 한다(stale_combos — combo_confirm). "
         "expected_manifest_hash 필수(project_overview·직전 쓰기 결과). data: package_id, changed(바뀐 칸 경로, 비면 쓰지 "
-        "않음), height_mm, stale_combos, warnings(테이프 시편만, 치수 경고 글), manifest_hash, project_root. 길이 mm."))
+        "않음), height_mm, stale_combos, warnings(DCB·ENF 시편만, 치수 경고 글), manifest_hash, project_root. 길이 mm."))
 
 
 # ---------------------------------------------------------------- model_preview
@@ -502,7 +529,7 @@ def _model_preview(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 MODEL_PREVIEW = ToolSpec(
     name="model_preview", title="모델 미리보기", tier=Tier.R0, since=SINCE, handler=_model_preview,
     input_schema=object_schema({
-        "kind": {"type": "string", "maxLength": 20, "description": "시험 종류(combo_status의 kind: bend 굽힘·rig 시험기·tape 테이프)"},
+        "kind": {"type": "string", "maxLength": 20, "description": "시험 종류(combo_status의 kind: bend 굽힘·rig 시험기·tape 테이프 정적·tape_impact 테이프 고속)"},
         "method_id": id_prop("시험 레시피(방법) ID"),
         "package_id": id_prop("PKG ID"),
     }, ["kind", "method_id", "package_id"]),
@@ -559,7 +586,7 @@ def _combo_status(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 COMBO_STATUS = ToolSpec(
     name="combo_status", title="PKG별 시험 모델 확정 현황", tier=Tier.R0, since=SINCE, handler=_combo_status, core=True,
     input_schema=object_schema({"kind": {"type": "string", "maxLength": 20,
-                                         "description": "시험 종류(bend 굽힘, rig 시험기, tape 테이프). 안 주면 전부"}}),
+                                         "description": "시험 종류(bend 굽힘, rig 시험기, tape 테이프 정적, tape_impact 테이프 고속). 안 주면 전부"}}),
     hints=_hints(INVALID_INPUT=("project_overview",)),
     description=(
         "화면: 2. 모델(PKG별 확정 현황). 시험 레시피 × PKG 한 쌍마다 확정 상태를 준다: combos[{kind, method_id, "
@@ -895,7 +922,8 @@ METHOD_PATCH = ToolSpec(
     hints=_hints(CONFLICT=("project_overview",), NOT_FOUND=COMBO_HINT, INVALID_INPUT=METHOD_HINT),
     description=(
         "화면: 2. 모델(시험 레시피의 지그·마찰·메쉬 값). method_get에서 읽은 값 가운데 준 것만 바꿔 저장한다. 모두 넣은 마지막 상태로 한 번에 "
-        "검사하므로 주는 순서는 상관없고, 하나라도 틀리면 아무것도 쓰지 않는다. 확정한 대상을 다시 확정해야 하는 변경이면 "
+        "검사하므로 주는 순서는 상관없고, 하나라도 틀리면 아무것도 쓰지 않는다. 테이프 고속의 구멍 모양(원형·사각)을 바꿀 때는 그 모양의 "
+        "치수도 함께 준다. 확정한 대상을 다시 확정해야 하는 변경이면 "
         "INVALID_STATE로 멈추고 대상을 알려 준다(detail.package_ids): 사람에게 알린 뒤 reconfirm: true로 다시 부르고 "
         "combo_confirm으로 확정한다. 시험기 설정·번호 시작값·시험 종류·대상 목록·조건의 추가와 삭제는 사람이 화면에서 한다. "
         "base_hash·expected_manifest_hash 필수. data: changed[{path, old, new}](비면 쓰지 않음), reconfirm_packages(다시 "
@@ -905,10 +933,10 @@ METHOD_PATCH = ToolSpec(
 
 # ---------------------------------------------------------------- case_add
 
-def _free_case_id(condition_id: str, package_id: str, taken: Iterable[str]) -> str:
-    """새 케이스 ID: `<조건 또는 시험 레시피>_<PKG>`(GUI [하중 추가]와 같다), 있으면 `_l2`, `_l3` …"""
+def _free_case_id(kind: str, condition_id: str, package_id: str, taken: Iterable[str]) -> str:
+    """새 케이스 ID: `<조건 또는 시험 레시피>_<PKG>`, 테이프 고속은 시편 이름만(GUI [하중 추가]와 같다). 있으면 `_l2`, `_l3` …"""
     used = set(taken)
-    stem = f"{condition_key(condition_id) or condition_id}_{package_id}"[:56]
+    stem = (package_id if kind == "tape_impact" else f"{condition_key(condition_id) or condition_id}_{package_id}")[:56]
     cid, n = stem, 2
     while cid in used:
         cid, n = f"{stem}_l{n}", n + 1
@@ -933,7 +961,7 @@ def _case_add(ctx: ToolContext, args: Mapping[str, Any]) -> object:
             raise invalid("package_id", f"{pid}은(는) 시험 레시피 {mid}의 대상이 아닙니다(대상: "
                           f"{', '.join(method.applies_to) or '없음'}). combo_confirm으로 확정하면 대상이 됩니다",
                           hint=("combo_confirm", *COMBO_HINT))
-        cid = str(args.get("case_id") or "") or _free_case_id(cond, pid, (c.case_id for c in project.cases))
+        cid = str(args.get("case_id") or "") or _free_case_id(kind, cond, pid, (c.case_id for c in project.cases))
         if (why := folder_name_issue(cid)) is not None:     # 케이스 이름은 폴더 이름이 된다
             raise invalid("case_id", f"쓸 수 없는 케이스 이름입니다: {cid} — {why}")
         if project.case(cid) is not None:

@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
@@ -232,6 +232,11 @@ class TapeImpactRecipeLink(RecipeLink):
                 scope.warn(f"{rpath}.{i.path}", f"케이스 {cid}: {i.message}")
         self._check_load(scope, case, r)
         return r
+
+    def base_rates(self, env: LinkEnv, cases: Sequence[CaseSpec]) -> Mapping[str, float]:
+        from .dupont_fit import base_rates                  # 그 모듈이 이 모듈을 쓴다
+
+        return base_rates(env, cases)
 
     @staticmethod
     def _check_load(scope: CompileScope, case: CaseSpec, recipe: TapeImpactRecipe) -> None:
