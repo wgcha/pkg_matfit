@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from functools import partial
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QSplitter, QStackedWidget, QTabWidget, QToolButton, QWidget)
 
 from ap_pkg_matfit.application.project_service import material_modes_in_use
@@ -42,7 +43,7 @@ from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
 from ap_pkg_matfit.ui.pages.tape_impact_panel import TapeImpactPanel
 from ap_pkg_matfit.ui.pages.tape_panel import TapePanel
-from ap_pkg_matfit.ui.pages.test_panel import PanelContext, say
+from ap_pkg_matfit.ui.pages.test_panel import PanelContext, ask_save, say
 from ap_pkg_matfit.ui.pages.test_tabs import TestTabs
 from ap_pkg_matfit.ui.pkg_preview import PkgPreview
 from ap_pkg_matfit.ui.view_models import describe_error
@@ -589,6 +590,22 @@ class ModelPage(QWidget):
     def unsaved(self) -> bool:
         return self._pkg_dirty or any(getattr(p, "unsaved", False) for p in self.test_panels.values())
 
+    def unsaved_edits(self) -> list[tuple[str, Callable[[], bool]]]:
+        """창을 떠날 때 물을 저장 안 한 편집: (이름, 저장하기). 저장하지 못하면 그 탭을 보이고 False."""
+        def shown(tab: int, save: Callable[[], bool]) -> bool:
+            ok = save()
+            if not ok:
+                self.sub_tabs.setCurrentIndex(tab)
+            return ok
+        out = ([(self._open_name(), partial(shown, self.pkg_tab_index, self.save_package))]
+               if self.unsaved_package() else [])
+        for key, p in self.test_panels.items():
+            flush = getattr(p, "flush", None) or getattr(p, "flush_jig_edits", None)
+            if flush is not None and p.unsaved:
+                tab = self.tab_index[key]
+                out.append((f"{self.sub_tabs.tabText(tab)} 탭의 시험 레시피·하중", partial(shown, tab, partial(flush, "저장"))))
+        return out
+
     # ---- 단계 표시줄 ① PKG(모든 시험 패널 공통)
     def _pkg_step(self) -> tuple[str, ...]:
         """PKG 편집값이 저장본과 같은가(적층 형상 비교 + 재료 물성·탐색 범위 편집, 가져온 모델은 바꾸면 바로 저장된다).
@@ -801,13 +818,13 @@ class ModelPage(QWidget):
 
     def _ask_switch(self, target: str) -> str:
         """미저장 편집을 어떻게 할지 묻는다. target = 바꿔 열 것(PKG ID, 시편, 다른 쪽), 지금 시편을 지우면 `DELETE`."""
-        what, now = ("시편", self._open_id) if self._tape_side() else ("PKG", self.package_editor.package_id or "")
+        what, name = ("시편" if self._tape_side() else "PKG"), self._open_name()
         title, then = (f"{what} 삭제", "삭제할까요?") if target == DELETE else (f"{what} 전환", f"{target}(으)로 바꿀까요?")
-        box = QMessageBox(QMessageBox.Question, title, f"{what} {now} 편집이 저장되지 않았습니다. 저장하고 {then}",
-                          QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, self)
-        box.setDefaultButton(QMessageBox.Cancel)
-        ans = box.exec()
-        return {QMessageBox.Save: "save", QMessageBox.Discard: "discard"}.get(ans, "cancel")
+        return ask_save(self, title, f"{name} 편집이 저장되지 않았습니다. 저장하고 {then}")
+
+    def _open_name(self) -> str:
+        """지금 연 것의 이름: "시편 dcb", "PKG pkg_a"."""
+        return f"시편 {self._open_id}" if self._tape_side() else f"PKG {self.package_editor.package_id or NO_ID}"
 
     def select_package(self, package_id: str | None) -> bool:
         """[PKG ▾]: 편집기에 그 PKG를 연다. 미저장 편집이 있으면 저장/버림/취소를 묻는다(취소·저장 실패면 그대로)."""

@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import QPoint, QRect
+from PySide6.QtCore import QCoreApplication, QPoint, QRect
+from PySide6.QtGui import QCloseEvent
 
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.geometry import is_tape, tape_package
@@ -130,3 +131,38 @@ def test_save_and_its_result_are_on_the_first_screen(make_window, project, qapp,
         said = QRect(mp.pkg_message.mapToGlobal(QPoint(0, 0)), mp.pkg_message.size())
         assert "저장됨" in mp.pkg_message.text() and view.contains(save) and view.contains(said)
         assert not any(save.intersects(b) for b in above) and said.top() - save.bottom() < 20
+
+
+# ------------------------------------------------------------------------------ 창을 닫을 때
+def _user_closes(w) -> bool:
+    """제목 줄의 ×를 누른 것과 같은 닫기(프로그램의 `close()`와 달리 운영체제가 보낸 것). 닫혔으면 True."""
+    QCoreApplication.sendEvent(w.windowHandle(), QCloseEvent())
+    return not w.isVisible()
+
+
+def test_closing_asks_once_about_unsaved_edits(make_window, project):
+    app = project.app()
+    w = make_window(app)
+    mp, stage, asked = w.pages["model"], w.pages["stage"], []
+    mp.package_editor.length_spin.setValue(9.0)
+    stage.add_btn.click()
+    plan = stage.target_path()
+    w.ask_unsaved = lambda text: asked.append(text) or "cancel"
+    assert not _user_closes(w) and len(asked) == 1 and "PKG pkg_a" in asked[0] and plan in asked[0]
+    w.pages["env"].project_open_requested.emit("/없는/폴더")                # 다른 프로젝트를 열 때도 같은 물음
+    assert len(asked) == 2 and "다른 프로젝트" in asked[1]
+    w.ask_unsaved = lambda _text: "save"
+    mp.package_editor.table.item(0, 2).setText("0")                          # 저장하지 못하면 닫지 않는다
+    assert not _user_closes(w) and w.tabs.currentWidget() is mp and _pkgs(app)["pkg_a"].length_mm != 9.0
+    mp.package_editor.table.item(0, 2).setText("0.2")
+    assert _user_closes(w) and _pkgs(app)["pkg_a"].length_mm == 9.0 and (project.root / plan).is_file()
+
+
+def test_closing_without_edits_or_by_the_program_does_not_ask(make_window, project):
+    app = project.app()
+    for edit, close in ((False, _user_closes), (True, lambda w: w.close())):
+        w = make_window(app)
+        w.ask_unsaved = lambda _text: pytest.fail("묻지 않아야 한다")
+        if edit:
+            w.pages["model"].package_editor.length_spin.setValue(9.0)
+        assert close(w)
