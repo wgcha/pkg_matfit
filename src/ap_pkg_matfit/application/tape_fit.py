@@ -27,7 +27,7 @@ from ap_pkg_matfit.domain.tape_case import empty_value_text
 from ap_pkg_matfit.domain.tape_coupon import TapeCoupon
 from ap_pkg_matfit.domain.tape_identify import DRIFT_BEND, DRIFT_ZERO, BeamEstimate, ParamDrift, ParamSense, estimate, identify
 from ap_pkg_matfit.domain.tape_plan import ArmElastic, beam_case
-from ap_pkg_matfit.domain.tape_static import build_assembly
+from ap_pkg_matfit.domain.tape_static import TapeAssembly, build_assembly
 from ap_pkg_matfit.domain.test_kinds import TAPE_STATIC
 
 from .recipe_combos import specimen_package
@@ -141,10 +141,10 @@ def _value(values: Mapping[str, float], coupon: TapeCoupon, key: str) -> float:
     return float(values[key])
 
 
-def _beam(coupon: TapeCoupon, jig: Any, values: Mapping[str, float]) -> BeamCase:
+def _beam(assembly: TapeAssembly, values: Mapping[str, float]) -> BeamCase:
     """확정한 시편과 지그 → 계산기 입력. 판은 탄성계수만 쓴다(푸아송비·밀도는 이 계산에 들어가지 않는다)."""
-    e = _value(values, coupon, f"{coupon.arm_material}.static_e")
-    return beam_case(build_assembly(coupon, jig), ArmElastic(e, 0.3, 1e-9))
+    e = _value(values, assembly.coupon, f"{assembly.coupon.arm_material}.static_e")
+    return beam_case(assembly, ArmElastic(e, 0.3, 1e-9))
 
 
 def _flat(values: Mapping[str, float], material: str, kind: str) -> float:
@@ -170,6 +170,17 @@ def mode_law(values: Mapping[str, float], coupon: TapeCoupon) -> ModeLaw:
     modulus = _modulus(values, coupon)
     strength, energy = (_value(values, coupon, f"{m}.{names[n]}") for n in ("strength", "energy"))
     return ModeLaw(modulus, strength, energy, _flat(values, m, coupon.kind))
+
+
+def fit_case(case_id: str, assembly: TapeAssembly, values: Mapping[str, float], x: np.ndarray, y: np.ndarray) -> FitCase:
+    """배치와 재료 값, 측정한 하중–변위(float64) → 추정에 넣는 케이스."""
+    coupon = assembly.coupon
+    try:
+        now = _modulus(values, coupon)
+    except MatfitError:                                      # 아직 비어 있다: 견줄 값이 없을 뿐 추정은 할 수 있다
+        now = None
+    return FitCase(case_id, coupon.kind, coupon.tape_material, _beam(assembly, values),
+                   _flat(values, coupon.tape_material, coupon.kind), (x.tobytes(), y.tobytes()), now)
 
 
 # ---------------------------------------------------------------- 계산(기억해 둔다)
@@ -317,7 +328,7 @@ class TapeFit:
                 recipe = self._recipe(env, case)
                 coupon = recipe.package.tape
                 x, _y = self._curve(case)
-                found = _senses(_beam(coupon, recipe.jig, base), mode_law(base, coupon), float(x[-1]))
+                found = _senses(_beam(build_assembly(coupon, recipe.jig), base), mode_law(base, coupon), float(x[-1]))
             except MatfitError as e:
                 out.append(CaseSenses(cid, error=e.message))
             else:
@@ -351,14 +362,8 @@ class TapeFit:
 
     def _fit_case(self, env: Any, case: CaseSpec, values: Mapping[str, float]) -> FitCase:
         recipe = self._recipe(env, case)
-        coupon = recipe.package.tape
         x, y = self._curve(case)
-        try:
-            now = _modulus(values, coupon)
-        except MatfitError:                                  # 아직 비어 있다: 견줄 값이 없을 뿐 추정은 할 수 있다
-            now = None
-        return FitCase(case.case_id, coupon.kind, coupon.tape_material, _beam(coupon, recipe.jig, values),
-                       _flat(values, coupon.tape_material, coupon.kind), (x.tobytes(), y.tobytes()), now)
+        return fit_case(case.case_id, build_assembly(recipe.package.tape, recipe.jig), values, x, y)
 
     @staticmethod
     def _recipe(env: Any, case: CaseSpec) -> Any:
@@ -447,5 +452,5 @@ def tape_fit_for(app: Any) -> TapeFit | None:
 
 
 __all__ = ["KIND_TEXT", "LABELS", "PARAM_OF", "SPREAD", "TOO_FAR", "CaseSenses", "FitCase", "KeyNote", "StartValue",
-           "TapeEstimate", "TapeFit", "case_curve", "combine_senses", "is_fit_param", "missing_coupon", "mode_law",
+           "TapeEstimate", "TapeFit", "case_curve", "combine_senses", "fit_case", "is_fit_param", "missing_coupon", "mode_law",
            "ready_cases", "suggested_params", "tape_fit_for"]

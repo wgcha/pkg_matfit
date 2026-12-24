@@ -13,6 +13,7 @@ from ap_pkg_matfit.domain.objectives import GateDecision, RankSummary
 from ap_pkg_matfit.domain.refs import RunId
 from ap_pkg_matfit.domain.results import StageResult
 
+from . import estimate_check
 from ._codec import decode
 from ._snapshot import POLICY_DIR, load_plan, run_dir  # noqa: F401  (POLICY_DIR: 기존 공개 이름 유지)
 from .events import MessageCode, NewEvent, RunStatus
@@ -198,13 +199,13 @@ class ApprovalService:
             return [f"자동 승인 기준 {policy_id}: 경고가 있는 완료는 승인하지 않음"]
         return []
 
-    def _warnings(self, run_id: str) -> list[str]:
+    def _warnings(self, run_id: str, plan: RunPlan) -> list[str]:
         frozen = self._frozen(run_id)
         out = []
         for g in (decode(GateDecision, g) for g in frozen.get("gate_decisions", [])):
             if g.outcome == "continue_with_warning":
                 out += [f"{g.stage_id}:{r.code}:{r.case_id}" for r in g.reasons]
-        return out
+        return out + list(estimate_check.run_notes(self._files, run_id, plan))
 
     def _approved_set(self, run_id: str, decision: ApprovalDecision) -> ApprovedMaterialSet:
         """최종 병합 파라미터 = baseline ← Lock ← 각 fit 단계 최적(순서대로)."""
@@ -241,7 +242,7 @@ class ApprovalService:
             unit_system=state.unit_system, parameters=final,
             units=tuple(sorted((k, units[k]) for k, _ in final.values if k in units)),
             lock_ids=tuple(sorted(lid for lid, _ in locks.values())), result_hash=decision.result_hash,
-            warnings=tuple(sorted(set(self._warnings(run_id) + lock_warnings + list(decision.warnings)))),
+            warnings=tuple(sorted(set(self._warnings(run_id, plan) + lock_warnings + list(decision.warnings)))),
             material_modes=modes,
         )
 
@@ -378,7 +379,7 @@ class ApprovalService:
             reviewer=f"policy:{policy_id or '-'}", time_utc=now,
             reason="; ".join(reasons) if reasons else f"자동 승인 기준 {policy_id} 조건 충족",
             result_hash=result_hash, policy_id=policy_id,
-            warnings=tuple(self._warnings(run_id)) + ((PREAUTH_HELD,) if PREAUTH_HELD in reasons else ()))
+            warnings=tuple(self._warnings(run_id, plan)) + ((PREAUTH_HELD,) if PREAUTH_HELD in reasons else ()))
         return self.record(run_id, decision)
 
 

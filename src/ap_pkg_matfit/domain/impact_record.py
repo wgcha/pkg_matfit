@@ -15,6 +15,7 @@ from .curves import CurveSeries, _trapz
 
 FIRST_LOAD = 0.15          # 시작점 = 하중의 크기가 가장 큰 값의 이 몫을 처음 넘는 점. 더 낮으면 잡음에 걸린다
 LEAD_S = 3.0e-5            # 시작점 앞에 남기는 시간(충돌부터 시작점까지는 약 17 µs). 정리한 기록에서는 이 시각이 시작점이다
+RISE_S = (1.0e-6, 5.0e-3)  # 하중이 최대의 90 %까지 오르는 시간의 있을 법한 범위(보통 20 ~ 35 µs). 단위를 잘못 고르면 1,000배씩 벗어난다
 MIN_RISE_POINTS = 4        # 시작점부터 최대의 90 %까지의 점 수. 이보다 적으면 최대 하중이 1 % 넘게 낮게 남을 수 있다
 MIN_QUIET_POINTS = 20      # 영점을 보는 데 필요한 때리기 전의 점 수
 IMPULSE_ERROR = 0.01       # 영점 때문에 충격량이 이보다 많이 틀리면 알린다
@@ -60,7 +61,10 @@ def _zero(x: np.ndarray, y: np.ndarray, i: int) -> tuple[float, int, float]:
 
 
 def first_impact_end(x: np.ndarray, y: np.ndarray) -> int:
-    """첫 충격이 끝난 점의 번호(포함): 하중이 `REST_S` 동안 쉬는 곳. 뒤에 다시 걸리는 하중이 없고 남은 기록이 짧으면 마지막 점."""
+    """첫 충격이 끝난 점의 번호(포함): 하중이 `REST_S` 동안 쉬는 곳. 뒤에 다시 걸리는 하중이 없고 남은 기록이 짧으면 마지막 점.
+    점 간격이 `REST_S`보다 넓으면(시간 단위를 잘못 고른 기록) 쉬는 곳을 가릴 수 없어 마지막 점이다."""
+    if np.median(np.diff(x)) >= REST_S:
+        return x.size - 1
     i = first_load(y)
     zero = _zero(x, y, i)[0]
     loaded = i + np.flatnonzero(np.abs(y[i:] - zero) >= FIRST_LOAD * np.abs(y).max())
@@ -90,6 +94,10 @@ def record_notes(x: np.ndarray, y: np.ndarray) -> tuple[str, ...]:
     if y[i] < 0:
         return (f"처음 걸리는 하중이 음수입니다({y[i]:.4g} N) — 하중 부호를 반전하세요",)
     rise = int(np.argmax(y[i:] >= 0.9 * y[i:].max()))
+    took = float(x[i + rise] - x[max(i - 1, 0)])
+    if took > 0 and not RISE_S[0] <= took <= RISE_S[1]:
+        return (f"하중이 오르는 데 {took:.2g}초가 걸려 고속 충격 기록으로는 너무 {'길' if took > RISE_S[1] else '짧'}습니다(보통 "
+                "0.00002 ~ 0.00004초) — 시간 단위를 확인하세요",)
     if rise < MIN_RISE_POINTS:
         return (f"점 간격이 {1e6 * float(np.median(np.diff(x))):.3g} µs라 하중이 오르는 동안의 점이 {rise}개뿐이어서 최대 하중이 낮게 남을 "
                 "수 있습니다 — 점 간격이 5 µs 이하(권장 1 µs)인 기록을 넣으세요",)

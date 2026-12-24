@@ -35,6 +35,7 @@ _UNIT_ALIASES: dict[str, tuple[str, str]] = {
     "mm": ("mm", "length"), "um": ("um", "length"), "µm": ("µm", "length"), "μm": ("µm", "length"),
     "m": ("m", "length"),
     "s": ("s", "time"), "sec": ("s", "time"), "ms": ("ms", "time"), "msec": ("ms", "time"),
+    **dict.fromkeys(("us", "µs", "μs", "usec", "µsec", "μsec", "microsec", "microsecond", "microseconds"), ("us", "time")),
     "n": ("N", "force"), "kn": ("kN", "force"),
 }
 _PAREN_RE = re.compile(r"[\(\[]\s*([^\)\]]+?)\s*[\)\]]")

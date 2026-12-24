@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -38,6 +40,15 @@ def test_delimiters(sep, name):
     text = f"Stroke{sep}Load\n" + "\n".join(f"{x}{sep}{y}" for x, y in _rows()) + "\n"
     s = ct.sniff_table(text.encode("utf-8"))
     assert s.delimiter == name and s.header == ("Stroke", "Load") and s.data.shape == (6, 2)
+
+
+@pytest.mark.parametrize("head", ["Time (us)", "Time (µs)", "Time (\u03bcs)", "time_usec", "Time [microsec]", "Time (Microseconds)"])
+def test_microsecond_headers_are_not_read_as_seconds(head):
+    s = ct.sniff_table(f"{head},Load (N)\n0,0\n10,5\n20,9\n".encode())
+    m = ct.recommend_mapping(s, "time")
+    assert m is not None and (m.x_kind, m.x_unit) == ("time", "us")
+    assert ct.convert_columns(s, m)[0] == pytest.approx([0.0, 1.0e-5, 2.0e-5])
+    assert ct.convert_columns(s, replace(m, x_unit="μs"))[0][-1] == pytest.approx(2.0e-5)      # 에이전트가 기호로 준 단위
 
 
 def test_header_units_kn_and_msec_conversion():

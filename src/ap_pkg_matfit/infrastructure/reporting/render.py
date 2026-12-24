@@ -14,6 +14,7 @@ from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain import labels as KO
 from ap_pkg_matfit.domain.curves import ABSORBED_ENERGY, AxisKind, CurveBand, CurveSeries, MetricSummary
 from ap_pkg_matfit.domain.energy_check import FLAG_NOTES
+from ap_pkg_matfit.domain.objectives import Evaluation
 from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
@@ -339,6 +340,44 @@ def _kpis(st: StageReport) -> str:
     return ""
 
 
+def _error_table(evaluations: Sequence[tuple[Evaluation, tuple[str, ...]]]) -> str:
+    """케이스마다 평가한 지표의 시험값·해석값·오차. 5대 지표 요약이 없는 하중–시간 단계와 검증 케이스가 쓴다. 평가와 함께 점수에
+    넣지 않은 지표 이름을 받아, 그 줄은 판정 대신 "참고"로 적는다(합격한 단계에 "기준 초과"가 보이지 않게)."""
+    rows = [(ev.case_id, _METRIC_KO.get(m.name, m.name), m.unit, _cell(m.observed), _cell(m.simulated),
+             "-" if m.rel_error_pct is None else f"{m.rel_error_pct:.1f}%",
+             "참고(점수에 넣지 않음)" if m.name in unscored else _VERDICT_KO.get(m.verdict, m.verdict))
+            for ev, unscored in evaluations for m in ev.metrics]
+    return _table(("케이스", "지표", "단위", "시험", "해석", "오차", "판정"), rows, left=3) if rows else ""
+
+
+def _overlay_figs(overlays: Sequence[CurveOverlay]) -> str:
+    return '<div class="figs">' + "".join(f"<figure>{_overlay_svg(ov)}<figcaption>{_esc(ov.case_id)}</figcaption></figure>"
+                                          for ov in overlays) + "</div>"
+
+
+def _validation_section(data: ReportData) -> str:
+    """검증 역할 케이스: 순위 비교, 최종 값으로 푼 곡선과 지표 오차."""
+    h = ['<section class="card"><h2>검증 케이스 순위 비교</h2>'] if data.ranks else ['<section class="card"><h2>검증 케이스</h2>']
+    if data.ranks:
+        h.append(_table(
+            ("검증 세트", "상태", "비교한 쌍", "순서 뒤바뀜", "같음", "판정 못 함"),
+            [(r.set_id, _RANK_STATUS_KO.get(r.status, r.status), r.comparable_pairs, r.inversions, r.ties,
+              r.undetermined) for r in data.ranks], left=2))
+        for r in data.ranks:
+            h.append(_table(("케이스 A", "케이스 B", "결과"),
+                            [(p.a, p.b, KO.label(KO.RANK_OUTCOME_KO, p.outcome)) for p in r.pairs], left=3))
+    if data.validation:
+        h.append('<h3>최종 값으로 푼 검증 케이스</h3><p class="meta">피팅에 넣지 않은 시험입니다. 오차가 크면 재료 값이 이 조건에서는 '
+                 "맞지 않는 것입니다. 합격 판정에는 쓰지 않습니다.</p>")
+        h.append(_error_table([(v.evaluation, v.unscored) for v in data.validation if v.evaluation is not None]))
+        missing = [v.overlay.case_id for v in data.validation if v.overlay.simulated is None]
+        if missing:
+            h.append(f'<p class="meta">해석 결과가 없어 견주지 못한 케이스: {_esc(", ".join(missing))}</p>')
+        h.append(_overlay_figs([v.overlay for v in data.validation]))
+    h.append("</section>")
+    return "\n".join(x for x in h if x)
+
+
 def _metrics_title(n: int) -> str:
     return "5대 지표" if n == len(FIVE_METRICS) else "지표"
 
@@ -473,25 +512,18 @@ def _report_html(data: ReportData) -> str:
         if rows:
             h.append(f"<h3>{_metrics_title(max(len(v) for _k, v in shown))}</h3>"
                      + _table(("케이스·출처", "지표", "단위", "값"), rows, left=3))
+        elif st.best is not None and (errors := _error_table([(ev, st.unscored) for ev in st.best.evaluations])):      # 하중–시간 단계
+            h.append("<h3>지표</h3>" + errors)
         if st.overlays:
-            h.append('<h3>시험·해석 곡선 겹쳐 보기</h3><div class="figs">' + "".join(
-                f"<figure>{_overlay_svg(ov)}<figcaption>{_esc(ov.case_id)}</figcaption></figure>"
-                for ov in st.overlays) + "</div>")
+            h.append("<h3>시험·해석 곡선 겹쳐 보기</h3>" + _overlay_figs(st.overlays))
         h.append("</section>")
     if data.given:
         units = dict(data.units)
         h.append('<section class="card"><h2>피팅하지 않은 테이프 값</h2>' + _table(
             ("변수", "구분", "단위", "값"), [(k, "입력값(이 시험으로 정하지 않음)", units.get(k, ""), _cell(v))
                                      for k, v in data.given], left=3) + "</section>")
-    if data.ranks:
-        h.append('<section class="card"><h2>검증 케이스 순위 비교</h2>' + _table(
-            ("검증 세트", "상태", "비교한 쌍", "순서 뒤바뀜", "같음", "판정 못 함"),
-            [(r.set_id, _RANK_STATUS_KO.get(r.status, r.status), r.comparable_pairs, r.inversions, r.ties,
-              r.undetermined) for r in data.ranks], left=2))
-        for r in data.ranks:
-            h.append(_table(("케이스 A", "케이스 B", "결과"),
-                            [(p.a, p.b, KO.label(KO.RANK_OUTCOME_KO, p.outcome)) for p in r.pairs], left=3))
-        h.append("</section>")
+    if data.ranks or data.validation:
+        h.append(_validation_section(data))
     if data.lsdyna_checks:
         rows = []
         for chk in data.lsdyna_checks:

@@ -13,6 +13,7 @@ from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
 
+from ap_pkg_matfit.application import estimate_check
 from ap_pkg_matfit.domain import labels as _labels
 from ap_pkg_matfit.domain.curves import ABSORBED_ENERGY
 from ap_pkg_matfit.domain.energy_check import FLAG_NOTES
@@ -446,18 +447,23 @@ def tape_kpis(rows: Sequence[Mapping[str, str]], metrics: Sequence[str] = TAPE_M
 
 
 def tape_warnings(root: Path, run_id: str, plan: Mapping[str, Any] | None, rows: Sequence[Mapping[str, str]]) -> str:
-    """최적 후보의 해석에 붙은 표시(운동 에너지가 커서 정적이라고 보기 어려움 등)를 사람 글로. 없으면 ""."""
+    """최적 후보의 해석에 붙은 표시(운동 에너지가 커서 정적이라고 보기 어려움 등)와, 찾은 값이 곡선에서 어림한 값과 많이 다르다는
+    기록(`estimate_check.json`, 리포트와 같은 글)을 사람 글로. 없으면 ""."""
     best = {str(r.get("stage_id")): str(r.get("candidate_id")) for r in rows}
     cases: dict[str, list[str]] = {}
+    far: list[str] = []
     for st in (plan or {}).get("stages", []):
         sid = str(st.get("stage_id"))
+        folder = _files.run_path(root, run_id).joinpath(*str(st.get("result_dir", "")).split("/"))
+        far += estimate_check.notes_of(_read_json(folder / estimate_check.FILE))
         if sid not in best:
             continue
         for ev in (e for c in stage_candidates(root, run_id, st) if c.candidate_id == best[sid] for e in c.evaluations):
             for n in ev.get("notes") or ():
                 if n in FLAG_NOTES:
                     cases.setdefault(n, []).append(str(ev.get("case_id")))
-    return "\n".join(f"⚠ {', '.join(dict.fromkeys(ids))}: {FLAG_NOTES[n]}" for n, ids in cases.items())
+    marks = [f"{', '.join(dict.fromkeys(ids))}: {FLAG_NOTES[n]}" for n, ids in cases.items()]
+    return "\n".join(f"⚠ {text}" for text in (*marks, *far))
 
 
 def best_curves(root: Path, run_id: str, stage: Mapping[str, Any]) -> dict[str, dict[str, tuple[np.ndarray, np.ndarray]]]:

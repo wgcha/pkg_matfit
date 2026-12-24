@@ -26,6 +26,7 @@ from ap_pkg_matfit.domain.dupont_case import case_of, offset_note
 from ap_pkg_matfit.domain.dupont_identify import (
     RATED, STATIC, ImpactEstimate, ImpactJudgement, estimate, judge, speed_levels,
 )
+from ap_pkg_matfit.domain.dupont_spec import DupontSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec
 from ap_pkg_matfit.domain.tape_frame import TapeFrame
@@ -112,16 +113,22 @@ def _law(values: Mapping[str, float], frame: TapeFrame) -> ModeLaw:
                    of("coh_t1"), of("coh_edot_t"), None if inf is None else float(inf), of("coh_edot_g1"))
 
 
-def _impact(case: CaseSpec, recipe: Any, values: Mapping[str, float]) -> ImpactCase:
-    frame, load = recipe.package.frame, dict(case.load)
-    m = frame.panel_material
+def _impact(case: CaseSpec, frame: TapeFrame, spec: DupontSpec, values: Mapping[str, float]) -> ImpactCase:
+    load, m = dict(case.load), frame.panel_material
     panel = ArmElastic(_value(values, frame, m, "dynamic_e", "static_e"), _value(values, frame, m, "nu"),
                        _value(values, frame, m, "rho"))
     empty = [what for name, what in (("velocity", "팁의 속도"), ("mass", "팁의 질량"), ("end_time", "종료 시간"))
              if not load.get(name, 0.0) > 0]
     if empty:
         raise _invalid(f"케이스 {case.case_id}의 {'·'.join(empty)} 값이 없습니다 — 2번 테이프 고속 탭의 케이스별 하중에서 넣으세요")
-    return case_of(frame, recipe.spec, panel, load["velocity"], load["mass"], load["end_time"])
+    return case_of(frame, spec, panel, load["velocity"], load["mass"], load["end_time"])
+
+
+def frame_case(case: CaseSpec, frame: TapeFrame, spec: DupontSpec, values: Mapping[str, float], t: np.ndarray, f: np.ndarray
+               ) -> FrameCase:
+    """시편·시험 조건과 재료 값, 측정한 하중–시간(float64) → 추정에 넣는 케이스."""
+    return FrameCase(case.case_id, frame.tape_material, _impact(case, frame, spec, values), _law(values, frame),
+                     (t.tobytes(), f.tobytes()), offset_note(spec))
 
 
 # ---------------------------------------------------------------- 계산(기억해 둔다)
@@ -237,7 +244,7 @@ class DupontFit:
             try:
                 recipe = self._recipe(env, case)
                 frame = recipe.package.frame
-                impact, law = _impact(case, recipe, base), _law(base, frame)
+                impact, law = _impact(case, frame, recipe.spec, base), _law(base, frame)
                 for name in STATIC:
                     _value(base, frame, frame.tape_material, _PARAMS[name])          # 비어 있으면 채우라는 오류
                 found = _judged(impact, law, rated) if not rated or _has_rated(law) else None
@@ -271,9 +278,7 @@ class DupontFit:
     def _fit_case(self, env: Any, case: CaseSpec, values: Mapping[str, float]) -> FrameCase:
         recipe = self._recipe(env, case)
         t, f = case_curve(self._projects, case, AxisKind.TIME, "하중–시간")
-        frame = recipe.package.frame
-        return FrameCase(case.case_id, frame.tape_material, _impact(case, recipe, values), _law(values, frame),
-                         (t.tobytes(), f.tobytes()), offset_note(recipe.spec))
+        return frame_case(case, recipe.package.frame, recipe.spec, values, t, f)
 
     @staticmethod
     def _recipe(env: Any, case: CaseSpec) -> Any:
@@ -415,5 +420,5 @@ def dupont_fit_for(app: Any) -> DupontFit | None:
     return None if projects is None or links is None else DupontFit(projects, links)
 
 
-__all__ = ["BARELY", "EMPTY", "REFERENCE_RATE", "ROUGH", "DupontFit", "FrameCase", "dupont_fit_for", "empty_value_text", "is_rated",
-           "speed_note", "speed_text"]
+__all__ = ["BARELY", "EMPTY", "REFERENCE_RATE", "ROUGH", "DupontFit", "FrameCase", "dupont_fit_for", "empty_value_text",
+           "frame_case", "is_rated", "speed_note", "speed_text"]
