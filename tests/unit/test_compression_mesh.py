@@ -13,7 +13,8 @@ from ap_pkg_matfit.domain.compression_mesh import (
     mesh_assembly,
 )
 from ap_pkg_matfit.domain.compression_spec import (
-    CompressionJig, CompressionMeshSpec, CompressionSpecimen, build_assembly, estimate_elements, platen_divisions, volume,
+    CompressionJig, CompressionMeshSpec, CompressionSpecimen, build_assembly, estimate_elements, min_edge_mm,
+    platen_divisions, volume,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 
@@ -60,6 +61,19 @@ def test_mesh_passes_its_checks(name):
     assert checks["platen_gap"].value == pytest.approx(0.0, abs=1e-12)
     assert checks["platen_margin"].value >= 1.0
     assert mesh.element_ids.size == estimate_elements(asm)                     # 어림이 정확하다(계약은 ±10 %)
+
+
+@pytest.mark.parametrize("name", ["cylinder", "frustum", "wide_top"])
+@pytest.mark.parametrize("size", [0.3, 0.5, 1.0])
+def test_min_edge_estimate_matches_the_mesh(name, size):
+    """계산 단계 수 어림의 가장 짧은 변(분할식)이 실제 시편 요소의 가장 짧은 변과 같다(O-그리드 중심 칸, 약 0.45 × 크기)."""
+    asm, mesh = built(name, size)
+    conn = mesh.elements[mesh.element_part_ids == PART_IDS["specimen"]] - 1
+    edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
+    shortest = min(float(np.linalg.norm(mesh.nodes[conn[:, a]] - mesh.nodes[conn[:, b]], axis=1).min()) for a, b in edges)
+    assert min_edge_mm(asm.specimen, size) == pytest.approx(shortest, rel=1e-9)
+    assert shortest < 0.5 * size
+    assert min_edge_mm(SPECS["box"], size) == size                              # 직육면체는 요소 크기 그대로
 
 
 @pytest.mark.parametrize("name", list(SPECS))

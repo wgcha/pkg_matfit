@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .compression_spec import MAX_REDUCTION, CompressionAssembly, elastic_length, volume
+from .compression_spec import MAX_REDUCTION, CompressionAssembly, elastic_length, min_edge_mm, volume
 from .errors import ErrorCode, Issue, MatfitError
 from .hardening import HardeningLaw, law_from_fields
 
@@ -112,8 +112,11 @@ def wave_time(asm: CompressionAssembly, law: CompressionLaw) -> float:
 
 
 def estimate_steps(asm: CompressionAssembly, law: CompressionLaw, load: CompressionLoad) -> float:
-    """어림 계산 단계 수 = t_end / Δt, Δt = TSSFAC·max(크기·√(ρ/E), |DT2MS|)."""
-    dt = float(asm.jig.mesh.size_mm) * math.sqrt(law.rho / law.e_mpa)
+    """어림 계산 단계 수 = t_end / Δt, Δt = TSSFAC·max(가장 짧은 변·√(ρ/E), |DT2MS|). 가장 짧은 변은 `min_edge_mm`
+    (원기둥·원뿔대는 O-그리드 중심 칸이라 요소 크기의 약 0.45배, 직육면체는 요소 크기)."""
+    size = float(asm.jig.mesh.size_mm)
+    edge = size if asm.specimen is None else min_edge_mm(asm.specimen, size)
+    dt = edge * math.sqrt(law.rho / law.e_mpa)
     if load.dt2ms_s:
         dt = max(dt, abs(load.dt2ms_s))
     return load.end_time_s / (TSSFAC * dt)
