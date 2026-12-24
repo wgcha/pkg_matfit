@@ -25,7 +25,7 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from .recipe_combos import specimen_package
 from .recipe_compiler import stage_waves
-from .scatter_service import representative_tag
+from .speed_plan import default_speed, fitting_cases, speed_groups
 
 DEFAULT_OPTIMIZER = "lhs_search@1"
 ADAPTIVE_OPTIMIZER = "adaptive_lhs@3"      # @1·@2 레시피도 그대로 실행된다(재현·재개용)
@@ -258,7 +258,7 @@ class StageDraft:
     """에이전트 Stage 초안. 게이트·목적함수 칸이 없다(§9.7: 합격 기준은 사람만 바꾼다 — 시험 종류 기본값을 쓴다)."""
     stage_id: str
     test: str
-    cases: tuple[str, ...] = ()                 # 비면 그 시험의 fit 케이스 전부(`fit_cases`)
+    cases: tuple[str, ...] = ()                 # 비면 그 시험의 fit 케이스(`fit_cases`)
     material_keys: tuple[str, ...] = ()
     max_evaluations: int | None = None          # None = suggested_evaluations(키 수)
     optimizer: str | None = None                # None = adaptive면 ADAPTIVE_OPTIMIZER, 아니면 DEFAULT_OPTIMIZER
@@ -274,13 +274,18 @@ def stage_defaults(test_id: str) -> tuple[str, str]:
     return k.objective, k.gate_profile
 
 
-def fit_cases(manifest: Any, test_id: str, source_of: Callable[[str], str | None] | None = None) -> tuple[str, ...]:
-    """새 Stage에 자동으로 넣는 케이스(GUI `StagePage.cases_for` 규칙): 그 시험의 `role == "fit"` 케이스(매니페스트 순서),
-    산포 대표 케이스(`<케이스>_pNN`, `representative_tag`)는 뺀다. `source_of`는 보통 `ScatterService.source_of`."""
+def fit_cases(manifest: Any, test_id: str, source_of: Callable[[str], str | None] | None = None, *,
+              lock_from: str = "") -> tuple[str, ...]:
+    """새 Stage에 자동으로 넣는 케이스(4번 탭과 에이전트 초안이 함께 쓴다): 그 시험의 `role == "fit"` 케이스(매니페스트 순서),
+    산포 대표 케이스(`<케이스>_pNN`)는 뺀다. `source_of`는 보통 `ScatterService.source_of`. 앞 단계 확정값(`lock_from`)이 없으면 속도
+    항을 끄는 시험(`TestKind.rate_by_stage`)은 한 속도(`speed_plan.default_speed`)의 케이스만 넣는다."""
     cases = tuple(getattr(manifest, "cases", ()) or ())
-    ids = [c.case_id for c in cases]
-    return tuple(c.case_id for c in cases
-                 if c.test_id == test_id and c.role == "fit" and representative_tag(c.case_id, ids, source_of) is None)
+    kind = TEST_KINDS.get(test_id)
+    if kind is not None and kind.rate_by_stage and not lock_from:
+        group = default_speed(speed_groups(cases, test_id, source_of))
+        if group is not None:
+            return group.case_ids
+    return tuple(c.case_id for c in fitting_cases(cases, test_id, source_of))
 
 
 def agent_recipe_id(recipe_id: str) -> str:
@@ -380,7 +385,7 @@ def draft_recipe(manifest: Any, drafts: Sequence[StageDraft], *, recipe_id: str,
     rows: list[StageRow] = []
     for i, d in enumerate(drafts):
         keys = _keys_text(d.material_keys)
-        cases = _keys_text(d.cases) or fit_cases(manifest, d.test, source_of)
+        cases = _keys_text(d.cases) or fit_cases(manifest, d.test, source_of, lock_from=d.lock_from)
         if TEST_KINDS.match(d.test) is None:
             issues.append((i, f"시험 {d.test}에 시험 종류 기본(목적함수·합격 기준)이 없습니다 — 등록된 시험 ID를 쓰세요."))
         if not cases:
