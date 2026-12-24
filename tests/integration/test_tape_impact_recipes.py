@@ -20,6 +20,7 @@ from ap_pkg_matfit.domain.opening import Opening
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
+from tests.fixtures.chit_project import SUMMARY_RIG
 from tests.fixtures.tape_impact import (
     BASELINE, CASES, FRAME_A, FRAME_B, METHOD, RATE_KEYS, STATIC_KEYS, ImpactProject, make_impact_project, stage_text,
     tape_impact_registered, write_impact_recipe,
@@ -327,3 +328,15 @@ def test_a_coarse_time_step_and_the_gpu_are_reported(env):
     assert [p for p, _m in compiled(env, stage_text("low", ["imp_a"], STATIC_KEYS))[1]] == ["cases.imp_a.load.dt2ms"]
     e = rejected(compiled, env, stage_text("low", ["imp_a"], STATIC_KEYS), profile="local_dyna_gpu")
     assert any(i.path == "execution_profile.solver_mode" and "GPU Dyna가 지원하지 않습니다" in i.message for i in e.issues)
+
+
+def test_a_rig_without_a_mesh_only_runs_on_the_mock(env):
+    env.app.rigs.import_rig(SUMMARY_RIG, "rig_box")
+    env.svc.save_method(env.svc.new_method("boxed", "rig_box", (FRAME_A,)))
+    assert env.links.confirm_combos(TAPE_IMPACT_LINK.kind, "boxed", (FRAME_A,))[0].error is None
+    env.links.assign_case("imp_a", "boxed", FRAME_A)
+    stage = stage_text("low", ["imp_a"], STATIC_KEYS)
+    ((path, text),) = compiled(env, stage)[1]
+    assert path == "cases.imp_a.test_recipe" and "시험기 rig_box에 메쉬가 없어" in text
+    e = rejected(compiled, env, stage, profile="local_dyna")
+    assert (path, text) in [(i.path, i.message) for i in e.issues]
