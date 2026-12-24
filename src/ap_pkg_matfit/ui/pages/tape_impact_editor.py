@@ -103,7 +103,7 @@ class TapeImpactEditor(QWidget):
         self.fields["contacts.board"].setToolTip(SEAT_TIP)
 
         cols = QHBoxLayout()
-        cols.setSpacing(8)
+        cols.setSpacing(6)
         for parts in COLUMNS:
             align_form_labels([lab for p in parts for lab in _names(forms[p])])
             col = QVBoxLayout()

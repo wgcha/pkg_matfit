@@ -221,10 +221,14 @@ class TapeImpactDiagram(VariableDiagram):
 
     def _place_text(self, p: QPainter, r: QRectF, a: QPointF, b: QPointF, flat: bool, away: QPointF, text: str) -> None:
         mid = (a + b) / 2
-        if flat:
-            self._tag(p, r, QPointF(mid.x(), mid.y() + (12 if away.y() > 0 else -11)), text)
-            return
         half = self._half_width(text) + 5
+        if flat:
+            above = away.y() <= 0
+            if above and mid.y() - 19 < r.top():                     # 위에 자리가 없으면 치수선 옆에
+                self._tag(p, r, QPointF(max(a.x(), b.x()) + half, mid.y()), text)
+            else:
+                self._tag(p, r, QPointF(mid.x(), mid.y() + (-11 if above else 12)), text)
+            return
         x = mid.x() + (half if away.x() >= 0 else -half)
         outside = x + half > r.right() or x - half < r.left()        # 옆에 자리가 없으면 치수선 위에
         self._tag(p, r, QPointF(mid.x(), min(a.y(), b.y()) - 13) if outside else QPointF(x, mid.y()), text)
@@ -433,7 +437,7 @@ class TapeImpactDiagram(VariableDiagram):
         tip = view.box(at.tip.span_a, (at.tip_low, at.tip_top))
         self._inside(p, QRectF(tip.left(), tip.top(), tip.width(), min(tip.height(), 26.0)), "팁")
         marks = []
-        if plates and not self._inside(p, plates[0], "지그 판"):
+        if plates and not self._inside(p, plates[-1], "지그 판"):
             marks.append(("지그 판", QPointF(plates[0].left() + 5, plates[0].center().y())))
         if at.panel is not None:
             panel, bands = view.box(at.panel.span_a, (at.panel_low, at.panel_top)), at.tape_cut()
