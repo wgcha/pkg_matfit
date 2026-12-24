@@ -148,6 +148,13 @@ def test_the_base_must_be_slower(one):
     assert told.startswith("단계 high의 케이스 가운데 2 m/s는 앞 단계 low의 속도(2 m/s)보다 빠르지 않습니다 — ")
 
 
+def test_the_unused_rate_values_have_names(tmp_path):
+    app, _path, rel = template(tmp_path, "tape_fast")
+    app.project_service.update_baseline({f"tape.{name}": 1.0 for name in TAPE_IMPACT.rate_params})
+    (told,) = [w for w in compiled(app, rel)[1] if "한 속도 카드라서" in w]
+    assert "고속 전단 강도 기울기" in told and "파괴에너지 II 기준 속도" in told and "coh_" not in told
+
+
 def test_repeats_of_the_slowest_speed_are_all_used(one):
     """정적 값이 비어 있으면(확정값과 견주는 `estimate_check`도 그렇다) 가장 느린 속도의 반복 케이스를 모두 쓴다."""
     slow, fast = dupont_fit_for(one.app).fit_cases(("imp_a", "imp_b"))

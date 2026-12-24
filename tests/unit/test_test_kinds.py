@@ -12,10 +12,11 @@ import pytest
 from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.application.pipeline import material_rate
 from ap_pkg_matfit.application.project_service import infer_tests
+from ap_pkg_matfit.application.tape_fit import LABELS
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import (
-    BUILTIN_TEST_KINDS, TEST_KINDS, TestKind, TestKindCatalog, end_time_by_displacement,
+    BUILTIN_TEST_KINDS, TAPE_IMPACT, TEST_KINDS, TestKind, TestKindCatalog, end_time_by_displacement,
 )
 from ap_pkg_matfit.domain.tests import auto_end_time_s
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.provider import LsDynaProvider
@@ -232,7 +233,10 @@ def _tension(**kw) -> TestKind:
 def test_a_test_with_a_speed_choice_names_what_it_finds():
     """속도 고르기의 설명은 공용 문장에 이 이름을 넣어 만든다(`speed_plan.choice_note`)."""
     for k in TEST_KINDS.all():
-        assert [bool(v) for v in k.speed_values] == [k.rate_by_stage] * 2, k.test_id
+        assert [bool(v) for v in (*k.speed_values, k.rate_name, k.rate_params)] == [k.rate_by_stage] * 4, k.test_id
+        assert len(k.rate_labels) == len(k.rate_params), k.test_id
+    names = dict(zip(TAPE_IMPACT.rate_params, TAPE_IMPACT.rate_labels))
+    assert {k: v for k, v in LABELS.items() if k in names}.items() <= names.items()          # 재료 표와 같은 이름
 
 
 def test_catalog_register_rules():

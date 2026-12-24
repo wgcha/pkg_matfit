@@ -199,6 +199,9 @@ def test_another_test_gets_the_same_row(app, make_window):
         _pick(page, "한 속도 카드 · 3 m/s")
         assert page.speed_note.text() == "이 속도의 곡선만으로 초기 강성과 항복 응력 값을 정합니다(속도 항 없음)"
         assert (page.model.rows[-1].cases, page.model.rows[-1].lock_from) == (("frame_3",), "")
+        app.project_service.update_baseline({}, clear=RATE_KEYS[:1])
+        _pick(page, "속도 항까지")
+        assert page.model.rows[-1].material_keys == RATE_KEYS and SP.ESTIMATE_FIRST not in page.message.text()     # 추정 창이 없다
     finally:
         TEST_KINDS.unregister(kind.test_id)
 

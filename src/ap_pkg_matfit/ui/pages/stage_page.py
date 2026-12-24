@@ -912,7 +912,7 @@ class StagePage(QWidget):
         self._mark_dirty()
         problems = self.message.text() if self.model.issues() else ""
         have = {*m.baseline.as_dict(), *m.manual_bounds()}
-        empty = choice.group is None and any(k not in have for r in rows if r.test == test for k in r.material_keys)
+        empty = choice.group is None and self._tape_fit(test) is not None and any(k not in have for r in rows if r.test == test for k in r.material_keys)
         self.message.setText(" · ".join(x for x in (note, target, ESTIMATE_FIRST if empty else "", problems) if x))
 
     def _speed_new_row(self, test: str, cases: tuple[str, ...], role: str) -> StageRow:

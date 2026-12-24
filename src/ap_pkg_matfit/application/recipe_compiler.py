@@ -47,7 +47,6 @@ from .recipe_links import (
 from .registry import Registry
 from .speed_plan import not_faster, speeds_text
 from .speed_scope import one_speed_kinds, used_speeds
-from .tape_fit import LABELS as TAPE_LABELS
 from .tape_recipes import TapeRecipe
 
 VALIDATION_STAGE_ID = "validation"
@@ -316,9 +315,9 @@ class RecipeCompiler:
         알린다). 다른 계획은 그대로."""
         base = self._project.baseline
         given = set(base.as_dict())
-        if gone := [key for k in _one_speed(recipe) for name in k.rate_params for m in materials if (key := f"{m}.{name}") in given]:
-            names = dict.fromkeys(TAPE_LABELS.get(k.partition(".")[2], k) for k in gone)
-            warn("baseline", f"한 속도 카드라서 재료 표의 속도 값({', '.join(names)})은 쓰지 않습니다")
+        if gone := {f"{m}.{name}": text for k in _one_speed(recipe) for name, text in zip(k.rate_params, k.rate_labels, strict=True)
+                    for m in materials if f"{m}.{name}" in given}:
+            warn("baseline", f"한 속도 카드라서 재료 표의 속도 값({', '.join(dict.fromkeys(gone.values()))})은 쓰지 않습니다")
             base = ParameterSet(tuple((k, v) for k, v in base.values if k not in gone))
         for st in recipe.stages:
             kind, link, out = TEST_KINDS.get(st.test), link_for(st.test), f"{st.id}.{dict(st.outputs).get('lock')}"
@@ -332,7 +331,7 @@ class RecipeCompiler:
             old = base.as_dict()
             if changed := {k: v for k, v in found.items() if old.get(k) != v}:
                 table = ", ".join(dict.fromkeys(f"{old[k]:g}" for k in changed if k in old))
-                warn("baseline", f"기준 속도를 저속 단계의 테이프 속도 {', '.join(dict.fromkeys(f'{v:g}' for v in changed.values()))} /s로 "
+                warn("baseline", f"기준 속도를 저속 단계의 {kind.rate_name} {', '.join(dict.fromkeys(f'{v:g}' for v in changed.values()))} /s로 "
                                  "씁니다" + (f"(재료 표의 값 {table} /s 대신)" if table else ""))
                 base = base.merged(ParameterSet.of(changed))
         return self._project if base is self._project.baseline else replace(self._project, baseline=base)
