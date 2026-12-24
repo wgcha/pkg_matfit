@@ -11,6 +11,8 @@
 - 테이프 시험(단계 27c, 계약 §6.2): 체크한 케이스의 시편 종류로 기본 체크를 정하고, 창을 연 뒤 배경에서 케이스마다 곡선을 계산해
   (`tape_fit.TapeFit.judge`) 정하기 어려운 변수에 이유를 붙이고 체크를 푼다. 계획에 저장된 변수가 있거나 사람이 손댄 칸은 그대로
   둔다. 케이스를 바꾸면 다시 맞춘다. 한 계획이 여러 시편을 함께 쓰므로 거름의 처음 값은 "모든 시편"이다.
+- 테이프 고속(단계 28, 계약 §8.5): 판정이 "주의"인 변수는 체크를 두고 이유만 붙인다. 고속 값을 찾는 단계는 검증 역할 케이스까지 함께
+  계산해 테이프 속도가 한 수준뿐이면 알린다(`speed_note`).
 """
 from __future__ import annotations
 
@@ -128,11 +130,13 @@ class StagePickDialog(QDialog):
                  packages: Sequence[str] = (), plan_package: str | None = None,
                  advise: Callable[[tuple[str, ...], tuple[str, ...]], Any] | None = None,
                  coupons: Mapping[str, str] | None = None,
-                 judge: Callable[[tuple[str, ...]], Sequence[CaseSenses]] | None = None) -> None:
+                 judge: Callable[[tuple[str, ...]], Sequence[CaseSenses]] | None = None,
+                 speed_note: Callable[[Sequence[CaseSenses]], str] | None = None) -> None:
         """statuses = 케이스 → 시험 레시피 상태 글(`case_status`, 없으면 `recipe_status`), case_packages = 케이스 →
         시편 PKG, packages = 프로젝트 PKG(거름 콤보), plan_package = 계획 PKG(거름 기본값),
         advise = (고른 케이스, 후보 키) → `FitAdvice`([변수 추천], 없으면 시험 기본 키만 체크),
-        coupons = 테이프 케이스 → 시편 종류("dcb"|"enf"), judge = 케이스 → 곡선으로 정할 수 있는 변수(배경 스레드에서 부른다)."""
+        coupons = 테이프 케이스 → 시편 종류("dcb"|"enf"|"frame"), judge = 케이스 → 곡선으로 정할 수 있는 변수(배경 스레드에서
+        부른다), speed_note = 고른 케이스와 검증 역할 케이스의 판정 → 속도 수준이 하나뿐이면 경고."""
         super().__init__(parent)
         self._test = test
         self._advise = advise
@@ -142,7 +146,8 @@ class StagePickDialog(QDialog):
         self._noun = noun = link.noun if link is not None else "PKG"
         self._tape = noun != "PKG"
         self._coupons = dict(coupons or {})
-        self._judge = judge
+        self._judge, self._speed_note = judge, speed_note
+        self._checks = tuple(c.case_id for c in cases if c.role != "fit") if speed_note is not None else ()     # 속도를 함께 셀 케이스
         self._judged: dict[str, CaseSenses] = {}
         self._notes: dict[str, KeyNote] = {}
         self._judging: tuple[str, ...] = ()     # 지금 배경에서 계산하는 케이스
@@ -294,7 +299,8 @@ class StagePickDialog(QDialog):
 
     def _start_judge(self) -> None:
         """아직 계산하지 않은 케이스를 배경에서 계산한다. 한 번에 하나만 돌리고 끝나면 남은 케이스를 이어서 한다."""
-        todo = tuple(c for c in self.checked_cases() if c in self._coupons and c not in self._judged)
+        todo = tuple(c for c in dict.fromkeys((*self.checked_cases(), *self._checks))
+                     if c in self._coupons and c not in self._judged)
         if self._judge is None or self._judging or not todo:
             return
         self._judging, judge = todo, self._judge
@@ -322,9 +328,15 @@ class StagePickDialog(QDialog):
         note = self._notes.get(key)
         return (missing_coupon(key, kinds) if kinds else "") or (note.reason if note is not None else "")
 
+    def _key_note(self, key: str) -> str:
+        """변수 줄에 붙일 글: 정하기 어려운 이유나, 정할 수 있어도 조심할 이유."""
+        note = self._notes.get(key)
+        return self._key_reason(key) or (f"주의: {note.caution}" if note is not None and note.caution else "")
+
     def _show_notes(self) -> None:
         """변수마다 이유를 붙이고, 사람이 손대지 않은 기본 체크를 케이스와 판정에 맞춘다."""
-        picked = [self._judged[c] for c in self.checked_cases() if c in self._judged]
+        checked = self.checked_cases()
+        picked = [self._judged[c] for c in checked if c in self._judged]
         self._notes = combine_senses(picked)
         freed = []
         self.key_list.blockSignals(True)
@@ -347,14 +359,19 @@ class StagePickDialog(QDialog):
         if freed:
             lines.append(f"정하기 어려운 변수 {len(freed)}개의 체크를 풀었습니다. 필요하면 다시 켜세요.")
         lines += [f"{c.case_id}: 정할 수 있는 변수를 계산하지 못했습니다 — {c.error}" for c in picked if c.error]
+        told = list(dict.fromkeys(c.remark for c in picked if c.remark))
+        if picked and self._speed_note is not None and not self._judging:
+            others = [self._judged[c] for c in self._checks if c in self._judged and c not in checked]
+            told += [text] if (text := self._speed_note([*picked, *others])) else []
+        lines += told
         self.judge_line.setText("\n".join(lines))
         self.judge_line.setVisible(bool(lines))
-        theme.set_tone(self.judge_line, "warning" if freed or any(c.error for c in picked) else "")
+        theme.set_tone(self.judge_line, "warning" if freed or told or any(c.error for c in picked) else "")
         self.suggest_btn.setEnabled(not self._judging)      # 추천도 같은 계산을 쓴다: 끝나면 바로 나온다
         self._update_warn()
 
     def _key_text(self, key: str) -> str:
-        why, text = self._key_reason(key), self._labels[key]
+        why, text = self._key_note(key), self._labels[key]
         return f"⚠ {text}  ·  {why}" if why else text
 
     def _key_tip(self, key: str) -> str:
