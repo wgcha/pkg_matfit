@@ -19,6 +19,7 @@ import yaml
 
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 
+from .eval_budget import suggested_evaluations
 from .scatter_service import representative_tag
 
 if TYPE_CHECKING:
@@ -380,8 +381,6 @@ def _joint_base(row: StageRow, kind: TestKind, new_row: NewRow) -> StageRow:
     권장값이던 단계만 따라간다. 그 밖의 시험·단계는 그대로 돌려준다."""
     if kind.rate_base != JOINT or not _is_static_kin(row.test, kind) or _finds(row, kind):
         return row
-    from .plan_builder import suggested_evaluations         # plan_builder가 이 모듈을 쓴다
-
     names = {n for part in TEST_KINDS.require(row.test).fit_keys for n in part} - set(kind.rate_params)
     more = [k for k in new_row(kind.test_id, row.cases, "static").material_keys if k.partition(".")[2] in names]
     keys = tuple(dict.fromkeys((*row.material_keys, *more)))
@@ -412,8 +411,6 @@ def joint_rate_count(speeds: int, kind: TestKind) -> int:
 def _joint_keys(row: StageRow, speeds: int, kind: TestKind, new_row: NewRow) -> StageRow:
     """함께 맞춤 단계의 변수: 정적 구분의 기본 변수 + 동적 구분의 기본 변수 가운데 속도 값(`joint_rate_count`개까지). 시도 횟수는
     `_with_keys`와 같은 규칙."""
-    from .plan_builder import suggested_evaluations         # plan_builder가 이 모듈을 쓴다
-
     own = set(kind.rate_params[:joint_rate_count(speeds, kind)])
     static = [k for k in new_row(row.test, row.cases, "static").material_keys if k.partition(".")[2] not in kind.rate_params]
     rates = [k for k in new_row(row.test, row.cases, "dynamic").material_keys if k.partition(".")[2] in own]
