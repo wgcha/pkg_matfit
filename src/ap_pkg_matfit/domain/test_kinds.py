@@ -70,6 +70,7 @@ class TestKind:
     impact_record: bool = False                       # 데이터를 등록할 때 충격 기록으로 정리하고 검사한다(`domain/impact_record`), 점은 줄이지 않는다
     unseen_keys: tuple[str, ...] = ()                 # 이 시험의 곡선에 나타나지 않아 찾을 수 없는 재료 값(후보로 고르면 컴파일 오류)
     unseen_reason: str = ""                           # 그 까닭과 고치는 방법(사용자 글)
+    rate_params: tuple[str, ...] = ()                 # rate_by_stage: 속도에 따른 변화를 적는 재료 값. 한 속도 카드는 이 값을 쓰지 않는다
 
     @property
     def family(self) -> str:
@@ -234,6 +235,7 @@ TAPE_IMPACT = TestKind(
     unseen_keys=("coh_s0", "coh_g2c", "coh_s1", "coh_g2c_inf"),
     unseen_reason="테이프를 두께 방향으로만 당기는 시험이라 전단 값은 찾을 수 없습니다 — 후보에서 빼세요(정적 전단 값은 테이프 "
                   "정적 시험의 ENF로 찾습니다)",
+    rate_params=("coh_t1", "coh_s1", "coh_g1c_inf", "coh_g2c_inf", "coh_edot_t", "coh_edot_s", "coh_edot_g1", "coh_edot_g2"),
 )
 
 BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT, TAPE_STATIC, TAPE_IMPACT)

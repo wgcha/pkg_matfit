@@ -28,6 +28,7 @@ FLAG_NAMES: tuple[str, ...] = (
     "FAILURE_MISMATCH", "METRIC_NOT_EVALUATED", "TIME_SHIFT_LARGE", "JOB_FAILURES", "FLAT_KEY_EST",
     "CORRELATED_KEYS_EST", "RANK_INVERSIONS", "LOCK_PENDING", "KINETIC_ENERGY_HIGH",
     "ESTIMATE_DIFFERS",       # 테이프 단계: 찾은 값이 곡선에서 어림한 값과 많이 다름(`<result_dir>/estimate_check.json`, 키마다)
+    "SINGLE_SPEED",           # 테이프 고속 단계: 한 속도의 곡선만으로 맞춘 카드(속도 항 없음, `application/speed_scope.py`)
     # 단계 22 K5 §9.3: Stage 물리 타당성 판정(worker 계획 근거 `<result_dir>/plausibility.json`, 키마다 worst 하나)
     "PLAUSIBILITY_CAUTION", "AT_PHYSICAL_LIMIT", "PLAUSIBILITY_UNPHYSICAL", "PLAUSIBILITY_UNCLASSIFIED",
 )

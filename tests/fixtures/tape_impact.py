@@ -3,7 +3,7 @@
 대역, 솔버는 Mock이다."""
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -107,10 +107,11 @@ def add_measured_dataset(app: App, case_id: str, curve: ImpactCurve) -> None:
                     synthetic=True, label=f"r{k + 1:02d}") for k, s in enumerate((0.99, 1.01))], BandSpec())
 
 
-def measured(package_id: str, velocity: float, *, rated: bool = True, end_time: float = 4.0e-4) -> ImpactCurve:
-    """`BASELINE` 재료의 시편을 빠른 계산기로 푼 센서 힘(고른 시각 401개)."""
+def measured(package_id: str, velocity: float, *, rated: bool = True, end_time: float = 4.0e-4,
+             values: Mapping[str, float] | None = None) -> ImpactCurve:
+    """`BASELINE`(`values`로 바꾼 것) 재료의 시편을 빠른 계산기로 푼 센서 힘(고른 시각 401개)."""
     frame, spec = frames()[package_id], default_spec()
-    state = PlasticErosion().resolve(ParameterSet.of(BASELINE), MODES, "dynamic")
+    state = PlasticErosion().resolve(ParameterSet.of({**BASELINE, **(values or {})}), MODES, "dynamic")
     panel, law = laws_of(frame, {m.material: dict(m.fields) for m in state.materials})
     mass = dict(TAPE_IMPACT.load_defaults)["mass"]
     curve = simulate(case_of(frame, spec, panel, velocity, mass, end_time), law.mode1, rated=rated)

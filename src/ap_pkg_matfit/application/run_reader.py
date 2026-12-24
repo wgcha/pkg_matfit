@@ -22,6 +22,7 @@ from ap_pkg_matfit.domain.run_view import (
     BASIS_UNKNOWN, Observation, StageLive, align_for_display, best_of, box_of, candidate_index, curve_from_result,
     doe_sample, last_box, last_optimizer_state, plan_stage, stage_live_from,
 )
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from . import estimate_check
 from ._snapshot import run_dir, run_mode
@@ -29,6 +30,7 @@ from .events import TERMINAL, MessageCode, RunEvent, RunStatus
 from .nondefault import read_nondefault
 from .ports import JobRecord, ProjectFiles, RunStore, RunSummary
 from .project_service import load_observation
+from .speed_scope import SINGLE_SPEED, speed_scope
 
 __all__ = ["CaseCurve", "DoeData", "RunReader", "RESULT_MODES_REJECTED", "STAGE_STATUSES"]
 
@@ -441,6 +443,9 @@ class RunReader:
         flags = D.merge_flags(flags, D.plausibility_flags(self._stage_record(run_id, stage, "plausibility.json")))
         differs = self._stage_record(run_id, stage, estimate_check.FILE)
         flags = D.merge_flags(flags, (f"ESTIMATE_DIFFERS:{k}" for k in estimate_check.differing_keys(differs)))
+        test = TEST_KINDS.get(str(stage.get("test_id")))
+        scope = speed_scope(plan) if sd.kind == "fit" and test is not None and test.rate_by_stage else ""
+        flags = D.merge_flags(flags, (SINGLE_SPEED,) if scope else ())
         gate = None
         if sd.gate is not None:
             reasons = [r for r in sd.gate.get("reasons") or [] if isinstance(r, Mapping)]
@@ -457,8 +462,8 @@ class RunReader:
             "cases": shown, "cases_more": more, "convergence": None if conv is None else conv.as_json(),
             "identifiability": None if ident is None else ident.as_json(),
             "last_search_shift": None if shift is None else D.clip_text(shift, DETAIL_SHIFT), "flags": list(flags)}
-        if notes := estimate_check.notes_of(differs):       # 테이프 단계에서 알릴 것이 있을 때만 있는 칸
-            out["notes"] = list(notes)
+        if notes := [t for t in (scope, *estimate_check.notes_of(differs)) if t]:       # 테이프 단계에서 알릴 것이 있을 때만 있는 칸
+            out["notes"] = notes
         if sd.kind == "validate":
             sets = [r for r in (sd.rank or {}).get("rank_summaries") or [] if isinstance(r, Mapping)]
             out["rank"] = [{k: r.get(k) for k in ("set_id", "status", "comparable_pairs", "inversions", "ties",

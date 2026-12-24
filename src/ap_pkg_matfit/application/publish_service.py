@@ -38,6 +38,7 @@ from .recipe_compiler import RunPlan, StagePlan
 from .recipe_links import builds_model, shared_card_context
 from .registry import Registry
 from .solver_check import StageCheck
+from .speed_scope import card_note, speed_scope
 from .knowledge_service import PlausibilityReport
 
 
@@ -308,6 +309,8 @@ class PublishService:
                 warnings += [f"gate:{s.stage_id}:{s.gate.outcome}:{r.code}:{r.case_id}" for r in s.gate.reasons]
         if plan.validation_required and (not ranks or any(r.status != "evaluated" for r in ranks)):
             warnings.append("validation:required_not_evaluated")
+        if scope := speed_scope(plan):
+            warnings.append(scope)
         warnings += estimate_check.run_notes(self._files, run_id, plan)
         if decision is not None and decision.verdict != "approved":
             warnings.append(f"approval:{decision.verdict}:{decision.decision_id}")
@@ -337,7 +340,7 @@ class PublishService:
         card_solver = next((_CARD_OUTPUTS[o] for o in plan.publish.outputs if o in _CARD_OUTPUTS), None)
         if approved is not None and card_solver is not None:
             ctx = _card_context(plan, card_solver)
-            written.append(self._exporter.write(approved, ctx, target))
+            written.append(self._exporter.write(approved, ctx, target, card_note(plan)))
         elif self._files.exists(card_rel) and self._remove is not None:
             self._remove(card_rel)   # 승인 철회(보류·반려) 뒤 이전 발행 카드 제거
         if approved is not None:

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, 
                                QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
+from ap_pkg_matfit.application.speed_scope import speed_scope
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, GUARD_GRADES, Grade, summary_text, verdict_lines
 from ap_pkg_matfit.domain.labels import APPROVAL_KO, REPORT_STATUS_KO, label
@@ -121,6 +122,10 @@ class ReportPage(QWidget):
         self.tape_warning.setWordWrap(True)
         theme.set_tone(self.tape_warning, "warning")
         self.tape_warning.setVisible(False)
+        self.speed_note = QLabel("")            # 한 속도 카드라 다른 속도에서는 맞지 않을 수 있다는 참고(`speed_scope`)
+        self.speed_note.setWordWrap(True)
+        theme.muted(self.speed_note)
+        self.speed_note.setVisible(False)
         self.canvas, self.figure = make_canvas(5, 3)
         self.overlay = OverlayChart("단계별 시험 vs 해석")
         self.stage_combo = QComboBox()
@@ -197,6 +202,7 @@ class ReportPage(QWidget):
             k.setVisible(False)
         ll.addLayout(kpis)
         ll.addWidget(self.tape_warning)
+        ll.addWidget(self.speed_note)
         ov_card, ol = theme.card(spacing=6)
         lab = QLabel("단계")
         theme.muted(lab)
@@ -323,6 +329,8 @@ class ReportPage(QWidget):
         self._validation = self._read_validation(rid)
         self.tape_warning.setText(rd.tape_warnings(self._app.project_root, rid, self._plan, rows) if tape else "")
         self.tape_warning.setVisible(bool(self.tape_warning.text()))
+        self.speed_note.setText(speed_scope(self._plan or {}))
+        self.speed_note.setVisible(bool(self.speed_note.text()))
         cur = self.stage_combo.currentText()
         self.stage_combo.clear()
         for st in (self._plan or {}).get("stages", []):

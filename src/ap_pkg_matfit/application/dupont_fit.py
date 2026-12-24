@@ -5,8 +5,9 @@
 
 - 확정값을 받는 단계(`rated`)는 고속 강도 기울기와 고속 파괴에너지를, 받지 않는 단계(정적 시험 대신 저속 케이스)는 속도 항 없이
   수직 강도와 파괴에너지 I을 본다.
-- 추정은 재료 표가 정한다: 수직 강도와 파괴에너지 I이 있으면 고정하고 고속 값 둘을, 하나라도 비어 있으면 가장 느린 케이스로 그 둘을
-  찾는다. 비어 있는 기준 속도도 함께 제안한다.
+- 추정은 재료 표가 정한다: 수직 강도와 파괴에너지 I이 있으면 고정하고 고속 값 둘을, 하나라도 비어 있으면 가장 느린 속도의 케이스로 그
+  둘을 찾는다. 비어 있는 기준 속도도 함께 제안한다. 한 속도 카드(`estimate_speed`)는 표의 값과 상관없이 그 속도의 케이스로 정적 두
+  값만, 정적 시험이 없는 속도 항까지(`estimate_rates`)는 네 값과 기준 속도를 한 번에 찾는다(§9.1).
 - 속도가 오를 때 파괴 에너지는 커지기도 줄기도 하므로 어느 쪽이든 그대로 제안한다.
 """
 from __future__ import annotations
@@ -33,7 +34,9 @@ from ap_pkg_matfit.domain.tape_frame import TapeFrame
 from ap_pkg_matfit.domain.tape_plan import ArmElastic
 from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT
 
+from .project_service import dataset_meta_path, load_observation
 from .recipe_combos import specimen_package
+from .speed_plan import SAME_SPEED
 from .tape_fit import (
     LABELS, PARAM_OF, SPREAD, TOO_FAR, CaseSenses, KeyNote, StartValue, TapeEstimate, case_curve, ready_cases,
 )
@@ -43,7 +46,7 @@ if TYPE_CHECKING:
     from ap_pkg_matfit.domain.specimens import CaseSpec
 
     from .project_service import ProjectService
-    from .recipe_links import RecipeLinkService
+    from .recipe_links import LinkEnv, RecipeLinkService
 
 FRAME = "frame"
 _PARAMS = PARAM_OF[FRAME]
@@ -289,21 +292,42 @@ class DupontFit:
 
     @staticmethod
     def estimate(cases: Sequence[FrameCase], stopped: Callable[[], bool] = lambda: False) -> TapeEstimate:
-        """케이스마다 추정해 재료 값마다 하나로 모은다. 정적 값이 비어 있으면 가장 느린 케이스만 쓴다. `stopped()`가 참이면 남은
+        """케이스마다 추정해 재료 값마다 하나로 모은다. 정적 값이 비어 있으면 가장 느린 속도의 케이스만 쓴다. `stopped()`가 참이면 남은
         케이스를 건너뛴다(결과를 버릴 때)."""
-        slow = min((c for c in cases if c.keys == STATIC), key=lambda c: c.impact.velocity_mm_s, default=None)
-        used = cases if slow is None else [slow]
-        found: list[tuple[FrameCase, ImpactEstimate]] = []
-        failed = []
-        for c in used:
-            if stopped():
-                break
-            try:
-                found.append((c, _estimated(c.impact, _filled(c), c.curve, c.keys)))
-            except MatfitError as e:
-                failed.append(f"{c.case_id}: {e.message}")
+        slow = _slowest([c for c in cases if c.keys == STATIC])
+        found, failed = _found(slow or cases, stopped)
         values, spreads = _merged(found)
-        return TapeEstimate((*values, *_reference_rates(found)), (*_notes(found, slow, len(cases)), *spreads), tuple(failed))
+        return TapeEstimate((*values, *_reference_rates(found)), (*_notes(found, slow, len(cases)), *spreads), failed)
+
+    @staticmethod
+    def estimate_speed(cases: Sequence[FrameCase], stopped: Callable[[], bool] = lambda: False) -> TapeEstimate:
+        """한 속도 카드의 시작값: 이 케이스들(같은 속도)로 속도에 따른 변화 없이 정적 두 값을 찾는다. 표에 값이 있어도 새로 찾는다."""
+        found, failed = _found([_emptied(c) for c in cases], stopped)
+        values, spreads = _merged(found)
+        notes = (f"{_names(found)}의 곡선만으로 속도에 따른 변화 없이 두 값을 찾았습니다. 다른 속도에서는 맞지 않을 수 있습니다",
+                 *spreads, *_remarks(found)) if found else ()
+        return TapeEstimate(values, notes, failed)
+
+    @staticmethod
+    def estimate_rates(cases: Sequence[FrameCase], stopped: Callable[[], bool] = lambda: False) -> TapeEstimate:
+        """속도 항까지의 시작값(정적 시험이 없을 때): 가장 느린 속도의 케이스로 정적 두 값과 기준 속도를 찾고, 그 값에 고정해 나머지
+        케이스로 고속 두 값을 찾는다. 표에 값이 있어도 새로 찾는다."""
+        slow = _slowest(cases)
+        base, failed = _found([_emptied(c) for c in slow], stopped)
+        if not base:
+            return TapeEstimate((), (), failed)
+        values, spreads = _merged(base)
+        rate, got = _slow_rate(base) or REFERENCE_RATE, {v.key.partition(".")[2]: v.value for v in values}
+        known = {**{name: got[_PARAMS[name]] for name in STATIC}, **{speed: rate for speed, _key in _SPEED_OF.values()}}
+        fast, lost = _found([replace(c, law=replace(c.law, **known)) for c in cases if c not in slow], stopped)
+        rated, more = _merged(fast)
+        rates = tuple(StartValue(f"{base[0][0].material}.{key}", rate, "", (), suggested=True,
+                                 remark="정적 값을 찾은 케이스의 테이프 속도") for _speed, key in _SPEED_OF.values())
+        notes = [f"{_names(base)}(으)로 {LABELS['coh_t0']}와 {LABELS['coh_g1c']}, 기준 속도를 찾았습니다"
+                 + (f". 그 값에 고정하고 {_names(fast)}(으)로 고속 값을 찾았습니다" if fast else "")]
+        if text := speed_text(e.judgement.curve.rate for _c, e in fast):
+            notes.append(text)
+        return TapeEstimate((*values, *rates, *rated), (*notes, *spreads, *more, *_remarks([*base, *fast])), (*failed, *lost))
 
     @staticmethod
     def law_issue(cases: Sequence[FrameCase], values: Mapping[str, float], frame: TapeFrame) -> str:
@@ -321,6 +345,50 @@ class DupontFit:
             except MatfitError as e:
                 return e.message
         return why
+
+
+def _emptied(case: FrameCase) -> FrameCase:
+    """정적 두 값을 비운 케이스: 추정이 그 둘을 찾는다."""
+    return replace(case, law=replace(case.law, strength=0.0, energy=0.0))
+
+
+def _slowest(cases: Sequence[FrameCase]) -> Sequence[FrameCase]:
+    """가장 느린 케이스와 속도가 같은(`SAME_SPEED`배 안) 케이스들."""
+    limit = SAME_SPEED * min((c.impact.velocity_mm_s for c in cases), default=0.0)
+    return [c for c in cases if c.impact.velocity_mm_s <= limit]
+
+
+def _found(cases: Iterable[FrameCase], stopped: Callable[[], bool]
+           ) -> tuple[list[tuple[FrameCase, ImpactEstimate]], tuple[str, ...]]:
+    """(케이스마다의 추정, 추정하지 못한 케이스와 이유)."""
+    found, failed = [], []
+    for c in cases:
+        if stopped():
+            break
+        try:
+            found.append((c, _estimated(c.impact, _filled(c), c.curve, c.keys)))
+        except MatfitError as e:
+            failed.append(f"{c.case_id}: {e.message}")
+    return found, tuple(failed)
+
+
+def base_rates(env: LinkEnv, cases: Iterable[CaseSpec]) -> dict[str, float]:
+    """이 케이스들로 정적 두 값을 찾는 단계의 기준 속도(`RecipeLink.base_rates`): 곡선에서 어림한 테이프 속도. 데이터가 없거나 어림할 수
+    없으면 빈 것."""
+    base, own = env.project.baseline.as_dict(), []
+    for case in cases:
+        if case.dataset_id is None or TAPE_IMPACT_LINK.linked(case) is None:
+            continue
+        try:
+            recipe, target = DupontFit._recipe(env, case), load_observation(env.files, dataset_meta_path(case.dataset_id)).target
+            if target.x_kind == AxisKind.TIME:
+                own.append(_emptied(frame_case(case, recipe.package.frame, recipe.spec, base,
+                                               np.asarray(target.x, dtype=np.float64), np.asarray(target.y, dtype=np.float64))))
+        except MatfitError:
+            continue
+    found, _failed = _found(_slowest(own), lambda: False)
+    rate = _slow_rate(found)
+    return {} if rate is None else {f"{found[0][0].material}.{key}": rate for _speed, key in _SPEED_OF.values()}
 
 
 def _barely_yields(case: ImpactCase, law: ModeLaw, found: ImpactEstimate) -> bool:
@@ -377,9 +445,17 @@ def _merged(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> tuple[tuple[St
 
 
 def _slow_rate(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> float | None:
-    """정적 값을 찾은 케이스의 테이프 속도(두 자리)."""
-    rate = next((e.judgement.curve.rate for c, e in found if c.keys == STATIC), None)
-    return None if rate is None else float(f"{rate:.2g}")
+    """정적 값을 찾은 케이스들의 테이프 속도(기하 평균, 두 자리)."""
+    rates = [r for c, e in found if c.keys == STATIC and (r := e.judgement.curve.rate) is not None]
+    return float(f"{math.exp(sum(map(math.log, rates)) / len(rates)):.2g}") if rates else None
+
+
+def _names(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> str:
+    return f"케이스 {', '.join(c.case_id for c, _e in found)}"
+
+
+def _remarks(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(c.remark for c, _e in found if c.remark))
 
 
 def _reference_rates(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> tuple[StartValue, ...]:
@@ -392,15 +468,15 @@ def _reference_rates(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> tuple
                  for speed, key in _SPEED_OF.values() if not getattr(c.law, speed) > 0)
 
 
-def _notes(found: Sequence[tuple[FrameCase, ImpactEstimate]], slow: FrameCase | None, count: int) -> tuple[str, ...]:
+def _notes(found: Sequence[tuple[FrameCase, ImpactEstimate]], slow: Sequence[FrameCase], count: int) -> tuple[str, ...]:
     """창에 보일 메모: 무엇을 고정했는지, 기준 속도, 속도 수준, 오프셋. `count` = 고른 케이스 수."""
     if not found:
         return ()
     c = found[0][0]
     out = []
-    if slow is not None:
+    if slow:
         rate = _slow_rate(found)
-        out.append(f"{LABELS['coh_t0']}나 {LABELS['coh_g1c']}이 비어 있어 " + (f"가장 느린 케이스 {slow.case_id}로 " if count > 1 else "")
+        out.append(f"{LABELS['coh_t0']}나 {LABELS['coh_g1c']}이 비어 있어 " + (f"가장 느린 케이스 {', '.join(c.case_id for c in slow)}로 " if count > len(slow) else "")
                    + "속도에 따른 변화 없이 두 값을 찾았습니다. 저장한 뒤 다시 누르면 고속 값을 찾습니다")
         if rate is not None and any(0 < getattr(c.law, speed) < rate for speed, _key in _SPEED_OF.values()):
             out.append(f"이 정적 값은 테이프 속도 약 {rate:,.0f} /s에서 잰 값인데 기준 속도가 그보다 낮아 서로 어긋납니다. "
@@ -411,7 +487,7 @@ def _notes(found: Sequence[tuple[FrameCase, ImpactEstimate]], slow: FrameCase | 
         out.append("기준 속도는 정적 시험 때 테이프가 늘어난 속도와 같은 수준이어야 합니다. 그보다 낮으면 정적 값과 어긋납니다")
     if text := speed_text(e.judgement.curve.rate for x, e in found if x.keys == RATED):
         out.append(text)
-    return (*out, *dict.fromkeys(x.remark for x, _e in found if x.remark))
+    return (*out, *_remarks(found))
 
 
 def dupont_fit_for(app: Any) -> DupontFit | None:
@@ -420,5 +496,5 @@ def dupont_fit_for(app: Any) -> DupontFit | None:
     return None if projects is None or links is None else DupontFit(projects, links)
 
 
-__all__ = ["BARELY", "EMPTY", "REFERENCE_RATE", "ROUGH", "DupontFit", "FrameCase", "dupont_fit_for", "empty_value_text",
+__all__ = ["BARELY", "EMPTY", "REFERENCE_RATE", "ROUGH", "DupontFit", "FrameCase", "base_rates", "dupont_fit_for", "empty_value_text",
            "frame_case", "is_rated", "speed_note", "speed_text"]

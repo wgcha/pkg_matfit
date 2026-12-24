@@ -20,6 +20,7 @@ from .events import MessageCode, NewEvent, RunStatus
 from .ports import Clock, ProfileCatalog, ProjectFiles, RunStore, RunUpdate
 from .recipe_compiler import RunPlan
 from .registry import Registry
+from .speed_scope import speed_scope
 
 FROZEN = "results/frozen_result.json"
 APPROVED_FILE = "publish/approved_material.json"
@@ -205,6 +206,8 @@ class ApprovalService:
         for g in (decode(GateDecision, g) for g in frozen.get("gate_decisions", [])):
             if g.outcome == "continue_with_warning":
                 out += [f"{g.stage_id}:{r.code}:{r.case_id}" for r in g.reasons]
+        if scope := speed_scope(plan):
+            out.append(scope)
         return out + list(estimate_check.run_notes(self._files, run_id, plan))
 
     def _approved_set(self, run_id: str, decision: ApprovalDecision) -> ApprovedMaterialSet:

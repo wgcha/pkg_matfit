@@ -184,6 +184,11 @@ class RecipeLink:
         종료 시간을 직접 정한 케이스에서는 `auto_velocity`인 연결만 부른다(그 시간에 맞는 속도를 구한다)."""
         return None
 
+    def base_rates(self, env: LinkEnv, cases: Sequence[CaseSpec]) -> Mapping[str, float]:
+        """이 케이스들로 정적 값을 찾는 단계의 확정값을 받아 속도 항을 찾을 때, 그 정적 값이 해당하는 기준 속도 {재료 값 `<재료>.<이름>`:
+        값}. 빈 것 = 정할 수 없으니 재료 표의 값을 그대로 쓴다."""
+        return {}
+
     def rank_group(self, snapshot: Any) -> str:
         """검증 순위에서 서로 견줄 수 있는 케이스끼리의 묶음 이름. ""이면 시험 하나가 한 묶음."""
         return ""
