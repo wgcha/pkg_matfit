@@ -20,6 +20,7 @@ from ap_pkg_matfit.domain.curves import (
     compute_instrument_qc, detect_failure,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.geometry import is_compression, is_specimen
 from ap_pkg_matfit.domain.geometry import (
     PackageSpec, is_tape, material_modes, package_test_issue, tape_material_of, validate_package, validate_setup,
 )
@@ -164,19 +165,19 @@ def check_package_slot(old: PackageSpec | None, package: PackageSpec, *, allow_d
     """`old`(그 ID로 저장된 PKG·시편, 없으면 None) 자리에 `package`를 저장할 수 없으면 INVALID_INPUT(`update_package`의 규칙).
     저장 전에 파일을 먼저 쓰는 쪽(`package_import`)은 쓰기 전에 부른다."""
     if not package.package_id.strip():
-        what = "시편" if is_tape(package) else "PKG"
+        what = "시편" if is_specimen(package) else "PKG"
         raise _invalid(f"{what} ID가 비어 있습니다 — ID를 정한 뒤 저장하세요", "package.package_id")
-    if old is not None and is_tape(old) != is_tape(package):
-        raise _invalid(f"{package.package_id}는 이미 {'테이프 시편이' if is_tape(old) else 'PKG가'} 쓰는 ID입니다 — "
-                       "다른 ID를 쓰세요", "package.package_id")
-    if old is not None and old.blocks and not package.blocks and not allow_drop_blocks and not is_tape(package):
+    if old is not None and (is_tape(old), is_compression(old)) != (is_tape(package), is_compression(package)):
+        who = "테이프 시편이" if is_tape(old) else "압축 시편이" if is_compression(old) else "PKG가"
+        raise _invalid(f"{package.package_id}는 이미 {who} 쓰는 ID입니다 — 다른 ID를 쓰세요", "package.package_id")
+    if old is not None and old.blocks and not package.blocks and not allow_drop_blocks and not is_specimen(package):
         # 블록 정보가 몰래 사라지지 않게 막는다(블록을 지우는 것은 PKG 탭 편집기의 블록 수 1 저장만). 시편에는 블록이 없어
         # 파일에 섞여 있던 블록 정보는 저장할 때 지운다
         raise _invalid(f"블록 적층 PKG {package.package_id}는 블록 정보 없이 저장할 수 없다(블록 "
                        f"{len(old.blocks)}개가 사라진다) — 시편 설계 탭에서 복합재(블록) 수를 1로 줄여 저장한다",
                        "package.blocks")
     if old is None and len(package.package_id) > MAX_NEW_PACKAGE_ID:
-        raise _invalid(f"새 {'시편' if is_tape(package) else 'PKG'} ID {package.package_id!r}는 {MAX_NEW_PACKAGE_ID}자 "
+        raise _invalid(f"새 {'시편' if is_specimen(package) else 'PKG'} ID {package.package_id!r}는 {MAX_NEW_PACKAGE_ID}자 "
                        f"이하여야 한다({len(package.package_id)}자) — 시험 모델 이름 규칙", "package.package_id")
 
 
@@ -885,7 +886,7 @@ class ProjectService:
         `MAX_NEW_PACKAGE_ID`자 이하(조합 ID 규칙, 단계 17) — 이미 있는 PKG는 그대로 허용. 테이프 시편(단계 27 T2-1)도
         여기로 저장한다: 재료카드를 쓸 수 없는 재료 이름과, PKG와 테이프 시편이 서로의 ID를 덮는 저장은 거절한다. 빈 ID는
         거절한다. `names_blank` = 예전에 ID 없이 저장된 PKG에 ID를 정하는 저장: 그 PKG를 대신하고 시편 연결도 옮긴다."""
-        what = "시편" if is_tape(package) else "PKG"
+        what = "시편" if is_specimen(package) else "PKG"
         issues: list[Issue] = list(validate_package(package))
         try:
             material_modes(package)
@@ -917,20 +918,23 @@ class ProjectService:
         return self._mutate(fn)
 
     def delete_package(self, package_id: str) -> ProjectManifest:
-        """테이프 시편 삭제(단계 27 T2-1). PKG는 지우지 않는다(INVALID_INPUT). 케이스가 쓰는 시편이면 케이스 이름과 함께
+        """테이프·압축 시편 삭제(단계 27 T2-1, 단계 29). PKG는 지우지 않는다(INVALID_INPUT). 케이스가 쓰는 시편이면 케이스 이름과 함께
         거절하고, 대상으로 켠 시험 레시피가 있어도 그 이름과 함께 거절한다(지우면 레시피가 없는 시편을 가리킨다).
         케이스가 쓰지 않는 시편 연결(`specimens`)은 함께 지우고, 재료 기준값·탐색 범위·카드 연결은 남긴다."""
         def fn(m: ProjectManifest) -> ProjectManifest:
             pkg = m.package(package_id)
             if pkg is None:
                 raise MatfitError(ErrorCode.NOT_FOUND, f"시편을 찾을 수 없습니다: {package_id}")
-            if not is_tape(pkg):
+            if not is_specimen(pkg):
                 raise _invalid(f"{package_id}는 테이프 시편이 아니어서 지울 수 없습니다", "package_id")
             linked = {s.specimen_id for s in m.specimens if s.package_id == package_id}
             used = [c.case_id for c in m.cases if c.specimen_id in linked]
             if used:
                 raise _invalid(f"시편 {package_id}를 쓰는 케이스가 있어 지울 수 없습니다: {', '.join(used)}", "package_id")
             methods = self._methods_for(pkg) if callable(self._methods_for) else ()
+            if methods and is_compression(pkg):
+                raise _invalid(f"시편 {package_id}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {', '.join(methods)}. "
+                               "압축 탭의 대상 시편에서 먼저 끄세요", "package_id")
             if methods:
                 tab = "테이프 정적" if pkg.frame is None else "테이프 고속"
                 raise _invalid(f"시편 {package_id}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {', '.join(methods)}. "
@@ -1254,7 +1258,7 @@ class ProjectService:
         specs = self.material_specs()
         mats: set[str] = set()
         modes: dict[str, str] = {}
-        pkgs = tuple(p for p in m.packages if not is_tape(p))
+        pkgs = tuple(p for p in m.packages if not is_specimen(p))
         if package_id is not None and m.package(package_id) is not None:
             pkgs = (m.package(package_id),)  # type: ignore[assignment]
         for p in pkgs:

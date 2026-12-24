@@ -33,6 +33,7 @@ from ap_pkg_matfit.application.publish_service import PublishService
 from ap_pkg_matfit.application.registry import Registry
 from ap_pkg_matfit.application.bend_recipes import BEND_LINK, BendRecipeService
 from ap_pkg_matfit.application.cohesive_check import CohesiveCheckService
+from ap_pkg_matfit.application.compression_recipes import COMPRESSION_LINK, CompressionRecipeService
 from ap_pkg_matfit.application.material_card_library import MaterialCardLibrary
 from ap_pkg_matfit.application.recipe_library import RecipeLibraryService
 from ap_pkg_matfit.application.recipe_library_store import LOCK_REL as RECIPE_LIBRARY_LOCK_REL
@@ -91,6 +92,7 @@ from ap_pkg_matfit.plugins.optimizers.adaptive_lhs import AdaptiveLhs3Factory
 from ap_pkg_matfit.plugins.optimizers.lhs_search import LhsSearchFactory
 from ap_pkg_matfit.plugins.test_types.chit_impact import ChitImpact
 from ap_pkg_matfit.plugins.test_types.compact_impact import CompactImpact
+from ap_pkg_matfit.plugins.test_types.compression_static import CompressionStatic
 from ap_pkg_matfit.plugins.test_types.four_point import FourPointBending
 from ap_pkg_matfit.plugins.test_types.tape_impact import TapeImpact
 from ap_pkg_matfit.plugins.test_types.tape_static import TapeStatic
@@ -177,6 +179,8 @@ def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, c
     if TEST_KINDS.get(TapeImpact.test_ref) is not None:         # 설명서가 켜졌을 때만(단계 28 B5가 내장 목록에 넣는다)
         _register_test(reg, TapeImpact())
     reg.register("material", PlasticErosion.model_ref, PlasticErosion())
+    if TEST_KINDS.get(CompressionStatic.test_ref) is not None:   # 설명서가 켜졌을 때만(단계 29 C3 전에는 시험 고정 장치)
+        _register_test(reg, CompressionStatic())
     reg.register("optimizer", LhsSearchFactory.optimizer_ref, LhsSearchFactory())
     reg.register("optimizer", AdaptiveLhsFactory.optimizer_ref, AdaptiveLhsFactory())
     reg.register("optimizer", AdaptiveLhs2Factory.optimizer_ref, AdaptiveLhs2Factory())
@@ -309,6 +313,9 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     bend_recipes = BendRecipeService(files, registry, projects, catalog)   # catalog: 방법 메쉬 설정(단계 18)
     links.attach(BEND_LINK.kind, bend_recipes)
     projects.attach_method_friction(bend_recipes.follow_case_friction)   # 조건 케이스 마찰 → 방법(단계 18 D2, E 전까지)
+    compression_recipes = CompressionRecipeService(files, projects)      # 압축 시험 레시피(단계 29)
+    compression_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(COMPRESSION_LINK.plan_field), rid))
+    links.attach(COMPRESSION_LINK.kind, compression_recipes)
     # 시험 레시피 전역 라이브러리(단계 25): 시험기 라이브러리와 같은 루트. 확정 서비스는 links에서 찾는다
     recipe_library = RecipeLibraryService(_recipe_library_store(library_files, ov.lock_label, clock), links, rigs,
                                           projects)
@@ -580,6 +587,7 @@ def build_v2_check(root: Path, library_root: Path | None = None) -> V2Check:
         TAPE_IMPACT_LINK.kind: tape_impact})
     bend = BendRecipeService(files, registry, projects, catalog)
     links.attach(BEND_LINK.kind, bend)
+    links.attach(COMPRESSION_LINK.kind, CompressionRecipeService(files, projects))
     return V2Check(projects, links, bend, rig_recipes)
 
 

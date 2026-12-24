@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from .geometry import PackageSpec, is_imported, is_tape
+from .compression_spec import SHAPE_SIZES
+from .geometry import is_compression
 from .hashing import OMIT_DEFAULT, content_hash, to_jsonable
 from .mesh import CheckResult
 from .rig import IdUse, ImpactAxis, RigConfig, RigPart, Vec3
@@ -239,7 +241,8 @@ class ChitAssembly:
 def package_geometry_hash(pkg: PackageSpec) -> str:
     """패키지 형상 해시. material_model(재료 모드)은 넣지 않는다 — material.k만 바꾸기 때문.
     imported(단계 9)는 원본 sha·연결·장착면·배치·파생 치수(계약 stage9 §1.3-4). layered 식은 바이트 그대로.
-    테이프 시편(단계 27 T2-1, 듀폰 프레임은 단계 28)은 시편 치수·종류·재료 이름이다(파생 층은 넣지 않는다)."""
+    테이프 시편(단계 27 T2-1, 듀폰 프레임은 단계 28)은 시편 치수·종류·재료 이름이다(파생 층은 넣지 않는다).
+    압축 시편(단계 29)도 같은 규칙."""
     c, f = pkg.tape, pkg.frame
     if is_tape(pkg) and c is not None:
         return content_hash({"kind": "tape", "tape": {
@@ -249,6 +252,11 @@ def package_geometry_hash(pkg: PackageSpec) -> str:
         return content_hash({"kind": "tape", "frame": {
             "tape_material": f.tape_material, "panel_material": f.panel_material,
             **{name: float(getattr(f, name)) for name, *_ in FRAME_SIZES}}})
+    sp = pkg.compression
+    if is_compression(pkg) and sp is not None:   # 압축 시편(단계 29): 모양·재료·그 모양이 쓰는 치수만
+        return content_hash({"kind": "compression", "compression": {
+            "shape": sp.shape, "material": sp.material,
+            **{name: float(getattr(sp, name)) for name in SHAPE_SIZES.get(sp.shape, ())}}})
     imp = pkg.imported
     if is_imported(pkg) and imp is not None:
         return content_hash({
