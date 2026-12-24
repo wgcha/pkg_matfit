@@ -52,6 +52,7 @@ _ENERGIES = ("energy", "energy_inf")
 REFERENCE_RATE = 2.0                   # 비어 있는 기준 속도의 출발값 1/s(정적 시험의 속도 수준)
 EMPTY = "값이나 기준 속도가 비어 있어 판정하지 못함. 시편 설계 탭의 [초기값 추정]으로 먼저 넣으세요"
 ROUGH = "해석과 속도를 정하는 시점이 다를 수 있어 어림값입니다. 피팅의 시작값으로만 쓰세요"
+BARELY = "수직 강도에 닿지 않는 테이프와 하중이 거의 같아 실제 값이 더 클 수 있습니다. 팁의 속도나 질량을 올리세요"
 _WORDS = (("고속 파괴 에너지", LABELS["coh_g1c_inf"]), ("파괴 에너지", LABELS["coh_g1c"]), ("최대 응력", LABELS["coh_t0"]))
 _NEEDS = {"static_e": "탄성계수가", "nu": "푸아송비가", "rho": "밀도가"}
 _TAPE_NEEDS = {**_NEEDS, "coh_t0": "수직 강도가", "coh_s0": "전단 강도가", "coh_g1c": "파괴에너지 I이",
@@ -139,6 +140,14 @@ def _judged(case: ImpactCase, law: ModeLaw, rated: bool) -> ImpactJudgement:
 def _estimated(case: ImpactCase, law: ModeLaw, curve: tuple[bytes, bytes], keys: tuple[str, ...]) -> ImpactEstimate:
     t, f = (np.frombuffer(b) for b in curve)
     return estimate(case, law, t, f, keys)
+
+
+def _filled(case: FrameCase) -> ModeLaw:
+    """추정에 넣는 법칙: 비어 있는 기준 속도는 제안할 값으로, 정적 값을 맞출 때는 그 자리만 채운다."""
+    law = case.law
+    if case.keys == STATIC:
+        law = ModeLaw(law.modulus, 1.0, 1.0, law.fg)
+    return replace(law, **{speed: REFERENCE_RATE for speed, _key in _SPEED_OF.values() if not getattr(law, speed) > 0})
 
 
 def _words(text: str) -> str:
@@ -293,13 +302,8 @@ class DupontFit:
         for c in used:
             if stopped():
                 break
-            law = c.law
-            for speed, _key in _SPEED_OF.values():
-                law = law if getattr(law, speed) > 0 else replace(law, **{speed: REFERENCE_RATE})
-            if c.keys == STATIC:
-                law = ModeLaw(law.modulus, 1.0, 1.0, law.fg)          # 맞출 값의 자리만 채운다
             try:
-                found.append((c, _estimated(c.impact, law, c.curve, c.keys)))
+                found.append((c, _estimated(c.impact, _filled(c), c.curve, c.keys)))
             except MatfitError as e:
                 failed.append(f"{c.case_id}: {e.message}")
         values = _merged(found)
@@ -323,13 +327,22 @@ class DupontFit:
         return why
 
 
-def _quality(found: ImpactEstimate, name: str) -> int:
+def _barely_yields(case: ImpactCase, law: ModeLaw, found: ImpactEstimate) -> bool:
+    """맞춘 곡선이 수직 강도에 닿지 않는 테이프의 곡선과 맞춤 오차 안에서 같은가. 그러면 실제 강도가 얼마나 더 큰지 알 수 없다."""
+    law = replace(law, **dict(found.values))
+    never = _curve(case, replace(law, strength_rate=100 * law.strength), True)     # 속도를 더한 강도에 닿을 수 없다
+    at, curve = never.time, found.judgement.curve
+    gap = np.interp(at, curve.time, curve.force) - never.force
+    return bool(math.sqrt((gap ** 2).mean()) <= found.error * curve.force.max())
+
+
+def _quality(case: FrameCase, found: ImpactEstimate, name: str) -> int:
     """평균에 쓸 순서(작을수록 먼저). 0 = 믿을 만함, 1 = 파괴 에너지는 테이프가 떨어지지 않은 곡선(실제의 몇 분의 1로 나와도 곡선이
-    맞는다), 강도는 다른 값과 나뉘지 않은 곡선에서 나온 값, 2 = 곡선이 잘 맞지 않음, 3 = 정하기 어려움."""
+    맞는다), 강도는 다른 값과 나뉘지 않은 곡선에서 나온 값, 2 = 곡선이 잘 맞지 않거나 강도에 겨우 닿음, 3 = 정하기 어려움."""
     levels = dict(found.judgement.levels)
     if levels[name] == "no":
         return 3
-    if found.reference_only:
+    if found.reference_only or name not in _ENERGIES and _barely_yields(case.impact, _filled(case), found):
         return 2
     return int(found.judgement.curve.break_time is None if name in _ENERGIES else "no" in levels.values())
 
@@ -340,7 +353,7 @@ def _merged(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> tuple[StartVal
     rows: dict[str, list[tuple[int, str, float, str, ImpactEstimate]]] = {}
     for c, e in found:
         for name, value in e.values:
-            rows.setdefault(f"{c.material}.{_PARAMS[name]}", []).append((_quality(e, name), c.case_id, value, name, e))
+            rows.setdefault(f"{c.material}.{_PARAMS[name]}", []).append((_quality(c, e, name), c.case_id, value, name, e))
     out = []
     for key, items in rows.items():
         best = min(r[0] for r in items)
@@ -351,7 +364,9 @@ def _merged(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> tuple[StartVal
         reason = why if best == 3 else f"케이스마다 {spread:.1f}배 다름" if spread > TOO_FAR else ""
         intact = best == 1 and name in _ENERGIES              # 테이프가 떨어진 케이스가 없다
         caution = ""
-        if not reason and best == 2:
+        if not reason and best == 2 and not any(r[4].reference_only for r in good):
+            caution = BARELY
+        elif not reason and best == 2:
             caution = f"계산 곡선이 측정 곡선과 최대 하중의 {100 * max(r[4].error for r in good):.0f} %만큼 달라 참고용"
         elif not reason and all(dict(r[4].judgement.levels)[name] == "caution" for r in good):
             caution = why
@@ -413,5 +428,5 @@ def dupont_fit_for(app: Any) -> DupontFit | None:
     return None if projects is None or links is None else DupontFit(projects, links)
 
 
-__all__ = ["EMPTY", "REFERENCE_RATE", "ROUGH", "DupontFit", "FrameCase", "dupont_fit_for", "empty_value_text", "is_rated",
+__all__ = ["BARELY", "EMPTY", "REFERENCE_RATE", "ROUGH", "DupontFit", "FrameCase", "dupont_fit_for", "empty_value_text", "is_rated",
            "speed_note", "speed_text", "tape_rate"]

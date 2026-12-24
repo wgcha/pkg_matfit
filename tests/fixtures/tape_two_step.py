@@ -33,6 +33,7 @@ from tests.fixtures.tape_impact import ImpactProject
 DCB, FRAME = "dcb", "frame"                                 # 시편 ID
 DCB_CASE, DCB_END = "dcb_1", 6.0                           # DCB 케이스와 데이터 끝 변위 mm
 SPEEDS = {"imp_2": 2000.0, "imp_3": 3000.0}                 # 프레임 케이스 → 팁 속도 mm/s
+MASS = dict(TAPE_IMPACT.load_defaults)["mass"]
 STATIC_METHOD, IMPACT_METHOD = "tape_std", "dupont_std"
 STATIC_KEYS, RATE_KEYS = ("tape.coh_t0", "tape.coh_g1c"), ("tape.coh_t1", "tape.coh_g1c_inf")
 RECIPE = "recipes/two_step.yaml"
@@ -64,11 +65,10 @@ def static_curve(truth: Mapping[str, float]) -> tuple[np.ndarray, np.ndarray]:
     return c.displacement, c.force
 
 
-def impact_curve(truth: Mapping[str, float], velocity: float, *, rated: bool = True, metal: str = "panel",
+def impact_curve(truth: Mapping[str, float], velocity: float, *, rated: bool = True, mass: float = MASS,
                  end_time: float = 4.0e-4) -> tuple[np.ndarray, np.ndarray]:
-    frame = coupons(metal)[1].frame
+    frame = coupons()[1].frame
     panel, law = frame_laws(frame, _fields(truth, "dynamic"))
-    mass = dict(TAPE_IMPACT.load_defaults)["mass"]
     c = simulate(case_of(frame, default_spec(), panel, velocity, mass, end_time), law.mode1, rated=rated)
     t = np.linspace(0.0, end_time, 401)
     return t, np.interp(t, c.time, c.force)
@@ -147,5 +147,5 @@ publish:
     return RECIPE
 
 
-__all__ = ["DCB", "DCB_CASE", "FRAME", "GROWS", "METALS", "RATE_KEYS", "RECIPE", "SHRINKS", "SPEEDS", "STATIC_KEYS", "coupons",
-           "impact_curve", "make_two_step_project", "register", "static_curve", "write_two_step"]
+__all__ = ["DCB", "DCB_CASE", "FRAME", "GROWS", "IMPACT_METHOD", "METALS", "RATE_KEYS", "RECIPE", "SHRINKS", "SPEEDS",
+           "STATIC_KEYS", "coupons", "impact_curve", "make_two_step_project", "register", "static_curve", "write_two_step"]
