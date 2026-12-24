@@ -30,7 +30,7 @@ from tests.fixtures.tape_impact import (
 CHECK = "imp_check"                                     # 검증 역할 케이스
 RATE_FIELDS = ("t1", "s1", "g1c_inf", "g2c_inf", "edot_t", "edot_s", "edot_g1", "edot_g2")
 TABLE = {**BASELINE, "tape.coh_t0": 4.8, "tape.coh_g1c": 0.24}         # 3 m/s에서의 값 가까이에서 시작한다
-SCOPE = "이 카드는 팁 속도 3 m/s 곡선만으로 맞췄고 속도 항이 없습니다. 다른 속도에서는 맞지 않을 수 있습니다"
+SCOPE = "이 카드는 시험 속도 3 m/s 곡선만으로 맞췄고 속도 항이 없습니다. 다른 속도에서는 맞지 않을 수 있습니다"
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -111,7 +111,7 @@ def test_mixed_speeds_are_told(one):
     write_impact_recipe(one.root, [stage_text("card", ["imp_a", "imp_b"], STATIC_KEYS)])
     plan, warnings = compiled(one.app)
     assert any(w.startswith("속도가 다른 곡선(2, 3 m/s)을 속도 항 없이 함께 맞춥니다") for w in warnings), warnings
-    assert "팁 속도 2, 3 m/s 곡선만으로" in speed_scope(plan)
+    assert "시험 속도 2, 3 m/s 곡선만으로" in speed_scope(plan)
 
 
 def test_the_slow_stage_sets_the_reference_rate(one):

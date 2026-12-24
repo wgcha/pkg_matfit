@@ -83,8 +83,25 @@ def test_the_slowest_speed_becomes_the_base_and_leaves_again():
     assert (fast.stage_id, fast.cases, fast.material_keys) == ("fast", ("f2", "f3"), ("tape.coh_t1", "tape.coh_g1c_inf"))
     assert fast.lock_from == f"{base.stage_id}.{base.lock_output}" and held == () and "new_static(f1)" in note
     back, held, note = _pick(rows, project, "3 m/s")
-    assert back == start and held == (base,) and "단계 new_static을(를) 계획에서 뺐습니다" in note
+    assert back == start and held == (base,) and note.startswith("계획에서 뺀 단계: new_static. ")
     assert _pick(back, project, SP.RATES, held)[:2] == (rows, ())
+
+
+def test_the_first_estimate_follows_the_saved_plans():
+    """속도 항까지인 계획이 하나라도 있으면 속도 항까지, 아니면 최근 계획의 속도, 없으면 가장 빠른 속도(정적 데이터가 있어도)."""
+    project = _project(DCB, *SPEEDS)
+    choices = SP.speed_choices(project, FAST)
+    one = {c: [_new_row(FAST, (c,), "static")] for c in ("f1", "f2")}
+    linked = [replace(_new_row(FAST, ("f2", "f3"), "dynamic"), lock_from="a.b")]
+    mixed = [_new_row(FAST, ("f1", "f3"), "static")]
+
+    def first(*plans, found=choices):
+        return SP.first_choice(found, plans, project, FAST).text
+    assert first() == first([_new_row(STATIC, ("dcb",), "static")]) == first(mixed) == "한 속도 카드 · 3 m/s"
+    assert (first(one["f1"], one["f2"]), first(mixed, one["f2"], one["f1"])) == ("한 속도 카드 · 1 m/s", "한 속도 카드 · 2 m/s")
+    assert first(one["f1"], linked) == "속도 항까지 · 1, 2, 3 m/s"
+    alone = SP.speed_choices(_project(SPEEDS[0]), FAST)                                             # 속도 항까지를 고를 수 없는 창
+    assert first(linked, one["f2"], found=alone) == "한 속도 카드 · 1 m/s"
 
 
 def test_the_static_stage_leaves_and_comes_back():
@@ -93,7 +110,7 @@ def test_the_static_stage_leaves_and_comes_back():
     fast = replace(_new_row(FAST, ("f2", "f3"), "dynamic"), stage_id="fast", lock_from="tape_fit.tape_properties")
     rows, held, note = _pick((static, fast), project, "2 m/s")
     assert [r.stage_id for r in rows] == ["fast"] and held == (static,)
-    assert note.startswith("정적 단계 tape_fit을(를) 계획에서 뺐습니다")
+    assert note.startswith("계획에서 뺀 정적 단계: tape_fit. ")
     rows, held, _ = _pick(rows, project, "3 m/s", held)                                            # 속도만 바꿔도 빼 둔 단계는 남는다
     assert _pick(rows, project, SP.RATES, held)[:2] == ((static, fast), ())
     made, _, _ = _pick(rows, project, SP.RATES)                                                     # 저장한 뒤: 정적 데이터로 새로 만든다

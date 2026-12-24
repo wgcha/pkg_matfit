@@ -71,6 +71,7 @@ class TestKind:
     unseen_keys: tuple[str, ...] = ()                 # 이 시험의 곡선에 나타나지 않아 찾을 수 없는 재료 값(후보로 고르면 컴파일 오류)
     unseen_reason: str = ""                           # 그 까닭과 고치는 방법(사용자 글)
     rate_params: tuple[str, ...] = ()                 # rate_by_stage: 속도에 따른 변화를 적는 재료 값. 한 속도 카드는 이 값을 쓰지 않는다
+    speed_values: tuple[str, str] = ("", "")          # rate_by_stage: 속도 고르기의 설명에 적는 (한 속도에서 정하는 것, 속도 항까지에서 더 찾는 것)
 
     @property
     def family(self) -> str:
@@ -236,6 +237,7 @@ TAPE_IMPACT = TestKind(
     unseen_reason="테이프를 두께 방향으로만 당기는 시험이라 전단 값은 찾을 수 없습니다 — 후보에서 빼세요(정적 전단 값은 테이프 "
                   "정적 시험의 ENF로 찾습니다)",
     rate_params=("coh_t1", "coh_s1", "coh_g1c_inf", "coh_g2c_inf", "coh_edot_t", "coh_edot_s", "coh_edot_g1", "coh_edot_g2"),
+    speed_values=("수직 강도와 파괴 에너지", "속도에 따른 강도·파괴 에너지"),
 )
 
 BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT, TAPE_STATIC, TAPE_IMPACT)

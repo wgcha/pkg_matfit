@@ -229,6 +229,12 @@ def _tension(**kw) -> TestKind:
     return TestKind(**base)  # type: ignore[arg-type]
 
 
+def test_a_test_with_a_speed_choice_names_what_it_finds():
+    """속도 고르기의 설명은 공용 문장에 이 이름을 넣어 만든다(`speed_plan.choice_note`)."""
+    for k in TEST_KINDS.all():
+        assert [bool(v) for v in k.speed_values] == [k.rate_by_stage] * 2, k.test_id
+
+
 def test_catalog_register_rules():
     cat = TestKindCatalog(BUILTIN_TEST_KINDS)
     cat.register(BUILTIN_TEST_KINDS[0])                     # 같은 설명서 다시 등록 = 그대로

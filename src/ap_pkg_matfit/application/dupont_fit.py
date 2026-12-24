@@ -36,7 +36,7 @@ from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC
 
 from .project_service import dataset_meta_path, load_observation
 from .recipe_combos import specimen_package
-from .speed_plan import SAME_SPEED, SpeedChoice, default_speed, speed_choices
+from .speed_plan import SAME_SPEED, SpeedChoice, first_choice, saved_stages, speed_choices
 from .tape_fit import (
     LABELS, PARAM_OF, SPREAD, TOO_FAR, CaseSenses, KeyNote, StartValue, TapeEstimate, case_curve, ready_cases,
 )
@@ -295,15 +295,12 @@ class DupontFit:
         return any(c.test_id == TAPE_STATIC.test_id and c.role == "fit" and c.dataset_id for c in self._projects.load().cases)
 
     def speed_choices(self, cases: Sequence[FrameCase]) -> tuple[tuple[SpeedChoice, ...], SpeedChoice]:
-        """([초기값 추정] 창에서 고를 수 있는 것, 처음 고르는 것). 이 케이스들로 만든 4번 탭과 같은 목록이고, 처음은 정적 시험이 있으면
-        속도 항까지, 없으면 한 속도 카드다(§9.1)."""
+        """([초기값 추정] 창에서 고를 수 있는 것, 처음 고르는 것). 이 케이스들로 만든 4번 탭과 같은 목록이고, 처음은 저장된 계획을
+        따른다(`speed_plan.first_choice`)."""
         m, own = self._projects.load(), {c.case_id for c in cases}
         choices = speed_choices(replace(m, cases=tuple(c for c in m.cases if c.test_id != TAPE_IMPACT.test_id or c.case_id in own)),
                                 TAPE_IMPACT.test_id)
-        if self.has_static():
-            return choices, choices[-1]
-        first = default_speed([c.group for c in choices if c.group is not None])
-        return choices, next(c for c in choices if c.group == first)
+        return choices, first_choice(choices, saved_stages(self._projects.recipe_texts()), m, TAPE_IMPACT.test_id)
 
     def estimate_for(self, choice: SpeedChoice, cases: Sequence[FrameCase], stopped: Callable[[], bool] = lambda: False
                      ) -> TapeEstimate:

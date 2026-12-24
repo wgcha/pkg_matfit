@@ -46,9 +46,34 @@ def test_the_window_starts_with_one_speed_and_can_find_the_rates_at_once(app, ma
     assert s.table.cell_text("tape", "coh_edot_t") == "350"
 
 
+def test_the_window_starts_as_the_saved_plan_says(tmp_path, make_window, pump):
+    """정적 데이터가 있어도 저장된 계획을 따른다. 계획이 없거나 읽지 못하면 가장 빠른 속도의 한 속도 카드다."""
+    app = build_app(tmp_path / "p", "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
+    pt.create_project(app.project_service, "tape_static_fast", "demo", "Demo", links=app.recipe_links)
+    s = Screen(app, make_window(app), pump)
+    assert s.editor.select_kind(FRAME)
+    seen = []
+
+    def first():
+        s.estimate(lambda dlg: seen.append(dlg.speed_combo.currentText()), wait=False)
+        return seen[-1]
+    plan = tmp_path / "p" / "recipes" / "tape_static_fast.yaml"
+    linked = plan.read_text(encoding="utf-8")
+    assert first() == "속도 항까지 · 2, 3 m/s"
+    head, _, fast = linked.partition("  - id: tape_fit\n")
+    fast = "  - id: fast_fit\n" + fast.partition("  - id: fast_fit\n")[2]
+    plan.write_text(head + fast.replace("    lock_from: tape_fit.tape_properties\n", "").replace("[frame_2, frame_3]", "[frame_2]"),
+                    encoding="utf-8")
+    assert first() == "한 속도 카드 · 2 m/s"
+    (plan.parent / "broken.yaml").write_bytes(b"stages: [\xff")
+    (plan.parent / "torn.yaml").write_text("stages: [", encoding="utf-8")
+    plan.write_text("- 1\n", encoding="utf-8")
+    assert first() == "한 속도 카드 · 3 m/s"
+
+
 def test_the_results_tab_says_the_card_is_for_one_speed(app, make_window):
     rid = submit_and_run(app, "recipes/tape_fast.yaml")
     page = make_window(app).pages["report"]
     page.set_run(rid)
-    assert page.speed_note.isVisibleTo(page) and "팁 속도 3 m/s 곡선만으로" in page.speed_note.text()
+    assert page.speed_note.isVisibleTo(page) and "시험 속도 3 m/s 곡선만으로" in page.speed_note.text()
     assert not page.tape_warning.isVisibleTo(page)                       # 참고일 뿐 경고가 아니다

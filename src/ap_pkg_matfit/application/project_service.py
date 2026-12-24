@@ -1082,18 +1082,20 @@ class ProjectService:
         return self._chit
 
     def project_tests(self) -> tuple[str, ...]:
-        """2. 모델에 보일 시험 탭(`infer_tests`). 레시피는 `recipes/*.yaml`(`_`로 시작하는 임시 파일 제외)."""
-        m = self.load()
+        """2. 모델에 보일 시험 탭(`infer_tests`)."""
+        return infer_tests(self.load(), self.recipe_texts())
+
+    def recipe_texts(self) -> tuple[str, ...]:
+        """저장된 계획 `recipes/*.yaml`의 글(최근에 저장한 것부터). `_`로 시작하는 임시 파일과 읽지 못하는 파일은 뺀다."""
         root = getattr(self._files, "root", None)
-        texts: list[str] = []
-        if root is not None and (Path(root) / "recipes").is_dir():
-            for p in sorted((Path(root) / "recipes").glob("*.yaml")):
-                if not p.name.startswith("_"):
-                    try:
-                        texts.append(p.read_text(encoding="utf-8"))
-                    except OSError:
-                        pass
-        return infer_tests(m, texts)
+        found: list[tuple[int, str, str]] = []
+        for p in (Path(root) / "recipes").glob("*.yaml") if root is not None else ():
+            if not p.name.startswith("_"):
+                try:
+                    found.append((-p.stat().st_mtime_ns, p.name, p.read_text(encoding="utf-8")))
+                except (OSError, UnicodeDecodeError):
+                    pass
+        return tuple(text for _age, _name, text in sorted(found))
 
     def enable_test(self, key: str) -> ProjectManifest:
         """[+ 시험]: 시험 탭을 켠다(케이스·레시피는 만들지 않는다)."""

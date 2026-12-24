@@ -50,7 +50,7 @@ def _speeds(plan: Any) -> str:
 def speed_scope(plan: Any) -> str:
     """이 카드를 어느 속도에서 쓸 수 있는지 알리는 글. 한 속도 계획이 아니면 ""."""
     speeds = _speeds(plan)
-    return speeds and f"이 카드는 팁 속도 {speeds} 곡선만으로 맞췄고 속도 항이 없습니다. 다른 속도에서는 맞지 않을 수 있습니다"
+    return speeds and f"이 카드는 시험 속도 {speeds} 곡선만으로 맞췄고 속도 항이 없습니다. 다른 속도에서는 맞지 않을 수 있습니다"
 
 
 def card_note(plan: Any) -> str:

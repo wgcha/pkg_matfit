@@ -28,7 +28,7 @@ from ap_pkg_matfit.application.fit_advisor import advisor_for
 from ap_pkg_matfit.application.plan_builder import fit_cases, new_plan_path, plan_head, plan_id, plan_target
 from ap_pkg_matfit.application.recipe_combos import specimen_package
 from ap_pkg_matfit.application.run_service import RunRequest
-from ap_pkg_matfit.application.speed_plan import SpeedChoice, choose_speed, current_choice, speed_choices
+from ap_pkg_matfit.application.speed_plan import SpeedChoice, choice_note, choose_speed, current_choice, speed_choices
 from ap_pkg_matfit.application.tape_fit import tape_fit_for
 from ap_pkg_matfit.domain.errors import Issue
 from ap_pkg_matfit.domain.geometry import FRAME_TEST, TAPE_TESTS, is_tape, mixed_plan_text, package_test_issue
@@ -65,10 +65,7 @@ _YIELD_NOTE = re.compile(r"케이스 (\S+): 판의 최대 응력이 약 (\d+) MP
 RUN_BLOCKED = ("검사 오류가 있어 실행하지 않았습니다. 아래 '검사'의 문제를 고친 뒤 다시 누르세요.",
                "선택 단계에 검사 오류가 있어 실행하지 않았습니다")          # [이 계획으로 실행], [선택 단계만 실행]
 SPLIT_HOW = "한 종류의 단계만 남기고 저장 경로를 새 이름으로 바꿔 저장하면 됩니다."      # PKG 시험과 테이프 시험을 나누는 방법
-# 속도 고르기 칸(`speed_plan`)의 설명 한 줄: 한 속도 카드, 속도 항까지, 직접 고름
-ONE_SPEED_NOTE = "이 속도의 곡선만으로 수직 강도와 파괴 에너지를 정합니다(속도 항 없음)"
-RATES_NOTE = "앞 단계의 정적 값 위에 속도에 따른 강도·파괴 에너지를 더 찾습니다"
-OWN_SPEED_NOTE = "단계 표가 두 방식과 다릅니다. 하나를 고르면 표가 그 방식으로 바뀝니다"
+ESTIMATE_FIRST = "시편 설계 탭의 [초기값 추정]으로 시작값을 먼저 넣으세요"      # 속도 항까지에서 찾을 값이 재료 표에 비어 있다
 ADAPTIVE_TIP = "첫 해석 결과로 범위 중심 옮김 · 최적값이 범위 끝이면 그쪽으로 범위 이동 · 충분히 맞으면 일찍 끝냄"
 
 
@@ -385,10 +382,10 @@ class StagePage(QWidget):
         if self._new_plan or not new:
             return ""
         if not old or pick.package_id is None:
-            return f"계획 대상을 {new}(으)로 정했습니다"
+            return f"계획 대상을 정했습니다: {new}"
         pkg = self._app.project_service.load().package(new)
         if pkg is not None and is_tape(pkg):
-            return f"계획 대상을 확정한 시편 {new}(으)로 맞췄습니다(이전 {old})"
+            return f"계획 대상을 확정한 시편에 맞췄습니다: {new}(이전 {old})"
         return f"계획 PKG를 시험 레시피 확정 PKG {new}로 맞췄습니다(이전 {old})"
 
     def refresh_end_times(self) -> str:
@@ -892,7 +889,7 @@ class StagePage(QWidget):
             combo.setItemData(i, c.reason, Qt.ToolTipRole)
             combo.model().item(i).setEnabled(c.enabled)
         combo.setCurrentIndex(-1 if now is None else choices.index(now))
-        self.speed_note.setText(OWN_SPEED_NOTE if now is None else RATES_NOTE if now.group is None else ONE_SPEED_NOTE)
+        self.speed_note.setText(choice_note(now, test))
 
     def _speed_picked(self, i: int) -> None:
         """고른 방식으로 단계 표를 바꾼다(저장 전). 계획에서 뺀 단계는 들고 있다가 속도 항까지를 다시 고르면 되돌린다."""
@@ -915,7 +912,9 @@ class StagePage(QWidget):
         self.rebuild_table()
         self._mark_dirty()
         problems = self.message.text() if self.model.issues() else ""
-        self.message.setText(" · ".join(x for x in (note, target, problems) if x))
+        have = {*m.baseline.as_dict(), *m.manual_bounds()}
+        empty = choice.group is None and any(k not in have for r in rows if r.test == test for k in r.material_keys)
+        self.message.setText(" · ".join(x for x in (note, target, ESTIMATE_FIRST if empty else "", problems) if x))
 
     def _speed_new_row(self, test: str, cases: tuple[str, ...], role: str) -> StageRow:
         """`choose_speed`가 넣는 단계: 피팅 변수는 이 속도 구분에서 케이스의 시편으로 정할 수 있는 시험 종류의 기본 변수."""

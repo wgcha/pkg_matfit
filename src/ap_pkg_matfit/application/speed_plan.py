@@ -9,7 +9,10 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
+
+import yaml
 
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 
@@ -23,6 +26,10 @@ SAME_SPEED = 1.15                      # 묶음에서 가장 느린 것의 이 �
 RATES = "rates"                        # `SpeedChoice.key`: 속도 항까지
 BASE_LOCK = "static_properties"        # 바탕 단계에 넘길 값 이름이 없을 때 채우는 이름
 NEED_SPEEDS = "속도가 다른 시험 곡선이 2개 이상 있어야 고를 수 있습니다"
+# 고르기 칸의 설명 한 줄: 한 속도 카드, 속도 항까지(빈칸 = `TestKind.speed_values`), 직접 고름
+ONE_SPEED_NOTE = "이 속도의 곡선만으로 {} 값을 정합니다(속도 항 없음)"
+RATES_NOTE = "앞 단계의 정적 값은 그대로 두고 {}만 더 찾습니다"
+OWN_SPEED_NOTE = "단계 표가 두 방식과 다릅니다. 하나를 고르면 표가 그 방식으로 바뀝니다"
 
 SourceOf = Callable[[str], str | None]              # 보통 `ScatterService.source_of`
 # (시험, 케이스, 단계의 속도 구분) → 새 단계. 피팅 변수는 그 구분에서 찾을 수 있는 `TestKind.fit_keys`, 나머지는 시험 종류의 기본값이다
@@ -128,6 +135,43 @@ def current_choice(rows: Sequence[StageRow], manifest: Any, test: str, source_of
     return next((c for c in choices if c.group is not None and set(own[0].cases) <= set(c.group.case_ids)), None)
 
 
+def saved_stages(texts: Iterable[str]) -> list[list[StageRow]]:
+    """저장된 계획 파일의 글마다 `current_choice`가 읽는 칸만 담은 단계들(받은 순서). 계획으로 읽지 못하는 글은 건너뛴다."""
+    out = []
+    for text in texts:
+        try:
+            out.append([SimpleNamespace(test=str(s.get("test")), lock_from=s.get("lock_from"),
+                                        **{k: tuple(str(v) for v in s.get(k) or ()) for k in ("cases", "material_keys")})
+                        for s in yaml.safe_load(text)["stages"]])
+        except (yaml.YAMLError, AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def first_choice(choices: Sequence[SpeedChoice], plans: Iterable[Sequence[StageRow]], manifest: Any, test: str,
+                 source_of: SourceOf | None = None) -> SpeedChoice:
+    """[초기값 추정] 창이 처음 고르는 것(`choices` 가운데). 저장된 계획(`plans`, 최근 것부터)이 하나라도 속도 항까지면 속도 항까지, 아니면
+    한 속도 계획의 속도, 그것도 없으면 `default_speed`. `manifest` = 계획을 읽을 프로젝트(창이 보는 케이스보다 넓을 수 있다)."""
+    planned = [c for rows in plans if (c := current_choice(rows, manifest, test, source_of)) is not None]
+    if choices[-1].enabled and any(c.group is None for c in planned):
+        return choices[-1]
+    single = [c for c in choices if c.group is not None]
+    for p in planned:
+        for c in single if p.group is not None else ():
+            if set(c.group.case_ids) & set(p.group.case_ids):
+                return c
+    first = default_speed([c.group for c in single])
+    return next(c for c in single if c.group == first)
+
+
+def choice_note(choice: SpeedChoice | None, test: str) -> str:
+    """고르기 칸 옆의 설명 한 줄(None = 직접 고름). 시험마다 다른 것은 찾는 값의 이름뿐이다."""
+    if choice is None:
+        return OWN_SPEED_NOTE
+    one, more = TEST_KINDS.require(test).speed_values
+    return RATES_NOTE.format(more) if choice.group is None else ONE_SPEED_NOTE.format(one)
+
+
 # ---------------------------------------------------------------- 고르기 → 단계
 
 def choose_speed(rows: Sequence[StageRow], choice: SpeedChoice, manifest: Any, test: str, new_row: NewRow,
@@ -157,7 +201,7 @@ def _one_speed(rows: Sequence[StageRow], at: int, group: SpeedGroup, kind: TestK
             gone.append(r)
         else:
             out.append(r)
-    note = (f"{_names(gone, kind)}을(를) 계획에서 뺐습니다. 속도 항까지를 다시 고르면 돌아옵니다(저장 전까지)" if gone else
+    note = (f"계획에서 뺀 {_names(gone, kind)}. 속도 항까지를 다시 고르면 돌아옵니다(저장 전까지)" if gone else
             f"{speeds_text((group,))} 곡선만 쓰도록 바꿨습니다")
     return out, (*removed, *gone), note
 
@@ -172,12 +216,12 @@ def _with_rates(rows: Sequence[StageRow], at: int, used: Sequence[SpeedGroup], k
     lock = str(stage.raw.get("lock_from") or "")
     base = _base_of([*before, *after], kind, slow)
     if base is not None:
-        note = f"{_names((base,), kind)}의 확정값을 받도록 바꿨습니다"
+        note = f"앞 단계의 확정값을 받도록 바꿨습니다({_names((base,), kind)})"
         if any(r is base for r in after):
             after = [r for r in after if r is not base]
             before.append(base)
     elif (base := _base_of(removed, kind, slow)) is not None:
-        note = f"뺐던 {_names(removed, kind)}을(를) 되돌렸습니다"
+        note = f"계획에 되돌린 {_names(removed, kind)}"
         before, removed = [*before, *removed], ()
     elif lock.startswith("project:"):
         note = "불러온 계획이 쓰던 확정값 파일을 다시 받도록 바꿨습니다"
@@ -186,7 +230,7 @@ def _with_rates(rows: Sequence[StageRow], at: int, used: Sequence[SpeedGroup], k
             base = new_row(*static, "static")
         if base is None or slow and not _finds(base, kind):           # 정적 데이터가 다른 값만 정하는 시편이다
             base = new_row(kind.test_id, used[0].case_ids, "static")
-        note = f"정적 값을 찾는 단계 {base.stage_id}({', '.join(base.cases)})을(를) 앞에 넣었습니다"
+        note = f"정적 값을 찾는 단계를 앞에 넣었습니다: {base.stage_id}({', '.join(base.cases)})"
         before.append(base)
     if base is not None:
         ready = base if base.material_keys else _with_keys(base, "static", new_row)
@@ -217,8 +261,9 @@ def _with_keys(row: StageRow, role: Literal["static", "dynamic"], new_row: NewRo
 
 def _names(rows: Sequence[StageRow], kind: TestKind) -> str:
     word = "정적 단계" if all(_is_static_kin(r.test, kind) for r in rows) else "단계"
-    return f"{word} {', '.join(r.stage_id for r in rows)}"
+    return f"{word}: {', '.join(r.stage_id for r in rows)}"
 
 
-__all__ = ["NEED_SPEEDS", "RATES", "SAME_SPEED", "SpeedChoice", "SpeedGroup", "choose_speed", "current_choice", "default_speed",
-           "fitting_cases", "speed_choices", "speed_groups", "speeds_text"]
+__all__ = ["NEED_SPEEDS", "OWN_SPEED_NOTE", "RATES", "SAME_SPEED", "SpeedChoice", "SpeedGroup", "choice_note", "choose_speed",
+           "current_choice", "default_speed", "first_choice", "fitting_cases", "saved_stages", "speed_choices", "speed_groups",
+           "speeds_text"]

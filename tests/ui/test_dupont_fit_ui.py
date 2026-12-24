@@ -137,7 +137,8 @@ def test_the_tape_cards_are_for_the_static_test():
 @pytest.fixture
 def screen(tmp_path, make_window, pump):
     def open_(truth=SHRINKS, drop=RATE_KEYS, **kw):
-        _fx, app = make_two_step_project(tmp_path, truth, baseline={k: v for k, v in truth.items() if k not in drop}, **kw)
+        fx, app = make_two_step_project(tmp_path, truth, baseline={k: v for k, v in truth.items() if k not in drop}, **kw)
+        write_two_step(fx.root)                                          # 창은 저장된 계획(속도 항까지)을 따라 열린다
         s = Screen(app, make_window(app), pump)
         assert s.editor.select_kind(DUPONT)
         return s
