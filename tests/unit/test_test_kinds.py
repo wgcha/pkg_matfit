@@ -26,7 +26,7 @@ from ap_pkg_matfit.ui import fit_keys, run_data
 # ---------------------------------------------------------------- 리팩터 전 상수(스냅샷)
 
 OLD_TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1", "impact.chit@1")
-NEW_TESTS = ("tape.static@1",)            # 리팩터 뒤에 더한 시험(맨 끝, 옛 목록의 순서와 값은 그대로)
+NEW_TESTS = ("tape.static@1", "tape.impact@1")    # 리팩터 뒤에 더한 시험(맨 끝, 옛 목록의 순서와 값은 그대로)
 OLD_JIG_BY_TEST = {"bending.3point@1": "jig.3pt.std@1", "bending.4point@1": "jig.4pt.std@1",
                    "impact.compact@1": "jig.impact.std@1", "impact.chit@1": "jig.chit@1"}
 OLD_LOAD_DEFAULTS = {"bending": (("end_time", 0.015), ("velocity", 100.0)),
@@ -114,7 +114,8 @@ def test_descriptor_fields_match_old_constants(test_id):
 
 
 def test_model_tabs_match_old_model_tests():
-    assert TEST_KINDS.model_tabs() == (*((key, v[0]) for key, v in OLD_MODEL_TESTS.items()), ("tape", "테이프 정적"))
+    assert TEST_KINDS.model_tabs() == (*((key, v[0]) for key, v in OLD_MODEL_TESTS.items()), ("tape", "테이프 정적"),
+                                       ("tape_impact", "테이프 고속"))
     assert TEST_KINDS.model_tabs(include_legacy=True) == TEST_KINDS.model_tabs()
 
 
@@ -166,7 +167,7 @@ def test_infer_tests_same_as_old():
     def old(ids, enabled):
         found = {k for k, (_n, pre) in OLD_MODEL_TESTS.items() if any(i.startswith(pre) for i in ids)}
         found |= set(enabled) & set(OLD_MODEL_TESTS)
-        return tuple(k for k in OLD_MODEL_TESTS if k in found) if found else (*OLD_MODEL_TESTS, "tape")   # 빈 프로젝트 = 전부
+        return tuple(k for k in OLD_MODEL_TESTS if k in found) if found else (*OLD_MODEL_TESTS, "tape", "tape_impact")   # 빈 프로젝트 = 전부
 
     class M:
         def __init__(self, ids, enabled):
@@ -241,7 +242,7 @@ def test_catalog_register_rules():
     cat.register(_tension())
     assert cat.ids()[-1] == "tension.uniaxial@1"
     assert cat.model_tabs() == (("bending", "3점굽힘"), ("impact", "소형충격"), ("tape", "테이프 정적"),
-                                ("tension", "인장"))
+                                ("tape_impact", "테이프 고속"), ("tension", "인장"))
     assert cat.by_jig_kind("uniaxial_tension").test_id == "tension.uniaxial@1"
     assert cat.resolve("tension.other@1").test_id == "tension.uniaxial@1"
     assert cat.resolve("zzz@1").test_id == "bending.3point@1"          # 모르는 계열 = 첫 시험(기본)

@@ -320,6 +320,14 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 - 도구는 값을 쓰지 않는다. 에이전트는 `suggested`인 값만 `material_propose`로 제안하고 사람이 적용한다. 나머지는 `note`를 알리고 묻는다.
 - 추천 이유에 `TAPE_WEAK`·`TAPE_SAME_SHAPE`·`TAPE_NO_COUPON`·`TAPE_OTHER_VALUE`(모두 `either`), 플래그에 `TAPE_CURVES`(시편의 하중 곡선을 계산해 판정)를 더했다. DOE 결과가 있는 변수는 DOE 근거를 그대로 쓴다.
 
+**0.12.0(단계 28, `stage28-tape-impact.md` §11)**: 새 도구는 없다(full 51 / core 24 그대로). 테이프 고속 시험(연결 종류 `tape_impact`)이 등록되어 `kind`를 받는 도구가 모두 이 종류를 받고, 듀폰 프레임 시편의 칸이 늘었다.
+- `package_get`(하나): 듀폰 프레임이면 `frame{tape_a_mm, tape_b_mm, tape_width_mm, tape_thickness_mm, panel_a_mm, panel_b_mm, panel_thickness_mm, panel_material, tape_material}`이 있다. DCB·ENF의 `tape`는 그대로다. 지그 판과 구멍은 시편이 아니라 시험 레시피의 값이다(`method_get kind tape_impact`).
+- `package_patch`: 선택 칸 `frame`(같은 이름, 준 칸만 바뀜). 시편 종류에 맞지 않는 칸(`tape`와 `frame`을 바꿔 준 것)은 INVALID_INPUT이다.
+- `method_get`·`method_patch`: 구멍 모양 `spec.jig_plate.opening.shape`에 쓰지 않는 치수 칸은 `values`에 없다. 모양을 바꾸면 그 모양의 치수를 같은 호출에 함께 준다. 쓰지 않는 치수는 서버가 비운다. 시험기와 번호 시작값은 잠겨 있다.
+- `fit_advise`: 테이프 고속 케이스도 `start_values`(고속 강도 기울기·고속 파괴에너지, 앞 단계 확정값이 없으면 정적 값)를 주고, 속도 수준이 하나뿐이면 `notes`로 알린다.
+- `data_import`: 테이프 고속은 점을 줄이지 않고 첫 충격이 끝난 곳까지만 쓴다. 영점·점 간격·때리기 전 구간의 문제는 `warnings`의 `data_check: …`로 온다.
+- `project_create`: 템플릿 `tape_static_fast`(테이프 정적 → 고속, 예시 데이터와 확정까지).
+
 #### 9.3.2 R0 도구 입출력
 입력 표기: `이름: 타입`(필수는 **굵게**), `=값`은 스키마 `default`, 범위는 서버 검증(`minimum`·`maximum`·`maxItems`·`maxLength`로도 적음). 기본값이 없는 선택 필드는 "안 줌 = 바꾸지 않음/전체". 출력은 `data` 키만 적는다(봉투는 §3). 목록은 상한을 넘으면 `<키>_more`(§8.1).
 

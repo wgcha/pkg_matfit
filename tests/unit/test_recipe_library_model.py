@@ -12,8 +12,11 @@ from ap_pkg_matfit.application.recipe_library import (
 )
 from ap_pkg_matfit.application.recipe_library_store import LibraryEntry, LibraryVersion
 from ap_pkg_matfit.application.rig_library import RigMatch
+from ap_pkg_matfit.application.tape_impact_recipes import TapeImpactMethod
 from ap_pkg_matfit.domain import chit_spec as cs
+from ap_pkg_matfit.domain.dupont_spec import default_spec
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.opening import Opening
 from ap_pkg_matfit.domain.recipe_library import LibraryRef, ValueChange, diff_values, flatten
 from ap_pkg_matfit.domain.rig import ForceChannelSpec, RigConfig, RigInterface
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
@@ -131,8 +134,8 @@ def test_unknown_path_is_shown_as_is_and_close_numbers_stay_different():
     assert old != new
 
 
-def test_every_value_of_both_kinds_has_a_name():
-    """두 종류 방법의 모든 값(칸이 다 있는 예)에 표시 이름이 있다: 새 칸을 더하면 여기서 알려 준다."""
+def test_every_value_has_a_name():
+    """시험기를 쓰는 두 종류와 굽힘 방법의 모든 값(칸이 다 있는 예)에 표시 이름이 있다: 새 칸을 더하면 여기서 알려 준다."""
     e = cs.ElasticSpec(7.0e4, 0.33, 2.7e-9)
     rig = RigConfig("r", "0" * 64, ((1, "fixed"), (2, "replace")), RigInterface(force=ForceChannelSpec()))
     chit = cs.ChitSpec("compression", "rear", cs.SupportSpec(1, 1, 1, 1, e), cs.PlateSpec(1, 1, 1, e),
@@ -140,7 +143,10 @@ def test_every_value_of_both_kinds_has_a_name():
     skip = ("method_id", "applies_to", "library_ref", "note")
     cond = BendMethodCondition("front", "front", jig_overrides=(("support_span_mm", 1.0),))
     bend = BendMethod("m", "bending.3point@1", "j", (("support_span_mm", 1.0), ("load_span_mm", 1.0)), "mesh", (cond,))
-    for kind, method in (("rig", cs.RigMethod("m", rig, chit)), ("bend", bend)):
+    fast = TapeImpactMethod("m", rig, default_spec())
+    rect = dataclasses.replace(fast, spec=dataclasses.replace(fast.spec, jig_plate=dataclasses.replace(
+        fast.spec.jig_plate, opening=Opening("rect", None, 24.0, 24.0))))
+    for kind, method in (("rig", cs.RigMethod("m", rig, chit)), ("bend", bend), ("tape_impact", fast), ("tape_impact", rect)):
         labels = rm.VALUE_LABELS[kind]
         missing = [p for p in flatten(method, skip) if rm.find_label(labels, p) is None]
         assert not missing, (kind, missing)

@@ -457,7 +457,7 @@ PACKAGE_PATCH = ToolSpec(
         "MATERIAL_CLASSIFIED(사람만 가능 — request_human_action). 블록 PKG는 PKG 길이·폭과 바닥 블록(blocks[0])이 같이 "
         "바뀐다. 형상이 바뀌면 그 PKG의 시험 모델은 다시 확정해야 한다(stale_combos — combo_confirm). "
         "expected_manifest_hash 필수(project_overview·직전 쓰기 결과). data: package_id, changed(바뀐 칸 경로, 비면 쓰지 "
-        "않음), height_mm, stale_combos, warnings(테이프 시편만, 치수 경고 글), manifest_hash, project_root. 길이 mm."))
+        "않음), height_mm, stale_combos, warnings(DCB·ENF 시편만, 치수 경고 글), manifest_hash, project_root. 길이 mm."))
 
 
 # ---------------------------------------------------------------- model_preview
@@ -922,7 +922,8 @@ METHOD_PATCH = ToolSpec(
     hints=_hints(CONFLICT=("project_overview",), NOT_FOUND=COMBO_HINT, INVALID_INPUT=METHOD_HINT),
     description=(
         "화면: 2. 모델(시험 레시피의 지그·마찰·메쉬 값). method_get에서 읽은 값 가운데 준 것만 바꿔 저장한다. 모두 넣은 마지막 상태로 한 번에 "
-        "검사하므로 주는 순서는 상관없고, 하나라도 틀리면 아무것도 쓰지 않는다. 확정한 대상을 다시 확정해야 하는 변경이면 "
+        "검사하므로 주는 순서는 상관없고, 하나라도 틀리면 아무것도 쓰지 않는다. 테이프 고속의 구멍 모양(원형·사각)을 바꿀 때는 그 모양의 "
+        "치수도 함께 준다. 확정한 대상을 다시 확정해야 하는 변경이면 "
         "INVALID_STATE로 멈추고 대상을 알려 준다(detail.package_ids): 사람에게 알린 뒤 reconfirm: true로 다시 부르고 "
         "combo_confirm으로 확정한다. 시험기 설정·번호 시작값·시험 종류·대상 목록·조건의 추가와 삭제는 사람이 화면에서 한다. "
         "base_hash·expected_manifest_hash 필수. data: changed[{path, old, new}](비면 쓰지 않음), reconfirm_packages(다시 "
