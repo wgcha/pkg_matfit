@@ -9,6 +9,7 @@ import math
 import numpy as np
 
 from .cohesive import CohesiveLaw, ModeLaw
+from .dupont_calc import ENERGY_MARGIN
 from .dupont_geometry import fall_room
 from .dupont_spec import STEEL, DupontAssembly
 from .errors import ErrorCode, Issue
@@ -25,8 +26,6 @@ from .tape_plan import (
     _wave_speed,
 )
 from .tests import IMPACTOR_PRESETS
-
-ENERGY_MARGIN = 1.5             # 충격 에너지 / 테이프를 다 떼는 에너지: 이보다 작으면 떨어지지 않을 수 있다
 
 
 def _warn(path: str, msg: str) -> Issue:
@@ -135,4 +134,4 @@ def load_issues(asm: DupontAssembly, panel: ArmElastic, law: CohesiveLaw, *, vel
     return tuple(out)
 
 
-__all__ = ["ENERGY_MARGIN", "estimate_steps", "load_issues", "step_issues"]
+__all__ = ["estimate_steps", "load_issues", "step_issues"]
