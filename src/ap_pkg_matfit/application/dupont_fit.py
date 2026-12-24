@@ -36,7 +36,7 @@ from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC
 
 from .project_service import dataset_meta_path, load_observation
 from .recipe_combos import specimen_package
-from .speed_plan import SpeedChoice, first_choice, same_speed, saved_stages, speed_choices
+from .speed_plan import SpeedChoice, default_speed, first_choice, same_speed, saved_stages, speed_choices
 from .tape_fit import (
     LABELS, PARAM_OF, SPREAD, TOO_FAR, CaseSenses, KeyNote, StartValue, TapeEstimate, case_curve, ready_cases,
 )
@@ -56,6 +56,7 @@ _ENERGIES = ("energy", "energy_inf")
 REFERENCE_RATE = 2.0                   # 비어 있는 기준 속도의 출발값 1/s(정적 시험의 속도 수준)
 EMPTY = "값이나 기준 속도가 비어 있어 판정하지 못함. 시편 설계 탭의 [초기값 추정]으로 먼저 넣으세요"
 ROUGH = "해석과 속도를 정하는 시점이 다를 수 있어 어림값입니다. 피팅의 시작값으로만 쓰세요"
+OVERWRITES = "정적 시험(DCB·ENF)으로 정한 값이 있으면 이 속도의 값으로 바뀝니다. 두 값을 모두 쓰려면 속도 항까지를 고르세요"
 BARELY = "수직 강도에 닿지 않는 테이프와 하중이 거의 같아 실제 값이 더 클 수 있습니다. 팁의 속도나 질량을 올리세요"
 _WORDS = (("고속 파괴 에너지", LABELS["coh_g1c_inf"]), ("파괴 에너지", LABELS["coh_g1c"]), ("최대 응력", LABELS["coh_t0"]))
 _NEEDS = {"static_e": "탄성계수가", "nu": "푸아송비가", "rho": "밀도가"}
@@ -306,8 +307,21 @@ class DupontFit:
                      ) -> TapeEstimate:
         """고른 것에 맞는 추정: 한 속도 카드, 정적 시험이 없는 속도 항까지, 정적 시험 위의 속도 항."""
         if choice.group is not None:
-            return self.estimate_speed([c for c in cases if c.case_id in choice.group.case_ids], stopped)
+            found = self.estimate_speed([c for c in cases if c.case_id in choice.group.case_ids], stopped)
+            return replace(found, notes=(*found.notes, OVERWRITES)) if found.values and self.has_static() else found
         return (self.estimate if self.has_static() else self.estimate_rates)(cases, stopped)
+
+    def estimate_keys(self, keys: Iterable[str], cases: Sequence[FrameCase]) -> TapeEstimate:
+        """이 변수들(`<재료>.<이름>`)의 시작값. 정적 값만 물으면 창의 한 속도 카드와 같은 값(고를 속도가 여럿이면 창이 처음 고르는 것, 그것이
+        속도 항까지면 가장 빠른 속도), 고속 값도 물으면 재료 표가 정하는 추정(`estimate`)이다."""
+        names = {k.partition(".")[2] for k in keys}
+        if not names & {_PARAMS[n] for n in STATIC} or names & {_PARAMS[n] for n in RATED}:
+            return self.estimate(cases)
+        choices, first = self.speed_choices(cases)
+        if first.group is None:
+            fastest = default_speed([c.group for c in choices if c.group is not None])
+            first = next(c for c in choices if c.group == fastest)
+        return self.estimate_for(first, cases)
 
     @staticmethod
     def estimate(cases: Sequence[FrameCase], stopped: Callable[[], bool] = lambda: False) -> TapeEstimate:
@@ -515,5 +529,5 @@ def dupont_fit_for(app: Any) -> DupontFit | None:
     return None if projects is None or links is None else DupontFit(projects, links)
 
 
-__all__ = ["BARELY", "EMPTY", "REFERENCE_RATE", "ROUGH", "DupontFit", "FrameCase", "base_rates", "dupont_fit_for", "empty_value_text",
-           "frame_case", "is_rated", "speed_note", "speed_text"]
+__all__ = ["BARELY", "EMPTY", "OVERWRITES", "REFERENCE_RATE", "ROUGH", "DupontFit", "FrameCase", "base_rates", "dupont_fit_for",
+           "empty_value_text", "frame_case", "is_rated", "speed_note", "speed_text"]

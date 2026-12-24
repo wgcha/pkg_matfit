@@ -10,9 +10,12 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from ap_pkg_matfit.agent.spec import AgentSession, Mode, ToolContext
+from ap_pkg_matfit.agent.tools.common import SOFT_RESULT_BYTES, size_of
+from ap_pkg_matfit.agent.toolset import build_toolset
 from ap_pkg_matfit.application import plan_builder as PB
 from ap_pkg_matfit.application import project_templates as T
-from ap_pkg_matfit.application.dupont_fit import DupontFit, dupont_fit_for
+from ap_pkg_matfit.application.dupont_fit import OVERWRITES, DupontFit, dupont_fit_for
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.speed_plan import RATES, choose_speed, speed_choices
 from ap_pkg_matfit.application.speed_scope import speed_scope
@@ -163,6 +166,33 @@ def test_a_static_stage_for_the_same_values_is_an_error(tmp_path):
     assert [i.message for i in e.value.issues] == [
         "정적 단계 tape_fit도 같은 값을 찾습니다 — 한 속도 카드로 하려면 그 단계를 지우고, 속도 항까지 하려면 앞 단계 확정값으로 "
         "tape_fit를 고르세요"]
+
+
+def start_values(app, keys, cases):
+    """에이전트의 `fit_advise`가 주는 시작값 {변수: 값}과 메모."""
+    args = {"stage_id": "s", "test": TAPE_IMPACT.test_id, "keys": ", ".join(keys), "case_ids": cases}
+    out = build_toolset().call(ToolContext(app, AgentSession("ses-20261218T090000-abcdef", Mode.ASSIST, "pytest")), "fit_advise", args)
+    assert out["ok"], out
+    assert size_of(out["data"]) <= SOFT_RESULT_BYTES
+    return {r["key"]: r["value"] for r in out["data"].get("start_values", ()) if r["suggested"]}, out["data"]["notes"]
+
+
+def test_the_agent_gets_the_same_start_values_as_the_window(tmp_path):
+    """정적 값을 물으면 재료 표에 값이 있어도 창의 한 속도 카드와 같은 값을 준다. 정적 시험 데이터가 있으면 덮어쓴다고 알린다."""
+    app, _path, _rel = template(tmp_path, "tape_static_fast")                     # 저장된 계획은 속도 항까지다
+    fit = dupont_fit_for(app)
+    cases = fit.fit_cases(("frame_2", "frame_3"))
+    choices, first = fit.speed_choices(cases)
+    assert first.key == RATES
+    window = fit.estimate_for(choices[1], cases)                                  # 한 속도 카드 · 3 m/s
+    assert window.notes[-1] == OVERWRITES and OVERWRITES not in fit.estimate_for(first, cases).notes
+    want = {v.key: pytest.approx(v.value, rel=1e-3) for v in window.values if v.suggested}
+    found, notes = start_values(app, STATIC_KEYS, "frame_2, frame_3")
+    assert found == want and set(found) == set(STATIC_KEYS) and OVERWRITES in notes
+    assert set(start_values(app, RATE_KEYS, "frame_2, frame_3")[0]) >= set(RATE_KEYS)
+    for case in ("frame_2", "frame_3"):                                           # 물어본 케이스의 속도를 쓴다
+        by_hand = fit.estimate_speed(fit.fit_cases((case,)))
+        assert start_values(app, STATIC_KEYS, case)[0] == {v.key: pytest.approx(v.value, rel=1e-3) for v in by_hand.values}
 
 
 def test_the_template_fits_one_speed_and_then_the_rates(tmp_path):

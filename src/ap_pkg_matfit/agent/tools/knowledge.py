@@ -20,7 +20,7 @@ from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
 from ap_pkg_matfit.application.agent_approvals import MAX_REQUESTS_PER_SESSION, ApprovalStore, request_rel
-from ap_pkg_matfit.application.dupont_fit import dupont_fit_for
+from ap_pkg_matfit.application.dupont_fit import DupontFit, dupont_fit_for
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.fit_advisor import advisor_for
 from ap_pkg_matfit.application.material_advisor import MaterialAdvisor
@@ -299,7 +299,7 @@ def _fit_advise(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         cases = _csv(args.get("case_ids"), "case_ids", MAX_CASE_IDS, _CASE_RE)
         budget = args.get("budget")
         fa = adv.advise_plan(stage_id, test, cases, keys, None if budget is None else int(budget))
-    starts, start_notes = _start_values(app, _advised_cases(app, args, run_id, stage_id))
+    starts, start_notes = _start_values(app, _advised_cases(app, args, run_id, stage_id), [str(k.key) for k in fa.keys])
     rows = []
     for k in fa.keys:
         row = k.as_json()
@@ -325,13 +325,13 @@ def _advised_cases(app: Any, args: Mapping[str, Any], run_id: str, stage_id: str
     return tuple(str(c.get("case_id")) for c in st.get("cases") or [] if isinstance(c, Mapping))
 
 
-def _start_values(app: Any, case_ids: Sequence[str]) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+def _start_values(app: Any, case_ids: Sequence[str], keys: Sequence[str]) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
     """(테이프 케이스의 데이터로 추정한 재료 시작값 행, 메모). 테이프 케이스가 없으면 빈 것. `suggested`는 화면의 [초기값 추정]
-    창이 처음부터 체크하는 값과 같다."""
+    창이 처음부터 체크하는 값과 같다. 고속 케이스에서 정적 값만 물으면(`keys`) 창의 한 속도 카드와 같은 값이다."""
     for fit in (tape_fit_for(app), dupont_fit_for(app)):        # DCB·ENF, 듀폰 프레임: 저마다 자기 시험의 케이스만 고른다
         cases = fit.fit_cases(case_ids) if fit is not None else ()
         if fit is not None and cases:
-            found = fit.estimate(cases)
+            found = fit.estimate_keys(keys, cases) if isinstance(fit, DupontFit) else fit.estimate(cases)
             return [{"key": v.key, "value": sig4(v.value), "can_fit": v.can_fit, "suggested": v.suggested,
                      "note": " · ".join(t for t in (v.reason or (f"주의: {v.caution}" if v.caution else ""), v.remark) if t)}
                     for v in found.values], (*found.failed, *found.notes)
