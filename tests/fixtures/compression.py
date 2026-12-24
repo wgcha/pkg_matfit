@@ -61,7 +61,8 @@ KINDS = (COMPRESSION_STATIC, COMPRESSION_IMPACT)     # 준정적(C1)·충격(C1b
 
 @contextmanager
 def compression_registered() -> Iterator[None]:
-    """`COMPRESSION_STATIC`·`COMPRESSION_IMPACT`·`COMPRESSION_LINK`를 전역 등록부에 넣었다가 되돌린다."""
+    """`COMPRESSION_STATIC`·`COMPRESSION_IMPACT`·`COMPRESSION_LINK`를 전역 등록부에 넣었다가 되돌린다. C3부터 기본 등록이라
+    이미 있으면 아무것도 바꾸지 않는다(같은 설명서를 다시 등록 = 그대로, 되돌릴 때도 빼지 않음)."""
     kinds = [k for k in KINDS if TEST_KINDS.get(k.test_id) is None]
     links = RECIPE_LINKS.get(COMPRESSION_LINK.kind) is None
     for k in KINDS:
@@ -74,6 +75,25 @@ def compression_registered() -> Iterator[None]:
             RECIPE_LINKS.unregister(COMPRESSION_LINK.kind)
         for k in kinds:
             TEST_KINDS.unregister(k.test_id)
+
+
+@contextmanager
+def compression_unregistered() -> Iterator[None]:
+    """압축 시험 둘과 연결을 잠깐 전역 등록부에서 뺐다가 되돌린다: 압축 시험이 없는 프로그램(C1·C2만 병합)에서도 화면이
+    그대로인지 보는 시험용(압축 시편을 받는 시험이 없으면 단추·콤보 항목·탭이 없다)."""
+    kinds = [k for k in KINDS if TEST_KINDS.get(k.test_id) is not None]
+    link = RECIPE_LINKS.get(COMPRESSION_LINK.kind)
+    for k in kinds:
+        TEST_KINDS.unregister(k.test_id)
+    if link is not None:
+        RECIPE_LINKS.unregister(COMPRESSION_LINK.kind)
+    try:
+        yield
+    finally:
+        for k in kinds:
+            TEST_KINDS.register(k)
+        if link is not None:
+            RECIPE_LINKS.register(link)
 
 
 def attach_compression(app: App) -> CompressionRecipeService:
@@ -287,5 +307,5 @@ def write_results(files: LocalProjectFiles, folder: str, case: SimulationCase, d
 __all__ = ["BASELINE", "BOX", "CASES", "CYL", "FRU", "IMPACT_LOAD", "JIG", "KINDS", "MIDS", "METHOD", "RECIPE", "SPECIMENS",
            "TRIGGER_S", "TRUTH",
            "CompressionProject", "add_impact_dataset", "add_line_dataset", "add_measured_dataset", "attach_compression",
-           "compression_case", "compression_registered", "compression_state", "make_compression_project", "measured",
+           "compression_case", "compression_registered", "compression_state", "compression_unregistered", "make_compression_project", "measured",
            "measured_impact", "write_compression_recipe", "write_results"]

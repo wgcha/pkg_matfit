@@ -1,0 +1,208 @@
+"""2. 모델 › 압축 탭(계약 stage29-compression §9.2·§16.10): 지그·치수 폼과 도식, 케이스별 하중의 방식 칸(준정적·충격),
+미리보기·확정·다시 확정 안내, 시편이 없을 때 시편 설계 탭으로, 1280 × 720에서 잘리지 않음.
+
+치수·재료 값은 교과서 예시값(알루미늄)이고 솔버는 Mock이다. 프로젝트는 템플릿 `compression_static`(원기둥 시편 하나·확정된
+시험 레시피·준정적 케이스(데이터 있음)·충격 케이스(데이터 없음))을 복사해 쓴다."""
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import Qt
+
+from ap_pkg_matfit.application import project_templates as pt
+from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+from ap_pkg_matfit.domain.test_kinds import COMPRESSION_IMPACT, COMPRESSION_STATIC
+from ap_pkg_matfit.ui.compression_diagram import CompressionJigDiagram
+from ap_pkg_matfit.ui.pages.case_loads import C_MODE, MODE_HEAD
+from ap_pkg_matfit.ui.pages.compression_jig_editor import SIZE_KEY, CompressionJigEditor
+from ap_pkg_matfit.ui.pages.compression_panel import CHECK_LABELS, DESIGN_HINT, EMPTY_TEXT, LEFT_WIDTH, CompressionPanel
+from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
+from tests.fixtures.make_project import FakeClock, Sleeper
+
+STATIC, IMPACT = COMPRESSION_STATIC.test_id, COMPRESSION_IMPACT.test_id
+
+
+@pytest.fixture(scope="module")
+def made(tmp_path_factory) -> Path:  # noqa: ANN001
+    root = tmp_path_factory.mktemp("compression_tab") / "p"
+    app = _open(root)
+    pt.create_project(app.project_service, "compression_static", "demo", "Demo", "mock_test", links=app.recipe_links)
+    return root
+
+
+def _open(root: Path):  # noqa: ANN202
+    return build_app(root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
+
+
+@pytest.fixture
+def comp(made, tmp_path, make_window):  # noqa: ANN001, ANN201
+    """(앱, 모델 페이지, 압축 패널): 템플릿 프로젝트를 1280×720 창으로 연 상태."""
+    app = _open(Path(shutil.copytree(made, tmp_path / "p", ignore=shutil.ignore_patterns(".runtime"))))
+    win = make_window(app)
+    win.resize(1280, 720)
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    mp.sub_tabs.setCurrentIndex(mp.tab_index["compression"])
+    return app, mp, mp.test_panels["compression"]
+
+
+def _run(cp: CompressionPanel, pump, act) -> None:  # noqa: ANN001
+    assert act(), cp.message.text()
+    assert pump(lambda: not cp.task_busy(), 60), cp.message.text()
+
+
+def _steps(cp: CompressionPanel) -> list[tuple[str, str]]:
+    return [(state, badge.text().partition(": ")[2]) for state, badge in zip(cp.steps.states, cp.steps.steps)]
+
+
+def _row(cp: CompressionPanel, case_id: str) -> int:
+    return next(r for r, c in enumerate(cp.loads.cases) if c.case_id == case_id)
+
+
+def _mode(cp: CompressionPanel, case_id: str):  # noqa: ANN202
+    return cp.loads.table.cellWidget(_row(cp, case_id), C_MODE)
+
+
+def _cell(cp: CompressionPanel, case_id: str, key: str):  # noqa: ANN202
+    return cp.loads.table.item(_row(cp, case_id), cp.loads.col[key])
+
+
+def _case(app, case_id: str):  # noqa: ANN001, ANN202
+    return app.project_service.load().case(case_id)
+
+
+# ---------------------------------------------------------------- 탭·폼·도식
+
+def test_the_tab_opens_with_the_confirmed_template(comp):
+    _app, mp, cp = comp
+    assert isinstance(cp, CompressionPanel) and mp.sub_tabs.tabText(mp.tab_index["compression"]) == "압축"
+    visible = [mp.sub_tabs.tabText(i) for i in range(mp.sub_tabs.count()) if mp.sub_tabs.isTabVisible(i)]
+    assert visible == ["시편 설계", "압축"]                                        # 압축만 있는 프로젝트
+    assert [cp.tabs.tabText(i) for i in range(cp.tabs.count())] == ["지그·치수", "케이스별 하중", "대상 시편", "시편별 확정 현황"]
+    assert cp.tests == (STATIC, IMPACT) and cp.noun == "시편"
+    assert [s for s, _t in _steps(cp)] == [DONE, DONE, DONE] and _steps(cp)[2][1] == "확정 1/1"
+    ed = cp.method_editor
+    assert isinstance(ed, CompressionJigEditor) and isinstance(cp.diagram, CompressionJigDiagram)
+    assert ed.values()["friction_static"] == pytest.approx(0.1) and ed.values()[SIZE_KEY] == pytest.approx(0.5)
+    assert cp.split.widget(0).width() >= LEFT_WIDTH
+    assert cp.applies.packages == ["cyl_demo"] and cp.applies.table.placeholder == EMPTY_TEXT
+
+
+def test_the_jig_form_drives_the_diagram_and_the_re_confirm_notice(comp, pump):
+    app, _mp, cp = comp
+    ed = cp.method_editor
+    ed.focus_key("friction_static")
+    d = cp.diagram
+    assert d.values["friction_static"] == pytest.approx(0.1) and d.values["mesh.size_mm"] == pytest.approx(0.5)
+    ed.friction.fs_spin.setValue(0.2)
+    assert cp.unsaved and d.values["friction_static"] == pytest.approx(0.2)        # 도식은 칸 값을 바로 그린다
+    _run(cp, pump, cp.apply_and_generate)                                          # 저장 → 미리보기
+    assert cp.message.text().startswith("미리보기 완료 · 통과 1/1")
+    assert [s for s, _t in _steps(cp)][2] == REDO                                   # 다시 확정해야 한다
+    assert cp.notice.isVisibleTo(cp)
+    _run(cp, pump, cp.confirm)
+    assert [s for s, _t in _steps(cp)] == [DONE, DONE, DONE], cp.message.text()
+    m = app.recipe_links.service("compression").method("comp_std")
+    assert m.jig.friction_static == pytest.approx(0.2)
+
+
+def test_preview_checks_use_plain_names(comp, pump):
+    _app, _mp, cp = comp
+    _run(cp, pump, cp.apply_and_generate)
+    t = cp.check_table
+    names = [t.item(r, 0).text() for r in range(t.rowCount())]
+    assert names == list(CHECK_LABELS.values()) and all(t.item(r, 1).text() == "통과" for r in range(t.rowCount()))
+    assert [n for n, _c in cp.viewer.canvas.legend] == ["시편(al)", "평판(위·아래)"]
+
+
+# ---------------------------------------------------------------- 케이스별 하중: 방식 칸
+
+def test_the_case_table_shows_both_modes_side_by_side(comp):
+    _app, _mp, cp = comp
+    cp.show_tab("loads")
+    t = cp.loads.table
+    assert t.horizontalHeaderItem(C_MODE).text() == MODE_HEAD
+    assert (_mode(cp, "cyl_1").currentText(), _mode(cp, "cyl_1").currentData()) == ("준정적", STATIC)
+    assert (_mode(cp, "cyl_impact").currentText(), _mode(cp, "cyl_impact").currentData()) == ("충격", IMPACT)
+    assert "준정적 압축" in _mode(cp, "cyl_1").toolTip()                            # 온전한 이름은 말풍선
+    assert "바꿀 수 없습니다" in _mode(cp, "cyl_1").toolTip()                        # 데이터가 붙은 케이스
+    static_mass, impact_mass = _cell(cp, "cyl_1", "mass"), _cell(cp, "cyl_impact", "mass")
+    assert static_mass.text() == "" and not static_mass.flags() & Qt.ItemIsEditable  # 준정적은 질량 칸을 잠근다
+    assert impact_mass.text() == "5000" and impact_mass.flags() & Qt.ItemIsEditable  # 충격 = 위 평판 질량(g)
+    assert _cell(cp, "cyl_1", "velocity").toolTip() != _cell(cp, "cyl_impact", "velocity").toolTip()
+    assert "닿는 순간" in _cell(cp, "cyl_impact", "velocity").toolTip()
+    # 8열이 1280 폭 왼쪽 카드에 가로 스크롤 없이
+    assert t.horizontalScrollBar().maximum() == 0
+    assert sum(t.horizontalHeader().sectionSize(c) for c in range(t.columnCount())) <= t.viewport().width()
+    assert cp.loads.new_test.isVisibleTo(cp) and cp.loads.new_test.currentText() == "준정적"
+
+
+def test_switching_the_mode_changes_the_fields_and_saves(comp):
+    app, _mp, cp = comp
+    cp.show_tab("loads")
+    combo = _mode(cp, "cyl_impact")
+    combo.setCurrentIndex(combo.findData(STATIC))
+    case = _case(app, "cyl_impact")
+    assert case.test_id == STATIC and dict(case.load)["velocity"] == pytest.approx(100.0)
+    assert "방식을 준정적 압축(으)로 바꿔 저장했습니다" in cp.load_message.text()
+    mass = _cell(cp, "cyl_impact", "mass")
+    assert not mass.flags() & Qt.ItemIsEditable and "충격" in mass.toolTip()        # 남은 질량은 흐리게, 까닭은 말풍선
+    combo = _mode(cp, "cyl_impact")
+    combo.setCurrentIndex(combo.findData(IMPACT))
+    assert _case(app, "cyl_impact").test_id == IMPACT and _cell(cp, "cyl_impact", "mass").flags() & Qt.ItemIsEditable
+
+
+def test_a_case_with_data_keeps_its_mode(comp):
+    app, _mp, cp = comp
+    cp.show_tab("loads")
+    before = _case(app, "cyl_1")
+    combo = _mode(cp, "cyl_1")
+    combo.setCurrentIndex(combo.findData(IMPACT))
+    assert _case(app, "cyl_1") == before                                           # 바꾸지 않는다
+    assert _mode(cp, "cyl_1").currentData() == STATIC                              # 칸도 저장값으로
+    assert cp.load_message.text() and "데이터" in cp.load_message.text()
+
+
+def test_impact_mass_is_required(comp):
+    app, _mp, cp = comp
+    cp.show_tab("loads")
+    _cell(cp, "cyl_impact", "mass").setText("")
+    assert not cp.save_loads()
+    assert dict(_case(app, "cyl_impact").load)["mass"] == pytest.approx(5.0e-3)    # 저장하지 않았다
+
+
+def test_a_new_case_takes_the_chosen_mode(comp):
+    app, _mp, cp = comp
+    cp.show_tab("loads")
+    loads = cp.loads
+    loads.select_case("cyl_impact")
+    assert loads.new_test.currentData() == IMPACT                                  # 고른 행을 따른다
+    loads.select_case("cyl_1")
+    loads.new_test.setCurrentIndex(loads.new_test.findData(IMPACT))
+    cid = loads.add_load_case()
+    assert cid
+    case = _case(app, cid)
+    assert case.test_id == IMPACT and dict(case.load)["mass"] > 0 and case.dataset_id is None
+    assert case.test_recipe_id == "comp_std--cyl_demo"                             # 확정본을 함께 쓴다
+
+
+# ---------------------------------------------------------------- 시편이 없을 때
+
+def test_no_specimen_sends_to_the_design_tab(make_window, project):
+    app = project.app()
+    mp = make_window(app).pages["model"]
+    cp = mp.test_panels["compression"]
+    assert cp.applies.table.placeholder == EMPTY_TEXT and cp.design_hint == DESIGN_HINT
+    assert cp.new_method() and cp.method().applies_to == ()
+    assert _steps(cp)[1] == (TODO, "시편 없음") and not cp.generate_btn.isEnabled()
+    mp.sub_tabs.setTabVisible(mp.tab_index["compression"], True)
+    mp.sub_tabs.setCurrentIndex(mp.tab_index["compression"])
+    cp.steps.clicked.emit(1)
+    assert mp.sub_tabs.currentIndex() == mp.pkg_tab_index and mp.side_buttons["compression"].isChecked()
+
+
+def test_the_pkg_side_does_not_show_compression_specimens(comp):
+    _app, mp, _cp = comp
+    assert mp.bend.applies.packages == [] and mp.chit.applies.packages == []
