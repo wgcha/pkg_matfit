@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -261,6 +262,30 @@ def test_switching_is_refused_with_data_or_outside_compression(env):
     assert rejected(env.ps.set_case_test, "cyl_new", "bending.3point@1").code is ErrorCode.INVALID_INPUT   # 다른 탭의 시험
     assert rejected(env.ps.set_case_test, "nope", IMPACT).code is ErrorCode.NOT_FOUND
     assert env.ps.load().case("bend_1") == saved.case("bend_1") and (env.root / RECIPE).read_bytes() == recipe
+
+
+def test_switching_checks_the_data_inside_the_lock(env, monkeypatch):
+    """방식 바꾸기의 데이터 검사는 잠금 안에서 다시 읽은 케이스로 한다: 잠금을 잡기 바로 앞에 다른 쓰기가 데이터를 붙이면
+    (잠금 밖에서 읽었다면 데이터 없는 케이스로 보여 바꾸고 그 연결을 덮었을 상황) 같은 글로 거절하고 데이터 연결을 지킨다."""
+    add_method_case(env, "cyl_new", join=True)
+    recipe, real_lock, raced = (env.root / RECIPE).read_bytes(), env.ps.hold_lock, []
+
+    @contextmanager
+    def lock_after_a_racing_write():  # noqa: ANN202
+        if not raced:                                                            # 첫 잠금 앞에 한 번만 끼어든다
+            raced.append(True)
+            add_line_dataset(env.app, "cyl_new", 0.5)                            # 다른 쓰기: 하중–변위 데이터 붙이기
+        with real_lock():
+            yield
+
+    monkeypatch.setattr(env.ps, "hold_lock", lock_after_a_racing_write)
+    err = rejected(env.ps.set_case_test, "cyl_new", IMPACT)
+    assert raced and err.code is ErrorCode.INVALID_INPUT and [i.path for i in err.issues] == ["dataset_id"]
+    assert err.message == ("케이스 cyl_new에 시험 데이터가 붙어 있어 방식을 바꿀 수 없습니다(준정적 압축은 하중–변위, 충격 압축은 "
+                           "하중–시간 데이터) — [하중 추가]로 새 케이스를 만드세요")
+    case = env.ps.load().case("cyl_new")
+    assert case.test_id == STATIC and case.dataset_id is not None                # 끼어든 쓰기가 남는다
+    assert (env.root / RECIPE).read_bytes() == recipe
 
 
 def test_switched_case_takes_time_data_only(env):
