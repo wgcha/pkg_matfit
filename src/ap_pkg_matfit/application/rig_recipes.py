@@ -12,7 +12,6 @@ stage8-chit.md §Q5·stage18-recipe-combos.md).
 """
 from __future__ import annotations
 
-import copy
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -39,11 +38,13 @@ from ap_pkg_matfit.domain.labels import internal_error
 from .evaluations import BuiltModel, ModelBuilder, _mid_card_context, mesh_invalid
 from .ports import CardContext, ProjectFiles, RigKeywordIO, _cached_mesh_fingerprint
 from .legacy_record import MigrationCache, reconfirm_reason
-from .method_store import MethodStore, RecipeFolder, check_recipe_id, check_recipe_target, invalid
-from .recipe_combos import (
-    check_applies_to, check_method_id, combo_id, condition_key, method_changed_reason, pkg_changed_reason,
-)
+from .method_store import RecipeFolder, check_recipe_id, check_recipe_target, invalid
+from .recipe_combos import check_applies_to, check_method_id, combo_id, condition_key
 from .recipe_links import CompileScope, LinkEnv, RecipeLink, side_name
+from . import rig_methods
+from .rig_methods import (  # noqa: F401 - 옮긴 이름을 예전 경로(rig_recipes.<이름>)로도 쓴다
+    RigMethodStore, _id_issues, rig_config_change, rig_refresh_reason,
+)
 from .rig_service import RigRecord, RigService, rig_json_path
 
 if TYPE_CHECKING:   # project_service가 이 모듈을 실행 시 쓰지 않게(연결은 recipe_links 경유)
@@ -94,30 +95,6 @@ def load_recipe(files: ProjectFiles, recipe_id: str, recipe_hash_: str, *, check
     if r.model_sha256:
         files.read_bytes(f"{base}/model.k", r.model_sha256)
     return r
-
-
-def rig_config_change(cur: "RigConfig | None", old: "RigConfig") -> str | None:
-    """지금 시험기 설정(하중 채널·충격 축·장착 파트·파트 역할)이 확정 스냅샷(`old`)과 다르면 사유, 같거나
-    비교할 수 없으면 None. rig 원본(.k)이 바뀐 경우는 컴파일러가 따로 경고하므로 여기서는 보지 않는다."""
-    if cur is None or cur.rig_sha256 != old.rig_sha256:
-        return None
-    diffs = []
-    if cur.interface.force != old.interface.force:
-        diffs.append("하중 채널")
-    if cur.interface.impact_axis != old.interface.impact_axis:
-        diffs.append("충격 축")
-    if cur.interface.mount_pid != old.interface.mount_pid or \
-            tuple(cur.interface.mount_center) != tuple(old.interface.mount_center):
-        diffs.append("장착 파트")
-    if tuple(cur.roles) != tuple(old.roles):
-        diffs.append("파트 역할")
-    return f"시험기 설정({'·'.join(diffs)})이 확정 때와 다르다" if diffs else None
-
-
-def rig_refresh_reason(cur: "RigConfig", stored: "RigConfig") -> str:
-    """방법의 시험기 설정 사본(`stored`)을 지금 설정(`cur`)으로 갱신한 사유: `rig_config_change`, 그것이 보지 않는
-    차이(rig 원본 sha만 바뀜 등)면 기본 글. 방법 검사 경고와 재확정 실패 오류가 같은 글을 쓴다."""
-    return rig_config_change(cur, stored) or f"시험기 {cur.rig_id} 설정이 시험 레시피 저장 때와 다르다"
 
 
 def card_context_for(base: CardContext, recipe: RigRecipe | None) -> CardContext:
@@ -308,24 +285,16 @@ RIG_LINK = RigRecipeLink()
 
 # ---------------------------------------------------------------- 서비스
 
-class RigRecipeService(MethodStore[RigMethod, RigRecipe]):
+class RigRecipeService(RigMethodStore[RigMethod, RigRecipe]):
     kind = "rig"
     link = RIG_LINK
     folder = RIG_FOLDER
     method_type = RigMethod
 
     def __init__(self, files: ProjectFiles, rigs: RigService, io: RigKeywordIO, projects: "ProjectService") -> None:
-        super().__init__(files, projects)
-        self._rigs = rigs
+        super().__init__(files, projects, rigs)
         self._io = io
         self._migration = MigrationCache(files)     # v1 변환 기록(단계 18 D3, 한 번 읽기)
-
-    def with_rigs(self, rigs: RigService) -> "RigRecipeService":
-        """같은 프로젝트를 다른 시험기 목록으로 보는 서비스(쓰기 없는 계획용: `ProjectRigs.trial()`). 방법 초안·검사·조합
-        상태가 그 목록의 시험기 설정을 읽는다."""
-        out = copy.copy(self)
-        out._rigs = rigs
-        return out
 
     # -------------------------------------------------------------- 미리보기·확정
 
@@ -359,10 +328,7 @@ class RigRecipeService(MethodStore[RigMethod, RigRecipe]):
         fixed_bytes, report = self._io.write_fixed(data, inc, draft.rig)
         preview = self.generate(draft)
         if not preview.ok:
-            bad = tuple(Issue(ErrorCode.MESH_INVALID, c.name, f"{c.detail} (한도 {c.limit})")
-                        for c in preview.checks if not c.passed)
-            raise MatfitError(ErrorCode.MESH_INVALID,
-                              f"메쉬 검사 실패: {', '.join(i.path for i in bad) or '-'}", issues=bad)
+            raise mesh_invalid(preview.mesh)
         fixed_sha = sha256_bytes(fixed_bytes)
         pgh = package_geometry_hash(pkg)
         h = recipe_hash(draft.rig, fixed_sha, pgh, draft.chit, preview.ids)
@@ -402,13 +368,6 @@ class RigRecipeService(MethodStore[RigMethod, RigRecipe]):
         }, kind="chit_mesh_summary")
         self.folder.write_recipe(self._files, recipe)
         return recipe
-
-    def current_rig_config(self, rig_id: str) -> RigConfig | None:
-        """지금 시험기 설정(프로젝트 복사본 또는 라이브러리 + 프로젝트 덮어쓰기). 없으면 None."""
-        try:
-            return self._rigs.get(rig_id).config
-        except (MatfitError, AttributeError):
-            return None
 
     # -------------------------------------------------------------- 시험 레시피(방법)·조합(단계 18 D1, 공용은 MethodStore)
 
@@ -468,10 +427,7 @@ class RigRecipeService(MethodStore[RigMethod, RigRecipe]):
             return (Issue(e.code, "rig", e.message),)
         out = list(issues)
         out += [i for i in friction_issues_of(m.chit) if i.severity == "warning"]    # 마찰 경고는 방법에 한 번(D2)
-        if m != stored:
-            why = rig_refresh_reason(m.rig, stored.rig)
-            out.append(Issue(ErrorCode.INVALID_STATE, "rig", f"{why} — 확정하면 시험 레시피 {method_id}의 시험기 설정을 "
-                                                             "지금 설정으로 갱신한다", "warning"))
+        out += self._refresh_issues(stored, m)
         return (*out, *self._target_issues(m))
 
     def package_issues(self, method: RigMethod, package: PackageSpec) -> tuple[Issue, ...]:
@@ -491,20 +447,8 @@ class RigRecipeService(MethodStore[RigMethod, RigRecipe]):
         if source is not None:
             return self._confirm(RigRecipeDraft(rid, source.rig, package_id, source.chit, source.ids), method_id,
                                  latest=False)
-        stored = self.method(method_id)
-        src: RigMethod | None = None
-        try:
-            src = self._current(stored)
-            recipe = self._confirm(RigRecipeDraft(rid, src.rig, package_id, src.chit, src.ids), method_id)
-        except MatfitError as e:
-            if src is None or src.rig == stored.rig:    # 갱신 못 함(그 오류에 사유가 있다)·갱신 없음: 그대로
-                raise
-            msg = (f"{rig_refresh_reason(src.rig, stored.rig)} — 지금 시험기 설정으로 PKG별 시험 모델 {rid}를 확정할 수 없다: "
-                   f"{e.message}")
-            raise MatfitError(e.code, msg, issues=e.issues or (Issue(e.code, "rig", msg),)) from e
-        if src != stored:
-            self._write_method(src)
-        return recipe
+        return self._confirm_current(method_id, rid, lambda src: self._confirm(
+            RigRecipeDraft(rid, src.rig, package_id, src.chit, src.ids), method_id))
 
     def generate_combo(self, method_id: str, package_id: str) -> ChitPreview:
         """조합 미리보기(쓰기 없음): 확정과 같은 조합 초안(지금 시험기 설정으로 갱신한 방법)으로 `generate`."""
@@ -523,19 +467,9 @@ class RigRecipeService(MethodStore[RigMethod, RigRecipe]):
         return CaseSpec(case_id, specimen_id, kind.test_id, kind.default_jig, side, None, "fit",
                         tuple(kind.load_defaults), condition_id=m.method_id)
 
-    def _current(self, method: RigMethod) -> RigMethod:
-        """방법의 시험기 설정 사본을 지금 시험기 설정으로 갱신한 방법(쓰기 없음). 2단계 CHIT 초안(`current_draft`)과
-        같은 규칙: rig = 지금 설정, 시험기 PCB 사용 여부(`rig_board_pid`)도 역할을 따라간다. 같으면 그대로.
-        시험기를 읽을 수 없으면 MatfitError(사유에 시험기·방법 ID)."""
-        try:
-            rec = self._rigs.get(method.rig.rig_id)
-        except MatfitError as e:
-            msg = (f"시험기 {method.rig.rig_id}를 읽을 수 없어 시험 레시피 {method.method_id}의 시험기 설정을 지금 설정으로 "
-                   f"갱신할 수 없다: {e.message}")
-            raise MatfitError(e.code, msg, issues=(Issue(e.code, "rig", msg),)) from e
-        if rec.config == method.rig:
-            return method
-        out = replace(method, rig=rec.config)
+    def _with_rig(self, method: RigMethod, rec: RigRecord) -> RigMethod:
+        """2단계 CHIT 초안(`current_draft`)과 같은 규칙: 시험기 PCB 사용 여부(`rig_board_pid`)도 지금 역할을 따라간다."""
+        out: RigMethod = super()._with_rig(method, rec)
         board = rig_board_candidate(rec.model.parts, rec.config.roles)
         if board != method.chit.rig_board_pid:
             out = replace(out, chit=replace(method.chit, rig_board_pid=board))
@@ -578,30 +512,14 @@ class RigRecipeService(MethodStore[RigMethod, RigRecipe]):
                 issues += [i for i in validate_chit(chit, pkg) if i.severity == "error"]
         else:       # 방법(PKG 없음): 마찰 값 오류는 PKG와 무관하게 본다(단계 18 D2)
             issues += [i for i in friction_issues_of(chit) if i.severity == "error"]
-        for k in ("node", "element", "part", "mid", "secid", "set", "contact"):
-            v = getattr(ids, k)
-            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
-                bad(f"ids.{k}", f"ID 기저는 0(자동) 이상 정수: {v!r}")
-        return rec, pkg, issues
+        return rec, pkg, issues + _id_issues(ids)
 
 
 def _combo_mismatch(method: RigMethod, package_id: str, pgh: str, rec: RigRecipe,
                     cur_rig: RigConfig | None) -> str | None:
-    """조합 확정본이 지금 방법·PKG·시험기와 맞지 않는 사유(맞으면 None): PKG 형상 → CHIT 사양·시험기 설정 → 방법 ID
-    기저의 0이 아닌 칸 → 지금 시험기 설정 변경 순."""
-    if rec.package_geometry_hash != pgh:
-        return pkg_changed_reason(package_id)
-    if method.chit != rec.chit:
-        return method_changed_reason(method.method_id)
-    if method.rig != rec.rig:     # 다른 조합 재확정이 방법의 시험기 설정을 갱신했으면 사유는 시험기 설정 변경
-        return rig_config_change(cur_rig, rec.rig) or method_changed_reason(method.method_id)
-    for k in ("node", "element", "part", "mid", "secid", "set", "contact"):
-        v = getattr(method.ids, k)
-        if v != 0 and v != getattr(rec.ids, k):
-            return method_changed_reason(method.method_id)
-    return rig_config_change(cur_rig, rec.rig)
+    """조합 확정본이 지금 방법·PKG·시험기와 맞지 않는 사유(맞으면 None, `rig_methods._combo_mismatch`). 시험 사양 = CHIT 사양."""
+    return rig_methods._combo_mismatch(method, package_id, pgh, rec, cur_rig, same_spec=method.chit == rec.chit)
 
 
 def _fixed_parts(rec: RigRecord, draft: RigRecipeDraft) -> list[RigPart]:
-    roles = dict(draft.rig.roles)
-    return [p for p in sorted(rec.model.parts, key=lambda q: q.pid) if roles.get(p.pid) == "fixed"]
+    return rig_methods._fixed_parts(rec, draft.rig)

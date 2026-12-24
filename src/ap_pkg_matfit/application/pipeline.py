@@ -38,7 +38,7 @@ from . import verify_run
 from ._snapshot import _raw_plan, load_any_plan, run_dir
 from .package_import import package_mesh_loader
 from .evaluations import (BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context,
-                          material_rate)
+                          material_rate, stage_rate)
 from .knowledge_service import (
     PLAUSIBILITY_FILE, carried_record_need, join_needs, param_units, plan_guard_mode, plan_guard_verdict,
     read_received_lock, read_record, record_json, stage_values, stage_verdict,
@@ -962,7 +962,7 @@ class RunExecutor:
             job_id = f"{ctx.run_id}.{local}"
             ws = ctx.path(f"jobs/{local}")
             ledger.register(job_id, st.stage_id, candidate_id, case.case_id, ws)
-            rate = material_rate(case.test_id)
+            rate = stage_rate(case.test_id, st.lock_source) if st.kind == "fit" else material_rate(case.test_id)
             if rate not in by_rate:
                 by_rate[rate] = with_raw_cards(model.resolve(params, plan.material_modes, rate), plan.raw_cards)
             # 요청별 카드 컨텍스트: 스냅샷 연결 케이스(예: chit)는 시험 레시피 MID 기저(model.k와 같은 매핑)
@@ -1336,8 +1336,9 @@ class _Live:
                            tuple(self.evaluations), self.done)
 
     def unmeasured(self, ev: Evaluation) -> str:
-        """테이프 정적 시험만: 해석은 끝났는데 비교할 값을 계산하지 못한 이유. PKG 시험의 저장 결과는 그대로 둔다."""
-        if self.st.objective is None or self.models[ev.case_id].geometry.tape is None:
+        """테이프 시험만: 해석은 끝났는데 비교할 값을 계산하지 못한 이유. PKG 시험의 저장 결과는 그대로 둔다."""
+        geo = self.models[ev.case_id].geometry
+        if self.st.objective is None or (geo.tape is None and geo.dupont is None):
             return ""
         return unmeasured_reason(ev, self.st.objective)
 
