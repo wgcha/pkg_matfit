@@ -20,7 +20,7 @@ from tests.fixtures.make_project import FakeClock, Sleeper
 PLAN = "recipes/tape_static_fast.yaml"
 STATIC_KEYS, RATE_KEYS = ("tape.coh_t0", "tape.coh_g1c"), ("tape.coh_t1", "tape.coh_g1c_inf")
 ONE_SPEED_NOTE = "이 속도의 곡선만으로 수직 강도와 파괴 에너지 값을 정합니다(속도 항 없음)"
-RATES_NOTE = "앞 단계의 정적 값은 그대로 두고 속도에 따른 강도·파괴 에너지만 더 찾습니다"
+RATES_NOTE = "앞 단계에서 찾은 값은 그대로 두고 속도에 따른 강도·파괴 에너지만 더 찾습니다"
 
 
 def _open(root: Path):
@@ -198,7 +198,7 @@ def test_another_test_gets_the_same_row(app, make_window):
         path.write_text(path.read_text(encoding="utf-8").replace(TAPE_IMPACT.test_id, kind.test_id), encoding="utf-8")
         _win, page = _loaded(make_window, app)
         assert page.speed_row.isVisible() and page.speed_combo.currentText() == "속도 항까지 · 2, 3 m/s"
-        assert page.speed_note.text() == "앞 단계의 정적 값은 그대로 두고 속도에 따른 항복 응력만 더 찾습니다"
+        assert page.speed_note.text() == "앞 단계에서 찾은 값은 그대로 두고 속도에 따른 항복 응력만 더 찾습니다"
         _pick(page, "한 속도 카드 · 3 m/s")
         assert page.speed_note.text() == "이 속도의 곡선만으로 초기 강성과 항복 응력 값을 정합니다(속도 항 없음)"
         assert (page.model.rows[-1].cases, page.model.rows[-1].lock_from) == (("frame_3",), "")

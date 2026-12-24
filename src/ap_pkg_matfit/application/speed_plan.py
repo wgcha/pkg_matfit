@@ -28,7 +28,7 @@ BASE_LOCK = "static_properties"        # 바탕 단계에 넘길 값 이름이 �
 NEED_SPEEDS = "속도가 다른 시험 곡선이 2개 이상 있어야 고를 수 있습니다"
 # 고르기 칸의 설명 한 줄: 한 속도 카드, 속도 항까지(빈칸 = `TestKind.speed_values`), 직접 고름
 ONE_SPEED_NOTE = "이 속도의 곡선만으로 {} 값을 정합니다(속도 항 없음)"
-RATES_NOTE = "앞 단계의 정적 값은 그대로 두고 {}만 더 찾습니다"
+RATES_NOTE = "앞 단계에서 찾은 값은 그대로 두고 {}만 더 찾습니다"
 OWN_SPEED_NOTE = "단계 표가 두 방식과 다릅니다. 하나를 고르면 표가 그 방식으로 바뀝니다"
 
 SourceOf = Callable[[str], str | None]              # 보통 `ScatterService.source_of`
@@ -329,6 +329,7 @@ def _base_for(rows: Sequence[StageRow], at: int, used: Sequence[SpeedGroup], kin
             own = next((r for r in free if _is_slow_base(r, kind, used)), free[0])
             return own, [], f"가장 느린 속도 {speeds_text(used[:1])}의 단계를 앞에 두었습니다: {own.stage_id}"
         made = new_row(kind.test_id, used[0].case_ids, "static")
+        return None, [made], f"가장 느린 속도 {speeds_text(used[:1])}의 단계를 앞에 넣었습니다: {made.stage_id}({', '.join(made.cases)})"
     return None, [made], f"정적 값을 찾는 단계를 앞에 넣었습니다: {made.stage_id}({', '.join(made.cases)})"
 
 

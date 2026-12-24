@@ -86,7 +86,7 @@ def test_the_slowest_speed_becomes_the_base_and_leaves_again():
     base, fast = rows
     assert (base.test, base.cases, base.material_keys, base.lock_from) == (FAST, ("f1",), ("tape.coh_t0", "tape.coh_g1c"), "")
     assert (fast.stage_id, fast.cases, fast.material_keys) == ("fast", ("f2", "f3"), ("tape.coh_t1", "tape.coh_g1c_inf"))
-    assert fast.lock_from == f"{base.stage_id}.{base.lock_output}" and held == () and "new_static(f1)" in note
+    assert fast.lock_from == f"{base.stage_id}.{base.lock_output}" and held == () and note == "가장 느린 속도 1 m/s의 단계를 앞에 넣었습니다: new_static(f1)"
     back, held, note = _pick(rows, project, "3 m/s")
     assert back == start and held == (base,) and note.startswith("계획에서 뺀 단계: new_static. ")
     assert _pick(back, project, SP.RATES, held)[:2] == (rows, ())
