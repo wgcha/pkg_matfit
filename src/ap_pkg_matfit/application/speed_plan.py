@@ -332,6 +332,7 @@ def _with_rates(rows: Sequence[StageRow], at: int, used: Sequence[SpeedGroup], k
             used = used[1:]
         if not ready.material_keys or {k.partition(".")[2] for k in ready.material_keys} & set(kind.rate_params):
             ready = _with_keys(ready, "static", new_row)
+        ready = _joint_base(ready, kind, new_row)
         head = [ready if r is base else r for r in head]
         lock = f"{ready.stage_id}.{ready.lock_output}"
     stage = replace(rows[at], cases=tuple(cid for g in used for cid in g.case_ids), lock_from=lock, parallel=False)
@@ -342,18 +343,24 @@ def _base_for(rows: Sequence[StageRow], at: int, used: Sequence[SpeedGroup], kin
               removed: Sequence[StageRow], static: tuple[str, tuple[str, ...]] | None) -> tuple[StageRow | None, list[StageRow], str]:
     """(계획에 있는 바탕 단계, 앞에 넣을 단계들(마지막이 바탕), 안내 글). 계획에 있는 정적 단계 → 빼 둔 단계 → 불러온 계획이 받던 확정값
     파일(단계 없음) → 정적 시험(`static` = (시험, 케이스))의 새 단계 → 가장 느린 속도의 단계(계획에 있는 이 시험의 단계 → 새 단계).
-    함께 맞추는 시험은 마지막 갈래 대신 (None, [], "")를 돌려준다(바탕 없음)."""
+    함께 맞추는 시험은 정적 단계가 이 시험이 정하는 값을 찾지 않아도 그 값을 더 찾게 해(`_joint_base`) 바탕으로 쓰고, 마지막 갈래 대신
+    (None, [], "")를 돌려준다(바탕 없음)."""
     others = [*reversed(rows[:at]), *reversed(rows[at + 1:])]
-    for r in others:
-        if _is_static_kin(r.test, kind) and _finds(r, kind):
+    statics = [r for r in others if _is_static_kin(r.test, kind)]
+    for r in statics:
+        if _finds(r, kind):
             return r, [], f"앞 단계의 확정값을 받도록 바꿨습니다({_names((r,), kind)})"
+    for r in statics:                                                 # 함께 맞추는 시험만: 정적 이름 값을 더 찾게 해 바탕으로 쓴다
+        if _finds(_joint_base(r, kind, new_row), kind):
+            return r, [], (f"앞 단계의 확정값을 받도록 바꿨습니다({_names((r,), kind)}) · {r.stage_id}에서 "
+                           f"{kind.speed_values[0]}도 찾습니다")
     free = [r for r in others if r.test == kind.test_id and not r.lock_from]
     back = _returning(removed, kind, used)
     if back and not (free and back[-1].test == kind.test_id):         # 이 시험의 단계를 새로 만들었으면 옛것은 되돌리지 않는다
         return None, back, f"계획에 되돌린 {_names(back, kind)}"
     if str(rows[at].raw.get("lock_from") or "").startswith("project:"):
         return None, [], "불러온 계획이 쓰던 확정값 파일을 다시 받도록 바꿨습니다"
-    made = new_row(*static, "static") if static is not None else None
+    made = _joint_base(new_row(*static, "static"), kind, new_row) if static is not None else None
     if made is None or len(used) > 1 and not _finds(made, kind):      # 정적 데이터가 다른 값만 정하는 시편이다
         if kind.rate_base == JOINT:
             return None, [], ""
@@ -363,6 +370,25 @@ def _base_for(rows: Sequence[StageRow], at: int, used: Sequence[SpeedGroup], kin
         made = new_row(kind.test_id, used[0].case_ids, "static")
         return None, [made], f"가장 느린 속도 {speeds_text(used[:1])}의 단계를 앞에 넣었습니다: {made.stage_id}({', '.join(made.cases)})"
     return None, [made], f"정적 값을 찾는 단계를 앞에 넣었습니다: {made.stage_id}({', '.join(made.cases)})"
+
+
+def _joint_base(row: StageRow, kind: TestKind, new_row: NewRow) -> StageRow:
+    """함께 맞추는 시험(`TestKind.rate_base` "joint")의 바탕이 될 같은 계열 정적 단계. 이 시험이 정하는 값을 하나도 찾지 않으면(정적
+    시험은 기준값이 있을 때만 σy·Etan을 기본으로 고른다, `TestKind.fit_keys` 둘째 칸) 이 시험의 정적 구분 기본 변수 가운데 그 정적 시험도
+    정하는 것(두 설명서의 `fit_keys`, 속도 값 빼고)을 더 찾게 한다 — 바탕이 정적 이름 값을 넘겨야 이 시험의 단계가 속도 항만 찾는다.
+    변수는 `new_row`(이 시험 · 그 단계의 케이스 · 정적 구분)가 고른 것이라 후보 규칙(탐색할 수 없는 키)을 따른다. 시도 횟수는
+    권장값이던 단계만 따라간다. 그 밖의 시험·단계는 그대로 돌려준다."""
+    if kind.rate_base != JOINT or not _is_static_kin(row.test, kind) or _finds(row, kind):
+        return row
+    from .plan_builder import suggested_evaluations         # plan_builder가 이 모듈을 쓴다
+
+    names = {n for part in TEST_KINDS.require(row.test).fit_keys for n in part} - set(kind.rate_params)
+    more = [k for k in new_row(kind.test_id, row.cases, "static").material_keys if k.partition(".")[2] in names]
+    keys = tuple(dict.fromkeys((*row.material_keys, *more)))
+    if keys == row.material_keys:
+        return row
+    return replace(row, material_keys=keys,
+                   max_evaluations=suggested_evaluations(len(keys)) if row.auto_evaluations else row.max_evaluations)
 
 
 def _joint(rows: Sequence[StageRow], at: int, used: Sequence[SpeedGroup], kind: TestKind, new_row: NewRow,
