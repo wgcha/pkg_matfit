@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import time
+import tomllib
 from ctypes import wintypes
 from pathlib import Path
 
@@ -30,6 +31,7 @@ STOP_FILE = Path(os.environ.get("LOCALAPPDATA", "")) / "ap_pkg_matfit" / "stop_i
 GUI, CLI = APP / "AP_PKG_MatFit.exe", APP / "matfit.exe"
 MENU = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "AP_PKG_MatFit"
 BAT, BAT_DEFAULT = APP / "dyna" / "run_lsdyna_mpp.bat", APP / "dyna" / "run_lsdyna_mpp.default.bat"
+CLIENT_BATS = [f"{verb}_{c}.bat" for c in ("gemini", "codex", "claude") for verb in ("connect", "disconnect")]
 PROBE = '''import ctypes, json, os, sys, time
 buf = ctypes.create_unicode_buffer(1024)
 ctypes.windll.kernel32.GetDllDirectoryW(1024, buf)
@@ -194,13 +196,13 @@ def main() -> int:
 
     step(f"1. 새 PC에 설치({OLD})")
     ok(setup(a.old, "1_install") == 0, "설치 종료 코드 0")
-    for p in (GUI, CLI, BAT, BAT_DEFAULT, APP / "connect_gemini.bat", APP / "disconnect_gemini.bat"):
+    for p in (GUI, CLI, BAT, BAT_DEFAULT, *(APP / b for b in CLIENT_BATS)):
         ok(p.is_file(), f"{p.relative_to(APP)} 있음")
     ok(installed_version() == OLD, f"제어판 버전 {OLD}")
     ok((subsystem(GUI), subsystem(CLI)) == (2, 3), "AP_PKG_MatFit.exe는 창 전용, matfit.exe는 콘솔")
     names = sorted(p.stem for p in MENU.glob("*.lnk"))
-    ok(names == sorted(["AP_PKG_MatFit", "Gemini CLI 연결", "Gemini CLI 연결 해제", "AP_PKG_MatFit 제거"]),
-       f"시작 메뉴 {names}")
+    ok(names == sorted(["AP_PKG_MatFit", "Gemini CLI 연결", "Gemini CLI 연결 해제", "Codex CLI 연결", "Codex CLI 연결 해제",
+                        "Claude Code 연결", "Claude Code 연결 해제", "AP_PKG_MatFit 제거"]), f"시작 메뉴 {names}")
     cli("--help")
 
     step("2. mock 실행(설치된 worker)")
@@ -260,6 +262,22 @@ def main() -> int:
                        stdin=subprocess.DEVNULL, timeout=120)
     ok(r.returncode == 0 and b"fake gemini in" in r.stdout, f"connect_gemini.bat이 gemini를 연다: {r.stdout[-200:]!r}")
 
+    step("6b. Codex CLI·Claude Code 연결")
+    for client, rel in (("codex", ".codex/config.toml"), ("claude", ".mcp.json")):
+        out = cli("agent", "connect", "--client", client, "--workspace", str(APP), "--check", "--json")
+        data = json.loads(out[out.index("{"):out.rindex("}") + 1])["data"]
+        ok(data["check"]["tools"] > 40, f"{client}: 설치된 exe로 MCP 서버 시작, 도구 {data['check']['tools']}개")
+        raw = (APP / rel).read_bytes()
+        server = (tomllib.loads(raw.decode("utf-8"))["mcp_servers"] if client == "codex"
+                  else json.loads(raw)["mcpServers"])["matfit"]
+        ok(Path(server["command"]) == CLI and server["args"][0] == "mcp", f"{client} 연결 명령 {server['command']} {server['args']}")
+        (fake / f"{client}.cmd").write_bytes(f"@echo fake {client} in %CD%\r\n@exit /b 0\r\n".encode("ascii"))
+        r = subprocess.run(["cmd", "/c", str(APP / f"connect_{client}.bat")], capture_output=True, env=env,
+                           stdin=subprocess.DEVNULL, timeout=120)
+        ok(r.returncode == 0 and f"fake {client} in".encode() in r.stdout,
+           f"connect_{client}.bat이 {client}를 연다: {r.stdout[-200:]!r}")
+    ok((APP / ".claude" / "settings.local.json").is_file(), "Claude Code 개인 설정(.claude/settings.local.json)")
+
     step(f"7. 업데이트({OLD} → {a.new_version})")
     import_data(proj, 3)
     ok(not (proj / "backups").exists(), "같은 버전에서 저장할 때는 백업 없음")
@@ -274,6 +292,8 @@ def main() -> int:
     ok(not (APP / "_internal" / "left_over.txt").exists(), "이전 버전 파일이 남지 않음")
     ok(BAT.read_bytes() == edited and BAT_DEFAULT.read_bytes() != edited, "고친 dyna 배치를 그대로 둠")
     ok((APP / ".gemini" / "settings.json").is_file(), "Gemini 연결 설정을 그대로 둠")
+    ok(all((APP / rel).is_file() for rel in (".codex/config.toml", ".mcp.json", ".claude/settings.local.json")),
+       "Codex·Claude 연결 설정을 그대로 둠")
     ok(profile.read_bytes() == saved_profile, "솔버 등록을 그대로 둠")
     gui, hwnd = open_gui(proj, f"AP PKG MatFit {a.new_version}", "7_gui_new")
     close_gui(gui, hwnd)

@@ -13,7 +13,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from ap_pkg_matfit import agent_connect
 from ap_pkg_matfit.agent import TOOLSET_VERSION
-from ap_pkg_matfit.agent.client_config import CLIENTS, SERVER_KEY, server_args
+from ap_pkg_matfit.agent.client_config import CLIENT_SPECS, CLIENTS, SERVER_KEY, ClientSpec, server_args
 from ap_pkg_matfit.agent.registry import dumps as tool_dumps
 from ap_pkg_matfit.agent.spec import (
     RUN_WAIT_HARD_MAX_S, RUN_WAIT_MAX_DEFAULT_S, AgentSession, Mode, ServerSettings, ToolContext,
@@ -504,7 +504,7 @@ def _cmd_recipe_combo_confirm(args: argparse.Namespace, out: _Out) -> int:
         else:
             lines.append(f"{r.combo_id}\t실패\t{r.error.code}: {r.error.message}")
     if not results:
-        lines.append(f"확정할 {noun} 없음: 시험 레시피 {args.method}의 대상 {noun}{"가" if noun == "PKG" else "이"} 모두 확정되어 있습니다")
+        lines.append(f"확정할 {noun} 없음: 시험 레시피 {args.method}의 대상 {noun}{'가' if noun == 'PKG' else '이'} 모두 확정되어 있습니다")
     out.emit({"kind": args.kind, "method_id": args.method, "results": rows}, lines)
     failed = [r.error for r in results if r.error is not None]
     if not failed:
@@ -965,7 +965,7 @@ def _listed_projects() -> tuple[tuple[str, ...], str | None]:
 
 
 def _workspace_root(args: argparse.Namespace) -> Path:
-    """`--workspace`(주지 않으면 현재 폴더) — Gemini CLI 작업 폴더(설치 폴더, §10.4). 폴더가 없으면 NOT_FOUND."""
+    """`--workspace`(주지 않으면 현재 폴더) — 클라이언트 작업 폴더(설치 폴더, §10.4). 폴더가 없으면 NOT_FOUND."""
     root = Path(args.workspace if args.workspace is not None else ".").resolve()
     if not root.is_dir():
         raise MatfitError(ErrorCode.NOT_FOUND, f"작업 폴더를 찾을 수 없습니다: {root}",
@@ -985,9 +985,9 @@ def _ignored_project_options(args: argparse.Namespace, *, project: bool) -> list
     return out
 
 
-def _ignored_note(options: Sequence[str]) -> str:
-    return (f"참고: 프로젝트 선택 옵션({', '.join(options)})은 이제 쓰지 않습니다 — Gemini는 설치 폴더에 연결하고 프로젝트는 "
-            "Gemini에서 project_recent·project_open으로 엽니다.")
+def _ignored_note(options: Sequence[str], spec: ClientSpec = CLIENT_SPECS["gemini"]) -> str:
+    return (f"참고: 프로젝트 선택 옵션({', '.join(options)})은 이제 쓰지 않습니다 — {spec.short}는 설치 폴더에 연결하고 "
+            f"프로젝트는 {spec.short}에서 project_recent·project_open으로 엽니다.")
 
 
 def _internal(e: Exception) -> MatfitError:
@@ -998,6 +998,7 @@ def _internal(e: Exception) -> MatfitError:
 def _agent_error(out: _Out, e: MatfitError, data: Mapping[str, Any] | None = None) -> int:
     """agent connect·disconnect 오류: `--json`이면 §3 봉투 모양 한 줄, 아니면 표준 오류(수동 조각 포함)."""
     snippet = dict(e.detail).get("manual_snippet")
+    snippet_file = dict(e.detail).get("snippet_file")
     guide = list(dict(e.detail).get("install_guide") or ())
     if out.as_json:
         err: dict[str, Any] = {"code": str(e.code), "message": e.message,
@@ -1006,6 +1007,8 @@ def _agent_error(out: _Out, e: MatfitError, data: Mapping[str, Any] | None = Non
                                "retryable": bool(e.retryable), "hint": []}
         if snippet:
             err["manual_snippet"] = snippet
+        if snippet_file:
+            err["snippet_file"] = snippet_file
         if guide:
             err["install_guide"] = guide
         env: dict[str, Any] = {"ok": False, "error": err, "toolset_version": TOOLSET_VERSION, "warnings": []}
@@ -1015,7 +1018,7 @@ def _agent_error(out: _Out, e: MatfitError, data: Mapping[str, Any] | None = Non
     else:
         _err(e.code, e.message, e.issues)
         if snippet:
-            print("수동으로 넣을 조각(.gemini/settings.json):", file=sys.stderr)
+            print(f"수동으로 넣을 조각({snippet_file or '.gemini/settings.json'}):", file=sys.stderr)
             print(snippet, file=sys.stderr)
         for line in guide:
             print(line, file=sys.stderr)
@@ -1033,73 +1036,107 @@ def _legacy_lines(d: Mapping[str, Any]) -> list[str]:
     return lines
 
 
-def _connect_lines(d: Mapping[str, Any]) -> list[str]:
-    changed = "없음(이미 같은 설정)"
-    if d["changed"]:
-        changed = "예" + (f" (백업 {d['backup_path']})" if d.get("backup_path") else "")
-    lines = [f"Gemini CLI 연결{' 미리보기(쓰지 않음)' if d.get('dry_run') else ''}: {d['settings_path']}",
-             f"  작업 폴더: {d['workspace']} (프로그램 단위 — 프로젝트는 Gemini에서 엽니다)",
-             f"  변경: {changed}",
-             f"  연결 모드: {mode_ko(d['mode'])}({d['mode']}), 최고 등급: {tier_ko(d['max_tier'])}({d['max_tier']})",
-             f"  끈 Gemini 내장 도구: {', '.join(d['excluded_builtin']) or '없음'}"]
+def _builtin_off(d: Mapping[str, Any], *, where: bool = False) -> str:
+    """끈 클라이언트 내장 도구(사람용). Codex는 셸 feature + 읽기 전용 샌드박스."""
+    names = list(d["excluded_builtin"])
+    if d.get("sandbox_mode"):
+        names.append("읽기 전용 샌드박스" if d["sandbox_mode"] == "read-only" else f"샌드박스 {d['sandbox_mode']}")
+    if not names:
+        return "없음"
+    return ", ".join(names) + ("(이 폴더에서만, 켜려면 --allow-shell)" if where else "")
+
+
+def _check_lines(d: Mapping[str, Any]) -> list[str]:
+    lines = []
     if d.get("check"):
         c = d["check"]
         lines.append(f"  점검: MCP 서버 시작·도구 {c['tools']}개 확인(toolset {c['toolset_version']})")
+    trust = d.get("client_trust")
+    if trust == "trusted":
+        lines.append("  Codex 폴더 신뢰: 신뢰함(trusted) — 이 폴더 설정을 읽습니다")
+    elif trust == "untrusted":
+        lines.append(f"  Codex 폴더 신뢰: 신뢰하지 않음(untrusted) — Codex가 이 폴더 설정을 읽지 않습니다: "
+                     f"{agent_connect.codex_home() / 'config.toml'}의 [projects] 항목에서 이 폴더를 지우고 다시 실행해 "
+                     "Trust and continue를 고르세요")
+    elif trust == "unknown":
+        lines.append("  Codex 폴더 신뢰: 아직 정하지 않음 — 처음 실행할 때 Trust and continue를 고르세요")
+    return lines
+
+
+def _connect_lines(d: Mapping[str, Any], spec: ClientSpec = CLIENT_SPECS["gemini"]) -> list[str]:
+    changed = "없음(이미 같은 설정)"
+    if d.get("codex_file") == "ours_with_extras":
+        changed = "없음(matfit 관리 값이 같음 — 파일에 더한 다른 설정은 그대로 둠)"
+    if d["changed"]:
+        changed = "예" + (f" (백업 {d['backup_path']})" if d.get("backup_path") else "")
+    lines = [f"{spec.display} 연결{' 미리보기(쓰지 않음)' if d.get('dry_run') else ''}: {d['settings_path']}"]
+    if d.get("local_settings_path"):
+        lines.append(f"  개인 설정: {d['local_settings_path']}"
+                     + (f" (백업 {d['local_backup_path']})" if d.get("local_backup_path") else ""))
+    lines += [f"  작업 폴더: {d['workspace']} (프로그램 단위 — 프로젝트는 {spec.short}에서 엽니다)",
+              f"  변경: {changed}",
+              f"  연결 모드: {mode_ko(d['mode'])}({d['mode']}), 최고 등급: {tier_ko(d['max_tier'])}({d['max_tier']})",
+              f"  끈 {spec.short} 내장 도구: {_builtin_off(d)}"]
+    lines += _check_lines(d)
     lines += [f"  {ln}" for ln in _legacy_lines(d)]
     return [*lines, "다음:", *(f"  - {s}" for s in d.get("next") or ())]
 
 
-def _connect_quiet_lines(d: Mapping[str, Any]) -> list[str]:
-    """`--quiet`(connect_gemini.bat): 설정을 바꿨을 때만(처음 연결·모드 변경·설치 위치 변경) 짧은 요약 — 더한 것,
+def _connect_quiet_lines(d: Mapping[str, Any], spec: ClientSpec = CLIENT_SPECS["gemini"]) -> list[str]:
+    """`--quiet`(connect_<client>.bat): 설정을 바꿨을 때만(처음 연결·모드 변경·설치 위치 변경) 짧은 요약 — 더한 것,
     끈 내장 도구, 점검 결과, 예전 프로젝트별 연결 정리, 프로젝트 여는 법, 폴더 신뢰, 되돌리는 법. 바뀐 것이 없으면
     예전 연결을 정리했을 때만 그 한 줄."""
     if not d["changed"]:
         return _legacy_lines(d)
-    excluded = d["excluded_builtin"]
-    lines = [f"Gemini CLI를 이 폴더에 연결했습니다(프로그램 단위): {d['settings_path']}"
-             + (f" (백업 {d['backup_path']})" if d.get("backup_path") else ""),
-             f"  더한 것: MCP 서버 {SERVER_KEY}(mcpServers.{SERVER_KEY}, 프로젝트 없이 시작), 연결 모드 "
+    backups = [b for b in (d.get("backup_path"), d.get("local_backup_path")) if b]
+    lines = [f"{spec.display}를 이 폴더에 연결했습니다(프로그램 단위): {d['settings_path']}"
+             + (f", {d['local_settings_path']}" if d.get("local_settings_path") else "")
+             + (f" (백업 {', '.join(backups)})" if backups else ""),
+             f"  더한 것: MCP 서버 {SERVER_KEY}({spec.server_where}, 프로젝트 없이 시작), 연결 모드 "
              f"{mode_ko(d['mode'])}({d['mode']}, 최고 등급 {tier_ko(d['max_tier'])} {d['max_tier']})",
-             "  끈 Gemini 내장 도구: "
-             + (f"{', '.join(excluded)}(이 폴더에서만, 켜려면 --allow-shell)" if excluded else "없음")]
-    if d.get("check"):
-        c = d["check"]
-        lines.append(f"  점검: MCP 서버 시작·도구 {c['tools']}개 확인(toolset {c['toolset_version']})")
+             f"  끈 {spec.short} 내장 도구: {_builtin_off(d, where=True)}"]
+    lines += _check_lines(d)
     lines += [f"  {ln}" for ln in _legacy_lines(d)]
-    return [*lines, f"  {agent_connect.open_project_line()}",
-            "  Gemini CLI가 폴더 신뢰(Trust folder)를 물으면 신뢰를 고르세요(그래야 matfit 서버가 켜집니다)",
-            f"  되돌리기: 설치 폴더의 {agent_connect.DISCONNECT_BAT}(이 연결이 더한 것만 지웁니다)"]
+    if d.get("mcpjson_disabled"):
+        lines.append("  주의: 전에 matfit 서버를 '사용 안 함'으로 골라 Claude Code가 켜지 않습니다 — "
+                     "claude mcp reset-project-choices 뒤 다시 실행하세요")
+    return [*lines, f"  {agent_connect.open_project_line(spec.short)}", f"  {spec.trust_hint}",
+            f"  되돌리기: 설치 폴더의 {spec.disconnect_bat}(이 연결이 더한 것만 지웁니다)"]
 
 
-def _require_client(dry_run: bool) -> str:
-    """`--require-client`·`--run-client`: 클라이언트 명령(gemini) 경로. PATH에 없으면 설치 안내와 함께 NOT_FOUND
-    (설치는 하지 않는다)."""
-    exe = agent_connect.gemini_command()
+def _require_client(dry_run: bool, spec: ClientSpec = CLIENT_SPECS["gemini"]) -> str:
+    """`--require-client`·`--run-client`: 클라이언트 명령(gemini·codex·claude) 경로. PATH에 없으면 설치 안내와 함께
+    NOT_FOUND(설치는 하지 않는다)."""
+    exe = agent_connect.find_client(spec.client)
     if exe is None:
-        msg = "Gemini CLI(gemini 명령)를 PATH에서 찾지 못했습니다" + ("" if dry_run else ". 연결 설정은 끝났습니다")
-        raise MatfitError(ErrorCode.NOT_FOUND, msg, issues=(Issue(ErrorCode.NOT_FOUND, "client", "gemini 명령을 찾을 수 없습니다"),),
-                          detail=(("install_guide", tuple(agent_connect.install_guide_lines())),))
+        msg = (f"{spec.display}({spec.command} 명령)를 PATH에서 찾지 못했습니다"
+               + ("" if dry_run else ". 연결 설정은 끝났습니다"))
+        raise MatfitError(ErrorCode.NOT_FOUND, msg,
+                          issues=(Issue(ErrorCode.NOT_FOUND, "client", f"{spec.command} 명령을 찾을 수 없습니다"),),
+                          detail=(("install_guide", tuple(agent_connect.install_guide_lines(spec.client))),))
     return exe
 
 
 def _connect_mode(args: argparse.Namespace, workspace: Path, record_dir: Path) -> tuple[Mode, bool]:
-    """모드·--allow-shell: 명령 줄 값 → (`--keep-mode`면) 이 작업 폴더의 연결 기록 값(사용자 설정 폴더) → 기본
-    (operate, 셸 끔)."""
+    """모드·--allow-shell: 명령 줄 값 → (`--keep-mode`면) 이 작업 폴더의 연결 기록 값(사용자 설정 폴더, 클라이언트별)
+    → 기본(operate, 셸 끔)."""
     mode, shell = args.mode, args.allow_shell
     if args.keep_mode:
-        rec_mode, rec_shell = agent_connect.recorded_mode(record_dir, workspace)
+        rec_mode, rec_shell = agent_connect.recorded_mode(record_dir, workspace, args.client)
         mode = rec_mode if mode is None else mode
         shell = rec_shell if shell is None else shell
     return Mode(mode if mode is not None else Mode.OPERATE.value), bool(shell)
 
 
 def _cmd_agent_connect(args: argparse.Namespace, out: _Out) -> int:
-    """MCP 클라이언트(Gemini CLI) 작업 폴더 설정에 matfit 서버(프로젝트 없이 시작) 등록(§10.4). 승인 명령은 두지 않는다
-    (§9). 프로젝트 선택 옵션은 받기만 하고 쓰지 않는다(한 줄 안내). GUI 최근 프로젝트 목록은 바꾸지 않고, 그 목록의
-    예전 프로젝트 단위 연결은 기록된 것만 정리한다. `--check-if-changed`면 설정을 바꿨을 때만 `--check`를 한다.
-    `--run-client`면 이어서 같은 창에서 gemini를 작업 폴더에서 실행하고 그 종료 코드로 끝낸다(connect_gemini.bat)."""
+    """MCP 클라이언트(Gemini CLI·Codex CLI·Claude Code) 작업 폴더 설정에 matfit 서버(프로젝트 없이 시작) 등록(§10.4·
+    §10.6). 승인 명령은 두지 않는다(§9). 프로젝트 선택 옵션은 받기만 하고 쓰지 않는다(한 줄 안내). GUI 최근 프로젝트
+    목록은 바꾸지 않고, 그 목록의 예전 프로젝트 단위 Gemini 연결은 기록된 것만 정리한다(Gemini만). `--check-if-changed`면
+    설정을 바꿨을 때만 `--check`를 한다(Codex는 폴더 신뢰도 읽어 본다). `--run-client`면 이어서 같은 창에서 클라이언트를
+    작업 폴더에서 실행하고 그 종료 코드로 끝낸다(connect_<client>.bat)."""
     data: dict[str, Any] | None = None
     exe: str | None = None
+    spec = CLIENT_SPECS[args.client]
     try:
         if args.run_client and (out.as_json or args.dry_run):
             msg = "--run-client는 --json·--dry-run과 함께 쓸 수 없습니다"
@@ -1107,21 +1144,23 @@ def _cmd_agent_connect(args: argparse.Namespace, out: _Out) -> int:
         workspace = _workspace_root(args)
         ignored = _ignored_project_options(args, project=True)
         if ignored and not out.as_json:
-            print(_ignored_note(ignored), file=sys.stderr)
+            print(_ignored_note(ignored, spec), file=sys.stderr)
         record_dir = user_settings_dir()
         mode, allow_shell = _connect_mode(args, workspace, record_dir)
-        listed, settings_note = _listed_projects()
-        data = agent_connect.connect_gemini(workspace, mode, record_dir=record_dir, allow_shell=allow_shell,
-                                            dry_run=args.dry_run, legacy_projects=listed)
+        listed, settings_note = _listed_projects() if spec.client == "gemini" else ((), None)
+        data = agent_connect.connect_client(spec.client, workspace, mode, record_dir=record_dir,
+                                            allow_shell=allow_shell, dry_run=args.dry_run, legacy_projects=listed)
         data["ignored_options"] = ignored
         data["settings_note"] = settings_note
         if args.check or (args.check_if_changed and data["changed"]):
             if not out.as_json:
                 print("MCP 서버를 한 번 띄워 점검합니다(몇 초 걸릴 수 있음)…", file=sys.stderr, flush=True)
             srv = data["server"]
-            data["check"] = agent_connect.check_server(srv["command"], srv["args"], srv["cwd"])
+            data["check"] = agent_connect.check_server(srv["command"], srv["args"], srv.get("cwd") or str(workspace))
+            if spec.client == "codex":
+                data["client_trust"] = agent_connect.codex_trust(workspace)
         if args.require_client or args.run_client:
-            exe = _require_client(args.dry_run)
+            exe = _require_client(args.dry_run, spec)
     except MatfitError as e:
         return _agent_error(out, e, data)
     except Exception as e:  # noqa: BLE001 - --json이어도 §3 봉투(INTERNAL, 1)
@@ -1129,45 +1168,54 @@ def _cmd_agent_connect(args: argparse.Namespace, out: _Out) -> int:
     if out.as_json:
         print(json.dumps({"ok": True, "data": data}, ensure_ascii=False, separators=(",", ":")))
         return 0
-    for line in (_connect_quiet_lines(data) if args.quiet else _connect_lines(data)):
+    for line in (_connect_quiet_lines(data, spec) if args.quiet else _connect_lines(data, spec)):
         print(line)
     if args.run_client and exe is not None:
-        return _run_client(workspace, mode, allow_shell, exe)
+        return _run_client(workspace, mode, allow_shell, exe, spec)
     if args.open_client and not args.dry_run:
         print()
-        agent_connect.offer_open_gemini(workspace)
+        if spec.client == "gemini":
+            agent_connect.offer_open_gemini(workspace)
+        else:
+            agent_connect.offer_open_client(spec.client, workspace)
     return 0
 
 
-def _run_client(workspace: Path, mode: Mode, allow_shell: bool, exe: str) -> int:
-    """`--run-client`: 한 줄 알리고 같은 창에서 gemini 실행(작업 폴더 = 연결한 폴더), 종료 코드 그대로."""
-    shell = ", Gemini 셸·파일 쓰기 도구 켬" if allow_shell else ""
-    print(f"Gemini CLI를 엽니다 — 작업 폴더: {workspace}, 연결 모드 {mode_ko(mode)}({mode}){shell}")
-    print(f'  프로젝트는 Gemini에게 말하세요(예: "{agent_connect.OPEN_PROJECT_EXAMPLE}"). 서버 점검은 '
-          f"{agent_connect.CONNECT_BAT} --check, 해제는 {agent_connect.DISCONNECT_BAT}")
+def _run_client(workspace: Path, mode: Mode, allow_shell: bool, exe: str,
+                spec: ClientSpec = CLIENT_SPECS["gemini"]) -> int:
+    """`--run-client`: 한 줄 알리고 같은 창에서 클라이언트 실행(작업 폴더 = 연결한 폴더), 종료 코드 그대로."""
+    shell = f", {spec.short} 셸·파일 쓰기 도구 켬" if allow_shell else ""
+    print(f"{spec.display}를 엽니다 — 작업 폴더: {workspace}, 연결 모드 {mode_ko(mode)}({mode}){shell}")
+    print(f'  프로젝트는 {spec.short}에게 말하세요(예: "{agent_connect.OPEN_PROJECT_EXAMPLE}"). 서버 점검은 '
+          f"{spec.connect_bat} --check, 해제는 {spec.disconnect_bat}")
     try:
-        code = agent_connect.run_client(workspace, agent_connect.client_command(exe))
+        code = agent_connect.run_client(workspace, agent_connect.client_command(exe, label=spec.command),
+                                        display=spec.display)
     except MatfitError as e:
         return _agent_error(_Out(False), e)
     if code != 0:
-        print(f"Gemini CLI가 종료 코드 {code}로 끝났습니다", file=sys.stderr)
+        print(f"{spec.display}가 종료 코드 {code}로 끝났습니다", file=sys.stderr)
     return code
 
 
 def _cmd_agent_disconnect(args: argparse.Namespace, out: _Out) -> int:
-    """작업 폴더 연결 해제(기록된 항목만). `--project PATH`면 그 프로젝트의 예전 프로젝트 단위 연결도 해제한다(§10.4) —
-    그 부분은 부분 결과(`legacy_project.error`)로 알리고 해제 전체를 실패로 만들지 않는다(작업 폴더는 이미 바뀜).
-    `--recent-project`·`--pick`은 받기만 하고 쓰지 않는다."""
+    """작업 폴더 연결 해제(기록된 항목만). Gemini는 `--project PATH`면 그 프로젝트의 예전 프로젝트 단위 연결도 해제한다
+    (§10.4) — 그 부분은 부분 결과(`legacy_project.error`)로 알리고 해제 전체를 실패로 만들지 않는다(작업 폴더는 이미
+    바뀜). Codex·Claude는 예전 연결이 없어 `--project`도 받기만 한다. `--recent-project`·`--pick`은 받기만 하고 쓰지
+    않는다."""
+    spec = CLIENT_SPECS[args.client]
+    gemini = spec.client == "gemini"
     try:
         workspace = _workspace_root(args)
         legacy: Path | None = None
-        if args.project is not None:
+        if args.project is not None and gemini:
             legacy = _project_root(args)
             _require_project_dir(legacy)
-        ignored = _ignored_project_options(args, project=False)
+        ignored = _ignored_project_options(args, project=not gemini)
         if ignored and not out.as_json:
-            print(_ignored_note(ignored), file=sys.stderr)
-        data = agent_connect.disconnect_gemini(workspace, record_dir=user_settings_dir(), dry_run=args.dry_run)
+            print(_ignored_note(ignored, spec), file=sys.stderr)
+        data = agent_connect.disconnect_client(spec.client, workspace, record_dir=user_settings_dir(),
+                                               dry_run=args.dry_run)
         data["legacy_project"] = (None if legacy is None
                                   else agent_connect.legacy_project_result(legacy, dry_run=args.dry_run))
         data["ignored_options"] = ignored
@@ -1182,20 +1230,43 @@ def _cmd_agent_disconnect(args: argparse.Namespace, out: _Out) -> int:
     def changed(d: Mapping[str, Any], none: str) -> str:
         return ("예" + (f" (백업 {d['backup_path']})" if d.get("backup_path") else "")) if d["changed"] else none
 
-    print(f"Gemini CLI 연결 해제{' 미리보기(쓰지 않음)' if data['dry_run'] else ''}: {data['settings_path']}")
+    print(f"{spec.display} 연결 해제{' 미리보기(쓰지 않음)' if data['dry_run'] else ''}: {data['settings_path']}")
     print(f"  작업 폴더: {workspace}")
-    print(f"  변경: {changed(data, '없음(matfit 항목이 없음)')}")
+    kept = data.get("kept")
+    rewritten = (kept is None and data.get("codex_file") in ("ours_with_extras", "user_edited")
+                 and not data.get("removed_files"))
+    if kept == "modified":
+        print(f"  변경: 없음(사람이 고친 파일이라 그대로 둠 — 직접 [mcp_servers.{SERVER_KEY}]를 지우거나 파일을 지우세요)")
+    elif kept == "no_record":
+        print("  변경: 없음(연결 기록이 없어 이 연결이 쓴 파일인지 몰라 그대로 둠 — 필요하면 직접 지우세요)")
+    elif kept in ("ours_with_extras", "user_edited"):
+        print(f"  변경: 없음(다른 설정이 함께 있는데 자동으로 다시 쓰지 못해 그대로 둠) — matfit 서버 항목이 아직 이 파일에 "
+              "있습니다. 직접 지울 줄(또는 파일을 지우세요):")
+        for line in data.get("manual_remove") or ():
+            print(f"    - {line}")
+    elif rewritten:
+        print(f"  변경: {changed(data, '없음')} — matfit 관리 값만 빼고 다시 씀(다른 설정은 남김, 주석·줄 모양은 백업에)")
+    else:
+        print(f"  변경: {changed(data, '없음(matfit 항목이 없음)')}")
+    if data.get("local_backup_path"):
+        print(f"  개인 설정 백업: {data['local_backup_path']}")
     if data["removed_server"]:
-        print(f"  지운 서버: mcpServers.{SERVER_KEY}")
+        print(f"  지운 서버: {spec.server_where}")
+    if data.get("removed_files"):
+        print(f"  지운 파일·폴더(이 연결이 만든 것): {', '.join(data['removed_files'])}")
     if data["restored_builtin"]:
-        print(f"  다시 켠 Gemini 내장 도구: {', '.join(data['restored_builtin'])}")
+        print(f"  다시 켠 {spec.short} 내장 도구: {', '.join(data['restored_builtin'])}")
     lp = data["legacy_project"]
     if lp is not None and lp.get("error"):
         print(f"  예전 프로젝트 연결: {lp['path']} — 해제하지 못했습니다({lp['error']['code']}): "
               f"{lp['error']['message']}")
     elif lp is not None:
         print(f"  예전 프로젝트 연결: {lp['project']} — 변경: {changed(lp, '없음')}")
-    print(f"  다시 연결은 {agent_connect.CONNECT_BAT}")
+    if rewritten:       # 남은 파일은 사용자 파일이라 다시 연결은 쓰지 않고 넣을 줄을 보인다(§10.6 메모)
+        print(f"  다시 연결: 이 파일에는 이제 사람이 더한 설정만 남아 {spec.connect_bat}이 파일을 바꾸지 않고 넣을 줄을 "
+              "보입니다 — 그 줄을 넣거나, 남은 설정이 필요 없으면 이 파일을 지운 뒤 다시 연결하세요")
+    else:
+        print(f"  다시 연결은 {spec.connect_bat}")
     return 0
 
 
@@ -1433,11 +1504,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     agent = group("agent", "MCP 클라이언트 연결(승인 명령은 없다 — 승인은 GUI에서만)")
     sp = leaf(agent, "connect", _cmd_agent_connect,
-              "작업 폴더(설치 폴더) Gemini 설정에 matfit 서버 등록(<workspace>/.gemini/settings.json 병합·백업; 프로젝트는 "
-              "에이전트가 project_open으로 연다)")
-    sp.add_argument("--client", required=True, choices=list(CLIENTS))
+              "작업 폴더(설치 폴더) 클라이언트 설정에 matfit 서버 등록(gemini .gemini/settings.json · codex .codex/config.toml "
+              "· claude .mcp.json과 .claude/settings.local.json, 백업 후 병합; 프로젝트는 에이전트가 project_open으로 연다)")
+    sp.add_argument("--client", required=True, choices=list(CLIENTS),
+                    help="gemini = Gemini CLI, codex = Codex CLI(ChatGPT), claude = Claude Code")
     sp.add_argument("--workspace", default=None,
-                    help="Gemini CLI 작업 폴더(기본: 현재 폴더; connect_gemini.bat은 설치 폴더 \"%%~dp0.\")")
+                    help="클라이언트 작업 폴더(기본: 현재 폴더; connect_<client>.bat은 설치 폴더 \"%%~dp0.\")")
     sp.add_argument("--mode", choices=modes, default=None,
                     help="서버 연결 모드(기본 operate 실행까지, --keep-mode면 기록된 모드; read_only 읽기만 · "
                          "assist 초안까지)")
@@ -1445,28 +1517,30 @@ def build_parser() -> argparse.ArgumentParser:
                     help="클라이언트 내장 셸·파일 쓰기 도구를 끄지 않는다(기본 끔, --keep-mode면 기록된 값)")
     sp.add_argument("--keep-mode", action="store_true",
                     help="--mode·--[no-]allow-shell을 주지 않으면 이 작업 폴더 연결 기록(사용자 설정 폴더)의 값을 이어 쓴다"
-                         "(connect_gemini.bat용)")
-    sp.add_argument("--check", action="store_true", help="적힌 명령으로 서버를 띄워 MCP initialize·tools/list 확인")
+                         "(connect_<client>.bat용)")
+    sp.add_argument("--check", action="store_true",
+                    help="적힌 명령으로 서버를 띄워 MCP initialize·tools/list 확인(codex는 폴더 신뢰도 읽어 봄)")
     sp.add_argument("--check-if-changed", action="store_true",
-                    help="설정을 바꿨을 때만(처음 연결·모드 변경·설치 위치 변경) --check를 한다(connect_gemini.bat용)")
+                    help="설정을 바꿨을 때만(처음 연결·모드 변경·설치 위치 변경) --check를 한다(connect_<client>.bat용)")
     sp.add_argument("--dry-run", action="store_true", help="쓰지 않고 바뀔 내용만 보인다")
     sp.add_argument("--pick-project", "--pick", action="store_true",
                     help="받기만 하고 쓰지 않는다(예전 배치 호환; 프로젝트는 에이전트가 project_open으로 연다)")
     sp.add_argument("--recent-project", action="store_true",
                     help="받기만 하고 쓰지 않는다(예전 배치 호환; --project도 connect에서는 쓰지 않는다)")
     sp.add_argument("--open-client", action="store_true",
-                    help="연결 뒤 gemini가 있으면 작업 폴더에서 새 창으로 열지 묻는다(없으면 설치 안내)")
+                    help="연결 뒤 클라이언트가 있으면 작업 폴더에서 새 창으로 열지 묻는다(없으면 설치 안내)")
     sp.add_argument("--quiet", action="store_true",
-                    help="사람용 출력은 설정을 바꿨을 때만 짧은 요약(connect_gemini.bat용, --json에는 영향 없음)")
+                    help="사람용 출력은 설정을 바꿨을 때만 짧은 요약(connect_<client>.bat용, --json에는 영향 없음)")
     sp.add_argument("--require-client", action="store_true",
-                    help="연결 뒤 gemini가 PATH에 없으면 설치 안내를 내고 NOT_FOUND(4)로 끝낸다(설치는 하지 않음)")
+                    help="연결 뒤 클라이언트 명령이 PATH에 없으면 설치 안내를 내고 NOT_FOUND(4)로 끝낸다(설치는 하지 않음)")
     sp.add_argument("--run-client", action="store_true",
-                    help="연결 뒤 같은 창에서 작업 폴더를 작업 폴더로 gemini를 실행하고 그 종료 코드로 끝낸다"
-                         "(--require-client 포함, --json·--dry-run과 함께 못 씀; connect_gemini.bat용)")
+                    help="연결 뒤 같은 창에서 작업 폴더를 작업 폴더로 클라이언트를 실행하고 그 종료 코드로 끝낸다"
+                         "(--require-client 포함, --json·--dry-run과 함께 못 씀; connect_<client>.bat용)")
     sp = leaf(agent, "disconnect", _cmd_agent_disconnect,
-              "연결 해제(작업 폴더에서 연결 기록에 있는 항목만 지움; --project PATH면 그 프로젝트의 예전 연결도)")
-    sp.add_argument("--client", required=True, choices=list(CLIENTS))
-    sp.add_argument("--workspace", default=None, help="Gemini CLI 작업 폴더(기본: 현재 폴더)")
+              "연결 해제(작업 폴더에서 연결 기록에 있는 항목만 지움; gemini는 --project PATH면 그 프로젝트의 예전 연결도)")
+    sp.add_argument("--client", required=True, choices=list(CLIENTS),
+                    help="gemini = Gemini CLI, codex = Codex CLI(ChatGPT), claude = Claude Code")
+    sp.add_argument("--workspace", default=None, help="클라이언트 작업 폴더(기본: 현재 폴더)")
     sp.add_argument("--dry-run", action="store_true", help="쓰지 않고 바뀔지만 보인다")
     sp.add_argument("--pick-project", "--pick", action="store_true", help="받기만 하고 쓰지 않는다(예전 배치 호환)")
     sp.add_argument("--recent-project", action="store_true", help="받기만 하고 쓰지 않는다(예전 배치 호환)")

@@ -11,6 +11,10 @@ on:
       - "dyna/**"
       - "connect_gemini.bat"
       - "disconnect_gemini.bat"
+      - "connect_codex.bat"
+      - "disconnect_codex.bat"
+      - "connect_claude.bat"
+      - "disconnect_claude.bat"
       - "pyproject.toml"
       - "src/ap_pkg_matfit/__init__.py"
       - "src/ap_pkg_matfit/infrastructure/execution/**"
@@ -44,7 +48,8 @@ jobs:
         run: >
           python -m pytest -rf -p no:cacheprovider
           tests/unit/test_frozen_app.py tests/unit/test_packaging_spec.py tests/unit/test_connect_bat.py
-          tests/unit/test_agent_connect.py tests/integration/test_version_guard.py tests/integration/test_local_worker.py
+          tests/unit/test_agent_connect.py tests/unit/test_agent_connect_clients.py
+          tests/integration/test_version_guard.py tests/integration/test_local_worker.py
       - name: Build the setup file
         shell: pwsh
         run: |
