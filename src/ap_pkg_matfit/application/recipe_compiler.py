@@ -380,13 +380,17 @@ class RecipeCompiler:
                     empty = next(filter(None, (_empty_text(p, i.path) for p in targets)), None)
                     bad(f"baseline.{i.path}", empty if empty and i.path not in base_keys else i.message, i.code)
 
+        for metal in dict.fromkeys(p.frame.panel_material for p in targets if p.frame is not None):
+            if metal not in raw_names and not any(k.startswith(f"{metal}.") for k in base_keys):    # 값이 하나도 없는 재료는 위에서 넘어간다
+                bad(f"baseline.{metal}", f"창판 재료 {metal}의 탄성계수·푸아송비·밀도 값이 없습니다 — 시편 설계 탭에서 넣으세요")
+
         def material_fields(rate: str) -> dict[str, dict[str, float]] | None:
-            """기준값으로 푼 재료 필드. 풀 수 없으면 None(빠진 값은 위에서 알렸다)."""
+            """기준값으로 푼 이 계획의 재료 필드. 풀 수 없으면 None(빠진 값은 위에서 알렸다)."""
             try:
                 state = model.resolve(self._project.baseline, modes, rate) if model is not None else None
             except MatfitError:
                 return None
-            return None if state is None else {m.material: dict(m.fields) for m in state.materials}
+            return None if state is None else {m.material: dict(m.fields) for m in state.materials if m.material in materials}
 
         scope = CompileScope(LinkEnv(self._files, reg, self._project, self._link_services), package, mesh, profile,
                              mode, bad, warn, material_fields)
