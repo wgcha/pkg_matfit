@@ -160,6 +160,7 @@ def _package_errors(pkg: PackageSpec) -> tuple[Issue, ...]:
 
 PKG_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 PKG_ID_MAX = 21                 # 새 PKG·시편 ID 최대 글자 수(조합 ID 규칙, ProjectService.update_package와 같다)
+NO_ID = "(ID 없음)"              # 예전에 ID 없이 저장된 PKG를 부르는 말
 PKG_ID_TIP = f"영문 소문자·숫자·_·-, 첫 글자는 소문자나 숫자, {PKG_ID_MAX}자 이내"
 
 
@@ -174,6 +175,14 @@ def check_package_id(package_id: str, taken: set[str], what: str = "PKG") -> str
     if package_id in taken:
         return f"이미 있는 {what} ID입니다: {package_id}"
     return ""
+
+
+def free_id(base: str, taken: set[str]) -> str:
+    """새 ID 칸을 비웠을 때의 ID: base, 이미 쓰면 base_2, base_3 …"""
+    new, n = base, 2
+    while new in taken:
+        new, n = f"{base}_{n}", n + 1
+    return new
 
 
 def issue_summary(issues: tuple[Issue, ...] | list[Issue]) -> str:
@@ -348,7 +357,7 @@ class PackageEditor(QWidget):
         self._quiet += 1
         try:
             self.package_id = pkg.package_id
-            self.package_label.setText(pkg.package_id)
+            self.package_label.setText(pkg.package_id or NO_ID)
             self._stash.clear()
             self.load_changed = len(pkg.blocks) == 1          # 블록 1개 = 1블록으로 읽는다(저장 때 blocks 키 빠짐)
             self.length_spin.setValue(pkg.length_mm)

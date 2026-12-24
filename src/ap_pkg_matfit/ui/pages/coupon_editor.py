@@ -29,7 +29,7 @@ from ap_pkg_matfit.domain.tape_frame import TapeFrame, new_frame
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.coupon_diagram import CouponDiagram
-from ap_pkg_matfit.ui.pages.model_editors import PKG_ID_TIP, _dspin, check_package_id, issue_summary
+from ap_pkg_matfit.ui.pages.model_editors import PKG_ID_TIP, _dspin, check_package_id, free_id, issue_summary
 from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH, ask, say
 from ap_pkg_matfit.ui.pkg_preview import STATE_TEXT
 from ap_pkg_matfit.ui.view_models import describe_error
@@ -437,12 +437,7 @@ class CouponEditor(QWidget):
     # ================================================================ 만들기·복사·삭제(바로 저장)
     def _new_id(self, m: Any, base: str) -> str | None:
         """[새 ID] 칸(비우면 base, 있으면 base_2 …). 쓸 수 없으면(다른 시편·PKG가 쓰는 ID 포함) 이유를 보이고 None."""
-        new, n = self.new_id_edit.text().strip(), 2
-        if not new:
-            taken = {p.package_id for p in m.packages}
-            new = base
-            while new in taken:
-                new, n = f"{base}_{n}", n + 1
+        new = self.new_id_edit.text().strip() or free_id(base, {p.package_id for p in m.packages})
         why = check_package_id(new, {p.package_id for p in m.packages if is_tape(p)}, "시편")
         if not why:
             try:
@@ -557,7 +552,7 @@ class CouponPreview(QWidget):
         c = editor.coupon()
         state = "error" if editor.errors else ("unsaved" if unsaved else "saved")
         self.status.setText(f"· {editor.coupon_id} · {STATE_TEXT[state]}" if c is not None else
-                            f"· {editor.coupon_id} · 정보 없음" if editor.coupon_id else "· 처음 치수")
+                            f"· {editor.coupon_id} · 정보 없음" if editor.coupon_id else f"· {STATE_TEXT['new']}")
         theme.set_tone(self.status, {"error": "danger", "unsaved": "warning"}.get(state, "") if c is not None else "")
         c = c or _first(editor.kind)
         self.diagram.set_values({key: getattr(c, key) for key in editor.fields})

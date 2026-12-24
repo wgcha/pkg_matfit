@@ -346,12 +346,12 @@ tabs:
     - id: ModelPage.pkg_new_id
       title: 새 PKG ID
       hide_own: true
-      text: 복사해서 만들 패키지의 이름입니다. 영문 소문자·숫자·_·-로 21자까지 쓸 수 있습니다.
+      text: 새로 만들거나 복사할 패키지의 이름입니다. 영문 소문자·숫자·_·-로 21자까지 쓸 수 있습니다. 새로 만들 때 비우면 자동으로 정합니다.
       ex: pkg_a_thin
     - id: ModelPage.pkg_copy_btn
-      title: PKG 복사
+      title: PKG 복사 · 새로 만들기
       hide_own: true
-      text: 지금 PKG(저장된 상태)를 새 ID로 복사합니다. 적층 PKG만 복사할 수 있습니다.
+      text: 지금 PKG(저장된 상태)를 새 ID로 복사합니다. 적층 PKG만 복사할 수 있습니다. PKG가 하나도 없으면 [새로 만들기]로 바뀌고, 두 층 PKG를 만들어 바로 저장합니다.
       ex: 몰드 두께만 다른 설계안을 만들 때
     - id: ModelPage.kind_combo
       title: PKG 만드는 방법
