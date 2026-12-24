@@ -26,6 +26,10 @@ WANT = {
     "coh_edot_g1": (2.0, (0.07, 2.0), "1/s"),
 }
 
+# 압축 시험용 추정 항목(§3.11): 값은 test_compression_knowledge.py에서 본다
+COMPRESSION = {"polymer.emc": ("sigma_y", "cs_c", "cs_p"), "metal.solder": ("etan", "cs_c", "cs_p"),
+               "metal.aluminum": ("etan", "cs_c", "cs_p"), "metal.stainless_steel": ("etan", "cs_c", "cs_p")}
+
 
 # ---------------------------------------------------------------- 기본 카탈로그 값
 
@@ -58,7 +62,7 @@ def test_names_and_reference_rates_match_the_tape_impact_stage():
 
 def test_only_estimates_are_flagged_and_new_sources_resolve():
     est = {(f.family_id, p.name) for f in CAT.families for p in f.params if p.estimate}
-    assert est == {(TAPE, n) for n in WANT}
+    assert est == {(TAPE, n) for n in WANT} | {(fid, n) for fid, names in COMPRESSION.items() for n in names}
     src = {s.source_id: s for s in CAT.sources}
     for sid in ("tesa_electronics_2024", "tesa_us20220056313", "dalbe2014_peel", "villey2015_peel",
                 "hayashida2015_psa_impact", "chambers2025_psa_impact", "rule_model_bounds"):

@@ -10,8 +10,8 @@ from ap_pkg_matfit.infrastructure.files import knowledge_files as KF
 from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
 
 # 기본 참고값표의 지문. 용어 교체로는 바뀌면 안 된다(계획 해시·판정 기록에 들어간다).
-# main에서 catalog.yaml이 바뀌면 이 값도 그 커밋 값으로 바꾼다(2026-12-24: 기재 양면테이프 추정 항목, 단계 22 §3.10).
-BUILTIN_FINGERPRINT = "80f44938acca8ab82c32b9b7fd403405a11b3ca783c3559c9f2035421a5c17d5"
+# main에서 catalog.yaml이 바뀌면 이 값도 그 커밋 값으로 바꾼다(2026-12-25: 압축 시험용 값, 단계 22 §3.11).
+BUILTIN_FINGERPRINT = "889e78baacb913958e0a98cf9c77fdc8511d5b7d039f7d31470d7a930b8a5439"
 
 
 def _catalog(tmp_path):
@@ -29,7 +29,7 @@ def test_builtin_catalog_fingerprint_is_unchanged(tmp_path):
 def test_catalog_notes_show_plain_words(tmp_path):
     notes = [p.note for f in _catalog(tmp_path).families for p in f.params if p.note]
     shown = [plain_note(n) for n in notes]
-    assert sum(a != b for a, b in zip(notes, shown)) == 5
+    assert sum(a != b for a, b in zip(notes, shown)) == 4
     assert not [n for n in shown if "카탈로그" in n or "비물리" in n or "계열" in n or "몫" in n]
 
 

@@ -5,6 +5,7 @@
 # 출처를 확인하지 못한 값은 넣지 않는다(빈 칸 = 검사 안 함). 출처 목록은 sources.yaml.
 # 예외 = 추정 항목(estimate: true, 계약 §3.10): 직접 잰 값이 없어 문헌에서 어림한 typical·range. 메모 머리 "추정, 신뢰도
 # 낮음", limit = 재료 모델 입력 범위(rule_model_bounds)라 물리 한계가 아니고 판정·탐색 절대 한계 기본값에 쓰지 않는다.
+# 속도 항 cs_c·cs_p(Cowper-Symonds, 계약 §3.11)는 모두 추정 항목이고, 재료가 이미 속도 항을 쓸 때만 제안에 들어간다.
 schema: 1
 units: ton-mm-s
 temperature: room
@@ -56,6 +57,31 @@ families:
         limit_basis: rule
         src: [panasonic_cv8540_ds, shinetsu_kmc_microsi, rule_half_double]
         note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 굽힘 강도(시험 기준 값) — 인장 강도는 보통 이보다 낮다
+      # 압축 시험(단계 29)용. 실리카 80 wt% 넘는 EMC를 속도별로 눌러 잰 공개 자료가 없어 등급 평균과 순수 에폭시(RTM6)에서 어림
+      sigma_y:
+        estimate: true
+        typical: 160
+        range: [115, 350]
+        limit: [1.0, 10000]
+        limit_basis: rule
+        src: [matweb_emc_overview, elmahdy2022_rtm6, elmahdy2021_rtm6_silica, rule_model_bounds]
+        note: 추정, 신뢰도 낮음 — 상온 준정적 압축 항복. EMC 21등급 평균 161(최고 350) MPa, 순수 에폭시 116~146 MPa. 굽힘 강도보다 높을 수 있다
+      cs_c:
+        estimate: true
+        typical: 5000
+        range: [1500, 20000]
+        limit: [0.01, 1.0e+08]
+        limit_basis: rule
+        src: [elmahdy2022_rtm6, elmahdy2021_rtm6_silica, rule_model_bounds]
+        note: 추정, 신뢰도 낮음 — 순수 에폭시(RTM6) 압축 0.001~1018 /s에 맞춤(σy 110 MPa일 때, 오차 4% 안). 필러가 많은 EMC에서 잰 값은 없다
+      cs_p:
+        estimate: true
+        typical: 6.6
+        range: [5.0, 9.0]
+        limit: [0.5, 20]
+        limit_basis: rule
+        src: [elmahdy2022_rtm6, elmahdy2021_rtm6_silica, rule_model_bounds]
+        note: 추정, 신뢰도 낮음 — C 5000 /s와 짝. 약 1000 /s에서 준정적(0.001 /s)의 약 1.6배(RTM6 측정 1.56~1.65배)
   laminate.substrate:
     label_ko: 적층 기판(PCB·패키지 기판)
     # 동박 적층판(copper clad laminate, CCL)은 기판 코어 재료 — 안의 copper는 구리 계열 아님(가장 긴 정확 일치)
@@ -468,6 +494,124 @@ families:
         limit_basis: source
         src: [nikolova_macdermid_acid_cu, dharmarathna_macdermid_acid_cu, li2020_nt_cu, huang2024_ed_cu_foil, makeitfrom_c10100_annealed]
         note: 한계 = 출처 최저(고강도 전해박)~최고(어닐링 벌크) 연신율
+  metal.aluminum:
+    label_ko: 알루미늄 합금(가공재)
+    # 압축 시편·하우징용(단계 29). 짧은 al은 별칭이 아니다(al2o3 → al·2·o·3으로 나뉘어 알루미나가 걸린다).
+    aliases: [aluminum, aluminium, al_alloy, al_1100, al_5052, al_6061, al_6063, al_7075, 알루미늄]
+    not_aliases: [alumina, aluminum_oxide, aluminium_oxide, aluminum_nitride, aluminium_nitride, 알루미나, 산화알루미늄, 질화알루미늄]
+    signature:
+      params: [static_e, rho]
+    params:
+      rho:
+        typical: 2.7e-09
+        range: [2.7e-09, 2.84e-09]
+        limit: [1.35e-09, 5.68e-09]
+        limit_basis: rule
+        src: [nist_wrought_al, makeitfrom_6061_t6, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]
+      nu:
+        typical: 0.33
+        range: [0.32, 0.33]
+        limit: [0.16, 0.49]
+        limit_basis: rule
+        src: [makeitfrom_6061_t6, makeitfrom_7075_t6, rule_half_double, rule_poisson_isotropic]
+        note: 한계 = [범위 하한 ÷ 2, 0.49] — 등방 고체 ν < 0.5를 모델 상한 0.49로 자름
+      static_e:
+        typical: 70000
+        range: [69000, 75200]
+        limit: [34500, 150400]
+        limit_basis: rule
+        src: [makeitfrom_6061_t6, makeitfrom_7075_t6, nist_wrought_al, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 압축 탄성률은 인장보다 약 2% 크다. 시험 곡선 기울기는 장비 휨 때문에 이보다 훨씬 작게 나온다
+      sigma_y:
+        typical: 270
+        range: [29, 480]
+        limit: [14.5, 960]
+        limit_basis: rule
+        src: [makeitfrom_6061_t6, makeitfrom_1100_o, makeitfrom_7075_t6, nist_wrought_al, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 1100-O 29, 6061-T6 270, 7075-T6 480 MPa. 압축 항복은 인장과 거의 같다(2014·2618)
+      etan:
+        estimate: true
+        typical: 750
+        range: [300, 1650]
+        limit: [0.0, 100000]
+        limit_basis: rule
+        src: [makeitfrom_6061_t6, makeitfrom_1100_o, makeitfrom_7075_t6, rule_model_bounds]
+        note: 추정, 신뢰도 낮음 — 항복과 인장 강도(진응력)를 잇는 기울기. 6061-T6 약 750, 1100-O 약 310, 7075-T6 약 1630 MPa
+      cs_c:
+        estimate: true
+        typical: 1.288e+06
+        range: [6500, 1.0e+08]
+        limit: [0.01, 1.0e+08]
+        limit_basis: rule
+        src: [hsu2004_al6063, rule_model_bounds]
+        note: 추정, 신뢰도 낮음 — 6061-T6 자료 평균 1.288e6·p 4. 교과서 6500·4는 속도 효과를 크게 본다. 6063-T6은 118 /s까지 5%만 올라 속도 항이 필요 없는 편
+      cs_p:
+        estimate: true
+        typical: 4.0
+        range: [3.0, 10.0]
+        limit: [0.5, 20]
+        limit_basis: rule
+        src: [hsu2004_al6063, rule_model_bounds]
+        note: 추정, 신뢰도 낮음 — C 1.288e6(6061-T6)과 6500(교과서) 모두 p 4, 6063-T6 맞춤은 9.55
+  metal.stainless_steel:
+    label_ko: 스테인리스강(304 계열)
+    aliases: [stainless, stainless_steel, sus, sus_304, sts_304, 스테인리스, 스테인리스강]
+    signature:
+      params: [static_e, rho]
+    params:
+      rho:
+        typical: 7.9e-09
+        range: [7.8e-09, 8.0e-09]
+        limit: [3.9e-09, 1.6e-08]
+        limit_basis: rule
+        src: [guanyu_ss_design, makeitfrom_304, azom_304, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]
+      nu:
+        typical: 0.3
+        range: [0.28, 0.3]
+        limit: [0.14, 0.49]
+        limit_basis: rule
+        src: [guanyu_ss_design, makeitfrom_304, rule_half_double, rule_poisson_isotropic]
+        note: 한계 = [범위 하한 ÷ 2, 0.49] — 등방 고체 ν < 0.5를 모델 상한 0.49로 자름
+      static_e:
+        typical: 193000
+        range: [193000, 200000]
+        limit: [96500, 400000]
+        limit_basis: rule
+        src: [azom_304, makeitfrom_304, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2]
+      sigma_y:
+        typical: 230
+        range: [205, 860]
+        limit: [102.5, 1720]
+        limit_basis: rule
+        src: [nordberg2004_ss_rate, azom_304, makeitfrom_304, rule_half_double]
+        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 어닐링 205~230 MPa, 냉간 압연 경질 860 MPa
+      etan:
+        estimate: true
+        typical: 1700
+        range: [1500, 5400]
+        limit: [0.0, 100000]
+        limit_basis: rule
+        src: [makeitfrom_304, nordberg2004_ss_rate, rule_model_bounds]
+        note: 추정, 신뢰도 낮음 — 어닐링재 항복과 인장 강도(진응력)를 잇는 기울기 약 1700 MPa. 변형률 0.2~2% 구간만 보면 약 3300 MPa
+      cs_c:
+        estimate: true
+        typical: 100
+        range: [50, 1000]
+        limit: [0.01, 1.0e+08]
+        limit_basis: rule
+        src: [nordberg2004_ss_rate, rule_model_bounds]
+        note: 추정, 신뢰도 낮음 — 어닐링 304 맞춤 C 100·p 10. 이중상 스테인리스는 100~900 /s(p 약 4)
+      cs_p:
+        estimate: true
+        typical: 10
+        range: [3.5, 12.0]
+        limit: [0.5, 20]
+        limit_basis: rule
+        src: [nordberg2004_ss_rate, rule_model_bounds]
+        note: 추정, 신뢰도 낮음 — C 100과 짝. 속도가 2개뿐이면 p를 고정하고 C만 찾으세요
   metal.solder:
     label_ko: 솔더(SAC 계열)
     aliases: [sac, sac_305, solder, ball, bump, 솔더]
@@ -497,12 +641,36 @@ families:
         note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 인장 시험의 겉보기 E(약 12 GPa)는 컴플라이언스·크리프 탓으로 보고 막는다
       sigma_y:
         typical: 28
-        range: [20, 32]
-        limit: [10, 64]
+        range: [20, 43]
+        limit: [10, 172]
+        limit_basis: [rule, source]
+        src: [nist_leadfree_v4, liu2014_sac_jc, liang2008_sac_dynamic, rule_half_double]
+        note: 범위 = 준정적(인장 20~32, 압축 맞춤 38·43 MPa). 하한 = 범위 하한 ÷ 2, 상한 = 43 MPa × 4(홉킨슨 봉 강도가 정적의 약 4배) — 충격 한 속도 카드는
+          범위를 넘을 수 있다
+      etan:
+        estimate: true
+        typical: 540
+        range: [390, 1350]
+        limit: [0.0, 100000]
         limit_basis: rule
-        src: [nist_leadfree_v4, rule_half_double]
-        note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 준정적 값(출처 하나, 신뢰도 낮음). 낙하·충격 속도에서는 몇 배 오를 수 있어 상한에 걸릴 수 있다 — 충격 맞춤이면 사용자 카탈로그에서
-          근거와 함께 넓히세요
+        src: [liu2014_sac_jc, rule_model_bounds]
+        note: 추정, 신뢰도 낮음 — 압축 경화식 B·εⁿ(275·0.71승, 773·0.76승)의 소성변형률 0~0.1 평균 기울기 540·1340 MPa. 많이 누를수록(0.3) 390까지 작아진다
+      cs_c:
+        estimate: true
+        typical: 1000
+        range: [1.0, 1.0e+06]
+        limit: [0.01, 1.0e+08]
+        limit_basis: rule
+        src: [liu2014_sac_jc, liang2008_sac_dynamic, yasuda2010_sac_high_rate, rule_model_bounds]
+        note: 추정, 신뢰도 낮음 — 문헌이 크게 갈림(약 1000 /s에서 정적의 1.2~4배). 로그 속도식 0.0713을 기준 0.001 /s로 보고 환산. 범위 = 100 /s에서 1.4~2.6배
+      cs_p:
+        estimate: true
+        typical: 10
+        range: [5.0, 15.0]
+        limit: [0.5, 20]
+        limit_basis: rule
+        src: [liu2014_sac_jc, rule_model_bounds]
+        note: 추정, 신뢰도 낮음 — 로그 속도식을 1~1000 /s에서 맞추면 p는 10 근처. 속도가 2개뿐이면 p를 고정하고 C만 찾으세요
       tens_strain:
         typical: 0.22
         range: [0.2, 0.26]
