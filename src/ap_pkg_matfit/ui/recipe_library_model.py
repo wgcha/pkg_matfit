@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import html
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ap_pkg_matfit.application.method_fields import method_fields
 from ap_pkg_matfit.application.recipe_combos import split_combo
 from ap_pkg_matfit.application.tape_recipes import TapeMethod
+from ap_pkg_matfit.domain.dupont_spec import TapeImpactMethod, default_spec
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import chit_model
@@ -160,6 +161,12 @@ RIG_LABELS: Mapping[str, ValueLabel] = {
 }
 
 
+ID_LABELS: Mapping[str, ValueLabel] = {
+    f"ids.{key}": ValueLabel(f"{name} 번호 시작값", choices=_AUTO)
+    for key, name in (("node", "절점"), ("element", "요소"), ("part", "파트"), ("mid", "재료"), ("secid", "단면"),
+                      ("set", "묶음"), ("contact", "접촉"))}
+
+
 def _chit_labels() -> dict[str, ValueLabel]:
     """소형충격 값 이름: 입력 칸(`chit_model.FIELDS`) 이름 그대로 + 칸이 없는 값."""
     c = "chit"
@@ -203,10 +210,7 @@ def _chit_labels() -> dict[str, ValueLabel]:
         f"{c}.output_dt_s": ValueLabel("출력 간격 [s]", none="자동"),
         f"{c}.rig_board_pid": ValueLabel("시험기 PCB 사용", choices={0: "새로 만듦"}, text=lambda v: f"파트 {v}"),
     }
-    for key, name in (("node", "절점"), ("element", "요소"), ("part", "파트"), ("mid", "재료"), ("secid", "단면"),
-                      ("set", "묶음"), ("contact", "접촉")):
-        out[f"ids.{key}"] = ValueLabel(f"{name} 번호 시작값", choices=_AUTO)
-    return out
+    return out | ID_LABELS
 
 
 def _bend_labels() -> dict[str, ValueLabel]:
@@ -235,21 +239,34 @@ def _test_name(test_id: Any) -> str:
     return k.label if k is not None else str(test_id)
 
 
-TAPE_CHOICES: Mapping[Any, str] = {"block": "블록", "hinge": "힌지", "steel": "강철", "aluminum": "알루미늄", "rigid": "강체"}
+TAPE_CHOICES: Mapping[Any, str] = {"block": "블록", "hinge": "힌지", "steel": "강철", "aluminum": "알루미늄", "rigid": "강체",
+                                   "urethane": "우레탄", "custom": "직접 입력", "circle": "원형", "rect": "사각", "tied": "붙임",
+                                   "automatic": "얹기"}
 
 
-def _tape_labels() -> dict[str, ValueLabel]:
-    """테이프 값 이름: 에이전트가 읽는 이름(`method_fields.METHOD_RULES`)과 같은 표를 쓴다."""
+def _tape_labels(kind: str, *methods: Any) -> dict[str, ValueLabel]:
+    """테이프 값 이름: 에이전트가 읽는 이름(`method_fields.METHOD_RULES`)과 같은 표를 쓴다. `methods` = 칸을 다 보이게 하는 방법들."""
     out = {}
-    for f in method_fields("tape", TapeMethod("labels")):
+    for f in (f for m in methods for f in method_fields(kind, m)):
         name, _, empty = f.label.partition("(비우면 ")
-        out[f.path] = ValueLabel(name + (f" [{f.unit}]" if f.unit else ""), none=empty.rstrip(")") or NO_VALUE,
-                                 choices=TAPE_CHOICES if isinstance(f.value, str) else {})
+        rho = f.unit == "t/mm^3"
+        unit = "g/cm³" if rho else f.unit
+        out[f.path] = ValueLabel(name + (f" [{unit}]" if unit else ""), chit_model.RHO_SCALE if rho else 1.0,
+                                 TAPE_CHOICES if isinstance(f.value, str) else {}, empty.rstrip(")") or NO_VALUE)
     return out
 
 
+def _tape_impact_labels() -> dict[str, ValueLabel]:
+    """구멍은 모양마다 쓰는 칸이 달라 두 모양의 방법에서 이름을 모은다."""
+    circle = TapeImpactMethod("labels", None, default_spec())   # type: ignore[arg-type] # 시험기 칸은 아래에서 따로 더한다
+    plate = circle.spec.jig_plate
+    rect = replace(circle, spec=replace(circle.spec, jig_plate=replace(plate, opening=replace(plate.opening, shape="rect"))))
+    return {**{f"rig.{k}": v for k, v in RIG_LABELS.items()}, **_tape_labels("tape_impact", circle, rect), **ID_LABELS}
+
+
 VALUE_LABELS: dict[str, Mapping[str, ValueLabel]] = {"rig": _chit_labels(), "bend": _bend_labels(),
-                                                     "tape": _tape_labels()}
+                                                     "tape": _tape_labels("tape", TapeMethod("labels")),
+                                                     "tape_impact": _tape_impact_labels()}
 
 
 def find_label(labels: Mapping[str, ValueLabel], path: str) -> tuple[ValueLabel, str] | None:
@@ -407,6 +424,13 @@ def combo_text(combo: str) -> str:
     return " × ".join(pair) if pair is not None else combo
 
 
+def affected_subject(affected: Sequence[str], specimens: Collection[str]) -> str:
+    """재확정이 필요해지는 조합의 대상 이름. 소형충격과 테이프 고속은 시험기를 함께 쓰므로 지금 창의 시험과 다를 수 있다.
+    `specimens` = "시편"으로 부르는 대상 ID. 둘이 섞였으면 "PKG·시편"."""
+    names = {"시편" if (split_combo(c) or ("", ""))[1] in specimens else "PKG" for c in affected}
+    return "·".join(sorted(names)) or "PKG"
+
+
 def affected_text(affected: Sequence[str], subject: str = "PKG") -> str:
     """재확정이 필요해지는 조합 한 줄(없으면 "")."""
     if not affected:
@@ -422,10 +446,10 @@ def shared_text(methods: Sequence[str]) -> str:
 ADD_RIG = "새 시험기로 추가"
 
 
-def replace_rig(affected: Sequence[str]) -> str:
-    """[지금 시험기 설정 바꾸기] 고르기 글(다시 확정해야 하는 PKG별 시험 모델 수)."""
+def replace_rig(affected: Sequence[str], subject: str = "PKG") -> str:
+    """[지금 시험기 설정 바꾸기] 고르기 글(다시 확정해야 하는 대상별 시험 모델 수)."""
     n = len(affected)
-    return "지금 시험기 설정 바꾸기" + (f" — PKG별 시험 모델 {n}개 다시 확정" if n else "")
+    return "지금 시험기 설정 바꾸기" + (f" — {subject}별 시험 모델 {n}개 다시 확정" if n else "")
 
 
 def rig_diff_text(match: Any, limit: int = 2) -> str:

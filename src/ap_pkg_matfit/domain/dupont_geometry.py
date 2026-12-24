@@ -27,6 +27,7 @@ MIN_TAPE_GAP_MM = 0.5           # 구멍 가장자리에서 테이프 안쪽 변
 NARROW_TAPE_GAP_MM = 1.0        # 원형 구멍: 이보다 좁으면 둘레 요소가 길어진다고 알린다
 NARROW_TIP_GAP_MM = 0.5         # 팁과 구멍 가장자리 사이가 이보다 좁으면 알린다
 TIP_GAP_RANGE_MM = (0.0, 1.0)   # 팁이 이 틈을 지나는 동안에는 하중이 없다: 1 m/s면 1 mm에 1 ms(처음 종료 시간 전부)
+PANEL_TRAVEL_MM = 3.0           # 끝날 때까지 팁이 창판을 미는 길이 어림: 3 m/s × 처음 종료 시간 1 ms
 MESH_SIZE_RANGE_MM = (0.05, 50.0)
 CAP_ANGLE_RANGE_DEG = (0.5, 45.0)
 MESH_COUNT_RANGE = (2, 16)
@@ -253,6 +254,12 @@ def _joint_issues(frame: TapeFrame, spec: DupontSpec) -> list[Issue]:
         out.bad("supports.thickness_mm", f"받침 높이 {s.thickness_mm:.6g} mm가 테이프와 창판의 두께 "
                                          f"{s.thickness_mm - room:.6g} mm보다 크지 않아 창판이 스테이지에 닿은 채 시작합니다 — "
                                          "받침을 높이세요")
+    push = min(PANEL_TRAVEL_MM, max(room, 0.0))
+    reach = p.thickness_mm + frame.tape_thickness_mm + push
+    if spec.tip.length_mm < reach - _TOL:
+        out.warn("tip.length_mm", f"팁 길이 {spec.tip.length_mm:.6g} mm가 지그 판 {p.thickness_mm:.6g} mm, 테이프 "
+                                  f"{frame.tape_thickness_mm:.6g} mm, 창판을 미는 길이 약 {push:.3g} mm를 더한 {reach:.4g} mm보다 "
+                                  "짧아 팁의 뒤쪽(팁을 잡은 부분)이 지그 판에 닿을 수 있습니다 — 팁을 늘리세요")
     parts = element_estimate(frame, spec)
     total = sum(parts.values())
     if total > MAX_ELEMENTS:

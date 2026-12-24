@@ -9,10 +9,12 @@ import pytest
 
 from ap_pkg_matfit.application import method_fields as mf
 from ap_pkg_matfit.application.bend_recipes import BendMethod, BendMethodCondition
+from ap_pkg_matfit.application.tape_impact_recipes import TapeImpactMethod
 from ap_pkg_matfit.application.tape_recipes import TapeMethod
 from ap_pkg_matfit.domain.chit_spec import (
     ChitSpec, ElasticSpec, IdPlan, PcbSpec, PlacementSpec, PlateSpec, RigMethod, SupportSpec, TipSpec,
 )
+from ap_pkg_matfit.domain.dupont_spec import default_spec
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.recipe_library import flatten
 from ap_pkg_matfit.domain.rig import ForceChannelSpec, RigConfig, RigInterface
@@ -31,7 +33,9 @@ RIG = RigMethod("chit_a", RigConfig("rig_a", "0" * 64, ((101, "fixed"), (102, "r
                                    RigInterface("-x", 101, (1.0, 2.0, 3.0), ForceChannelSpec("section", 101))),
                 CHIT, IdPlan(), "", ("pkg_a",))
 TAPE = TapeMethod("tape_std", applies_to=("dcb",))
-ALL = (("bend", BEND), ("rig", RIG), ("tape", TAPE))
+FAST = TapeImpactMethod("dupont_std", RIG.rig, default_spec(), applies_to=("frame",))
+ALL = (("bend", BEND), ("rig", RIG), ("tape", TAPE), ("tape_impact", FAST))
+HOLE = "spec.jig_plate.opening"
 
 
 def _refuse(kind, method, *changes) -> list[tuple[str, str]]:
@@ -199,7 +203,9 @@ def test_rig_values_are_checked_without_a_target():
     ("bend", "conditions.rear.span_offset_mm", "-1001", "-1,000 ~ 1,000 mm"),
     ("bend", "conditions.rear.friction_static", "1.1", "0 ~ 1"), ("tape", "jig.enf.span_mm", "1000.5", "0.1 ~ 1,000 mm"),
     ("tape", "jig.enf.specimen_offset_mm", "-501", "-500 ~ 500 mm"), ("tape", "jig.mesh.arm_elements", "9", "2 ~ 8"),
-    ("tape", "jig.crack_friction", "2", "0 ~ 1")])
+    ("tape", "jig.crack_friction", "2", "0 ~ 1"), ("tape_impact", "spec.jig_plate.thickness_mm", "600", "0.1 ~ 500 mm"),
+    ("tape_impact", "spec.jig_plate.opening.offset_a_mm", "-101", "-100 ~ 100 mm"),
+    ("tape_impact", "spec.mesh.plate_layers", "17", "2 ~ 16"), ("tape_impact", "spec.tip.initial_gap_mm", "2", "0 ~ 1 mm")])
 def test_values_out_of_range_say_the_range(kind, path, text, want):
     [(where, message)] = _refuse(kind, dict(ALL)[kind], (path, text))
     assert where == "changes[0].value" and f": {want} " in message and "사이의 값을 넣으세요" in message
@@ -209,8 +215,10 @@ def test_every_limit_points_at_a_real_value():
     """범위 표의 경로가 모두 실제 칸이고(오타 없음), 처음 값은 모두 범위 안이다."""
     both = replace(BEND, conditions=tuple(replace(c, friction_static=0.1, friction_dynamic=0.1, friction_decay=1.0,
                                                   jig_overrides=(("support_span_mm", 9.0),)) for c in BEND.conditions))
-    for kind, method in (("bend", both), ("rig", RIG), ("tape", TAPE)):
+    for kind, method in (("bend", both), ("rig", RIG), ("tape", TAPE), ("tape_impact", FAST)):
         limits, rows = mf.METHOD_RULES[kind].limits, _values(kind, method)
+        if kind == "tape_impact":                           # 원형이면 사각의 치수 칸은 보이지 않는다
+            limits = {p: v for p, v in limits.items() if p not in (f"{HOLE}.size_a_mm", f"{HOLE}.size_b_mm")}
         used = {p for p in limits for f in rows if mf._match(p, f) is not None}
         assert used == set(limits)
         assert mf.apply_changes(kind, method, [(p, str(v)) for p, v in rows.items() if v is not None
@@ -224,6 +232,20 @@ def test_mesh_checks_can_be_read_but_not_changed():
         [(where, message)] = _refuse("rig", RIG, (f"chit.mesh.{name}", value))
         assert where == "changes[0].path" and "검사 기준은 사람이 화면이나 파일에서 정합니다" in message
     assert not rows["chit.mesh.pkg_size_mm"].read_only
+
+
+def test_the_hole_shows_the_sizes_of_its_shape():
+    """구멍은 고른 모양의 치수 칸만 보인다. 모양을 바꾸면 그 치수를 함께 주어야 하고 순서는 상관없다."""
+    sizes = {f"{HOLE}.{k}" for k in ("diameter_mm", "size_a_mm", "size_b_mm")}
+    assert sizes & _values("tape_impact", FAST).keys() == {f"{HOLE}.diameter_mm"}
+    square = [(f"{HOLE}.size_a_mm", "24"), (f"{HOLE}.shape", "rect"), (f"{HOLE}.size_b_mm", "22")]
+    new = mf.apply_changes("tape_impact", FAST, square)
+    assert sizes & _values("tape_impact", new).keys() == {f"{HOLE}.size_a_mm", f"{HOLE}.size_b_mm"}
+    assert (new.spec.jig_plate.opening.size_a_mm, new.spec.jig_plate.opening.size_b_mm) == (24.0, 22.0)
+    [(where, message)] = _refuse("tape_impact", FAST, square[0])
+    assert where == "changes[0].path" and f"{HOLE}.shape" in message
+    for path in ("rig.rig_id", "ids.node"):
+        assert _refuse("tape_impact", FAST, (path, "1"))[0][0] == "changes[0].path"
 
 
 def test_note_refuses_a_null_character():

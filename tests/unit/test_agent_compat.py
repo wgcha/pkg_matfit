@@ -212,6 +212,18 @@ def test_material_knowledge_estimate_changed_only_the_answer_in_0_11_0():
     """0.10.0 → 0.11.0(단계 22 §3.10): `material_knowledge` 상세 params에 추정 항목만 싣는 선택 칸 `estimate`를 더했다.
     입력·도구 목록은 그대로다."""
     new = _current()
-    assert TOOLSET_VERSION == "0.11.0" and _old()["toolset_version"] == "0.11.0"
     assert not [n for n, t in new["tools"].items() if t["since"] in ("0.10.0", "0.11.0")]
     assert "estimate" in build_toolset().get("material_knowledge").description
+
+
+def test_dupont_frames_added_only_optional_fields_in_0_12_0():
+    """0.11.0 → 0.12.0(단계 28 B5): `package_patch`에 선택 필드 `frame`(듀폰 프레임의 치수와 재료 이름)만 더했다. 도구 수와
+    필수 묶음은 그대로다."""
+    new = _current()
+    assert TOOLSET_VERSION == "0.12.0" and _old()["toolset_version"] == "0.12.0"
+    assert not [n for n, t in new["tools"].items() if t["since"] == "0.12.0"]
+    old = copy.deepcopy(new)
+    new["toolset_version"], old["toolset_version"] = "0.12.0", "0.11.0"
+    del old["tools"]["package_patch"]["input_schema"]["properties"]["frame"]
+    assert compat_issues(old, new) == [] and version_issues(old, new) == []
+    assert version_issues(old, {**new, "toolset_version": "0.11.0"})         # 칸을 더했는데 그대로면 실패

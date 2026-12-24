@@ -1,6 +1,6 @@
 # 기본 시험 레시피(계약 docs/contracts/stage25-recipe-library.md §2.1). 늘 v1이고 라이브러리 폴더로 복사하지 않는다.
 # 공개 저장소: 표준 지그 값과 대역 시험기만 쓰고, 사내 치수·경로를 넣지 않는다.
-# template = 만드는 법만(불러올 때 고른 시험기의 대체 파트 치수로 채운다) / body = 값이 다 있는 레시피
+# template = 만드는 법만(불러올 때 고른 시험기의 설정과 대체 파트 치수로 채운다. 빈 것 = 정할 것 없이 그 시험의 처음 치수) / body = 값이 다 있는 레시피
 schema: 1
 recipes:
   - {recipe_id: comp_front, kind: rig, template: {load_type: compression, side: front}}
@@ -36,3 +36,4 @@ recipes:
         friction_dynamic: null
         friction_decay: 0.0
         crack_friction: 0.0
+  - {recipe_id: tape_impact_std, kind: tape_impact, template: {}}

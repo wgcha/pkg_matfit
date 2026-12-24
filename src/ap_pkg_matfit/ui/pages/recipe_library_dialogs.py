@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
                                QRadioButton, QStyledItemDelegate, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.recipe_library import LoadPick
+from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
 from ap_pkg_matfit.ui import recipe_library_model as rm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.combo_model import josa
@@ -151,14 +152,21 @@ def _applies_name(subject: str) -> str:
     return "적용 PKG" if subject == "PKG" else f"대상 {subject}"
 
 
+def _affected_subject(service: Any, affected: Sequence[str]) -> str:
+    """다시 확정해야 하는 조합의 대상 이름(PKG·시편)."""
+    if not affected:
+        return "PKG"
+    return rm.affected_subject(affected, {p for k in service.kinds() if RECIPE_LINKS.require(k).noun != "PKG"
+                                          for p in service.packages(k)})
+
+
 class RigChoice(QFrame):
     """시험기 설정이 다를 때 고르기: [새 시험기로 추가](기본) / [지금 시험기 설정 바꾸기 — PKG별 시험 모델 n개 다시 확정]. 두 창이 같이
     쓴다. 바꾸기를 고르면 시험기 설정이 함께 바뀌는 다른 시험 레시피와 다시 확정해야 하는 조합을 이름으로 보인다."""
     changed = Signal(str)                                # "add" | "replace"
 
-    def __init__(self, parent: QWidget | None = None, subject: str = "PKG") -> None:
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.subject = subject
         self.setObjectName("rigChoice")
         self.setStyleSheet(f"QFrame#rigChoice {{ background:{CHOICE_BG}; border:1px solid {CHOICE_BORDER}; }}")
         self.reason = _wrapped()
@@ -187,12 +195,13 @@ class RigChoice(QFrame):
     def choice(self) -> str:
         return "replace" if self.replace_radio.isChecked() else "add"
 
-    def show_match(self, match: Any, affected: Sequence[str], choice: str, shared: Sequence[str] = ()) -> None:
-        """match = `RigMatch`(conflict), affected = 설정을 바꾸면 재확정이 필요해지는 조합, shared = 고른 대로 하면 시험기
-        설정이 함께 바뀌는 다른 시험 레시피(계획의 `shared`)."""
-        more = (rm.shared_text(shared), rm.affected_text(affected, self.subject)) if choice == "replace" else ()
+    def show_match(self, match: Any, affected: Sequence[str], choice: str, shared: Sequence[str] = (),
+                   subject: str = "PKG") -> None:
+        """match = `RigMatch`(conflict), affected = 설정을 바꾸면 재확정이 필요해지는 조합(subject = 그 대상의 이름), shared =
+        고른 대로 하면 시험기 설정이 함께 바뀌는 다른 시험 레시피(계획의 `shared`)."""
+        more = (rm.shared_text(shared), rm.affected_text(affected, subject)) if choice == "replace" else ()
         self.reason.setText("\n".join([rm.rig_diff_text(match), *filter(None, more)]))
-        self.replace_radio.setText(rm.replace_rig(affected))
+        self.replace_radio.setText(rm.replace_rig(affected, subject))
         for b in (self.add_radio, self.replace_radio):
             b.blockSignals(True)
         (self.replace_radio if choice == "replace" else self.add_radio).setChecked(True)
@@ -637,12 +646,13 @@ class RecipeLoadDialog(_FitDialog):
             for rid in clash:
                 w = self._choice_widgets.get(rid)
                 if w is None:
-                    w = self._choice_widgets[rid] = RigChoice(subject=self.subject)
+                    w = self._choice_widgets[rid] = RigChoice()
                     w.changed.connect(lambda choice, i=rid: self._choice_changed(i, choice))
                     self.table.insert_below(rid, w)
                     added = w
-                w.show_match(self.plans[rid].rig, self._replace_affected.get(rid, ()), self._choices.get(rid, "add"),
-                             self.plans[rid].shared)
+                affected = self._replace_affected.get(rid, ())
+                w.show_match(self.plans[rid].rig, affected, self._choices.get(rid, "add"), self.plans[rid].shared,
+                             _affected_subject(self._svc, affected))
             self.table.fit_choice_rows()
             if added is not None:                        # 새로 생긴 고르기 줄은 스크롤 밖에 두지 않는다
                 self.table.show_below(added)
@@ -664,8 +674,9 @@ class RecipeLoadDialog(_FitDialog):
         if not ids:
             return False
         affected = self.affected()
-        if affected and not self.confirm(f"시험기 설정을 바꾸면 확정한 {self.subject}별 시험 모델을 다시 확정해야 합니다.\n\n"
-                                         f"{rm.affected_text(affected, self.subject)}\n\n바꾸고 불러올까요?"):
+        subject = _affected_subject(self._svc, affected)
+        if affected and not self.confirm(f"시험기 설정을 바꾸면 확정한 {subject}별 시험 모델을 다시 확정해야 합니다.\n\n"
+                                         f"{rm.affected_text(affected, subject)}\n\n바꾸고 불러올까요?"):
             return False
         try:
             results = tuple(self._svc.load(self.kind, [self._pick(i) for i in ids], self.packages(),
@@ -880,7 +891,6 @@ class RecipeUpdateDialog(_FitDialog):
     def __init__(self, service: Any, kind: str, method_id: str, rev: int | None = None,
                  parent: QWidget | None = None, subject: str = "PKG") -> None:
         super().__init__(parent)
-        self.subject = subject
         self._svc = service
         self.kind = kind
         self.method_id = method_id
@@ -893,7 +903,7 @@ class RecipeUpdateDialog(_FitDialog):
         self.resize(660, 440)
         self.title = _title("")
         self.table = ChangeTable("")
-        self.rig_choice = RigChoice(subject=subject)
+        self.rig_choice = RigChoice()
         self.rig_note = _wrapped(muted=True)
         self.notes = _wrapped()                          # 시험기 원본·메쉬 설정이 등록 때와 다르다는 안내
         self.affected_label = _wrapped()
@@ -952,11 +962,12 @@ class RecipeUpdateDialog(_FitDialog):
                                 "바뀌는 값이 없습니다.")
         self.rig_choice.setVisible(clash)
         if clash:
-            self.rig_choice.show_match(rig, (alt or p).affected, self._choice, p.shared)
+            lost = (alt or p).affected
+            self.rig_choice.show_match(rig, lost, self._choice, p.shared, _affected_subject(self._svc, lost))
         _tell(self.rig_note, f"{rm.rig_apply_text(rig)}." if rig is not None and rig.action == "apply" else "")
         _tell(self.notes, "\n".join(p.warnings) if p is not None and not p.error else "", "warning")
         affected = p.affected if p is not None else ()
-        _tell(self.affected_label, rm.affected_text(affected, self.subject), "warning")
+        _tell(self.affected_label, rm.affected_text(affected, _affected_subject(self._svc, affected)), "warning")
         if p is not None and p.error:
             _tell(self.message, p.error, "danger")
         self.update_btn.setText(f"{target}로 바꾸기")

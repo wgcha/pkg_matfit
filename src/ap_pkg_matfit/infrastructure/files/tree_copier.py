@@ -27,6 +27,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.refs import ArtifactRef
 
 from .project_files import LocalProjectFiles, _is_link
+from .replacing import RETRY_WINERROR, Backoff
 
 MARKER = ".matfit-migrating"
 CHUNK = 8 * 1024 * 1024
@@ -47,7 +48,6 @@ _LINK_UNSUPPORTED_WINERROR = {17, 1, 50}
 _LINK_FALLBACK_ERRNO = {errno.EPERM, errno.EMLINK}
 _LINK_FALLBACK_WINERROR = {1142}
 _LOCKED_WINERROR = {32, 33}
-_RENAME_RETRY_WINERROR = {5, 32}
 
 
 def _long(path: str, *, windows: bool | None = None) -> str:
@@ -91,24 +91,7 @@ def _readonly(st: os.stat_result) -> bool:
 
 def _busy(e: OSError) -> bool:
     """다른 프로그램(백신·탐색기·색인기)이 잠깐 잡고 있어 이름 바꾸기·옮기기가 실패한 경우(다시 해 볼 만함)."""
-    return isinstance(e, PermissionError) or _winerror(e) in _RENAME_RETRY_WINERROR
-
-
-class _Backoff:
-    """이름 바꾸기·옮기기 재시도 간격: 0.1 s부터 2배씩, 합계 `_RENAME_BUDGET_S`까지. `next()`는 기다렸으면 참."""
-
-    def __init__(self, sleep: Callable[[float], None]) -> None:
-        self._sleep = sleep
-        self._wait = 0.1
-        self._spent = 0.0
-
-    def next(self) -> bool:
-        if self._spent + self._wait > _RENAME_BUDGET_S:
-            return False
-        self._sleep(self._wait)
-        self._spent += self._wait
-        self._wait *= 2
-        return True
+    return isinstance(e, PermissionError) or _winerror(e) in RETRY_WINERROR
 
 
 def _inner_rel(src: str, dst: str) -> str:
@@ -518,7 +501,7 @@ class LocalTreeCopier:  # TreeCopier
         self._guard(src)
         self._guard(dst)
         os.makedirs(_long(os.path.dirname(os.path.abspath(dst))), exist_ok=True)
-        backoff = _Backoff(self._sleep)
+        backoff = Backoff(self._sleep, _RENAME_BUDGET_S)
         while True:
             try:
                 os.replace(_long(os.path.abspath(src)), _long(os.path.abspath(dst)))
@@ -535,7 +518,7 @@ class LocalTreeCopier:  # TreeCopier
         합계 15 s까지 재시도하고, 그래도 안 되면 INVALID_STATE."""
         self._guard(src)
         self._guard(dst)
-        backoff = _Backoff(self._sleep)
+        backoff = Backoff(self._sleep, _RENAME_BUDGET_S)
         while True:
             if self.exists(dst):
                 raise MatfitError(ErrorCode.INVALID_STATE, f"대상 폴더가 이미 있다: {dst}", detail=(("exists", dst),))

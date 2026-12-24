@@ -25,7 +25,7 @@ from ap_pkg_matfit.domain.geometry import (
     PackageSpec, is_tape, material_modes, package_test_issue, tape_material_of, validate_package, validate_setup,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
-from ap_pkg_matfit.domain.impact_record import from_first_load, record_notes
+from ap_pkg_matfit.domain.impact_record import first_impact, from_first_load, record_notes
 from ap_pkg_matfit.domain.material_cards import (
     MaterialCardLink, check_card_id, check_material_key, effective_material_modes, link_of,
 )
@@ -164,6 +164,9 @@ def material_modes_in_use(m: "ProjectManifest") -> dict[str, set[str]]:
 def check_package_slot(old: PackageSpec | None, package: PackageSpec, *, allow_drop_blocks: bool = False) -> None:
     """`old`(그 ID로 저장된 PKG·시편, 없으면 None) 자리에 `package`를 저장할 수 없으면 INVALID_INPUT(`update_package`의 규칙).
     저장 전에 파일을 먼저 쓰는 쪽(`package_import`)은 쓰기 전에 부른다."""
+    if not package.package_id.strip():
+        what = "시편" if is_specimen(package) else "PKG"
+        raise _invalid(f"{what} ID가 비어 있습니다 — ID를 정한 뒤 저장하세요", "package.package_id")
     if old is not None and (is_tape(old), is_compression(old)) != (is_tape(package), is_compression(package)):
         who = "테이프 시편이" if is_tape(old) else "압축 시편이" if is_compression(old) else "PKG가"
         raise _invalid(f"{package.package_id}는 이미 {who} 쓰는 ID입니다 — 다른 ID를 쓰세요", "package.package_id")
@@ -549,8 +552,11 @@ class ProjectService:
     def import_dataset(self, sources: Sequence[Path], mapping: ImportSpec, case_id: str,
                        band: BandSpec = BandSpec(), qc_group: str | None = None,
                        qc_values: Sequence[float] = ()) -> ObservationSet:
-        manifest = self.load()
-        if manifest.case(case_id) is None:
+        """열 설정(`ImportSpec`)으로 읽은 파일을 케이스 데이터셋으로 등록한다(CLI). 충격 기록(`TestKind.impact_record`)은
+        `import_table`처럼 첫 충격까지만 남기고 고칠 것을 `last_data_notes`에 적고 하중을 데이터에 맞춘다."""
+        self.last_load_gap, self.last_data_notes = "", ()
+        case = self.load().case(case_id)
+        if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if not sources:
             raise MatfitError(ErrorCode.INVALID_INPUT, "원본 파일이 없다")
@@ -564,12 +570,32 @@ class ProjectService:
                                                  kind="raw_curve")
             raw_refs.append(ref)
             rep = mapping.replicate_id or f"r{i + 1:02d}"
-            curves.append(self._importer.read(ref, replace(mapping, replicate_id=rep)))
+            curve = self._importer.read(ref, replace(mapping, replicate_id=rep))
+            if _impact_record(case) and curve.x_kind == AxisKind.TIME:
+                curve = first_impact(curve)
+                self._note_record(curve, Path(src), len(sources))
+            curves.append(curve)
         qc = None
         if qc_group is not None:
             qc = compute_instrument_qc(qc_group, "max_load", U.FORCE, list(qc_values),
                                        [r.sha256 for r in raw_refs])
-        return self._register_dataset(case_id, curves, band, tuple(raw_refs), qc)
+        obs = self._register_dataset(case_id, curves, band, tuple(raw_refs), qc)
+        if _impact_record(case):
+            self._fit_load(case_id)
+        return obs
+
+    def _note_record(self, curve: CurveSeries, source: Path, files: int) -> None:
+        """충격 기록에서 사용자가 고쳐야 할 것을 `last_data_notes`에 더한다(파일이 여럿이면 파일 이름과 함께)."""
+        name = f"{source.name}: " if files > 1 else ""
+        self.last_data_notes += tuple(name + n for n in record_notes(curve.x, curve.y))
+
+    def _fit_load(self, case_id: str) -> None:
+        """등록한 데이터에 하중(종료 시간·속도)을 맞춘다. 못 맞추면(판 재료 값·확정 전 등) 하중은 예전 값 그대로 두고 이유를
+        `last_load_gap`에 남긴다: 값이 갖춰지면 다시 계산한다."""
+        try:
+            self.apply_auto_end_time(case_id)
+        except MatfitError as e:
+            self.last_load_gap = e.message
 
     def add_example_curves(self, case_id: str, curves: Sequence[CurveSeries]) -> ObservationSet:
         """템플릿의 예시 곡선(계산으로 만든 것, `synthetic=True`)을 데이터로 등록하고 하중을 맞춘다. 가상 표시가 없는 곡선은
@@ -853,11 +879,13 @@ class ProjectService:
             return tuple(e.issues) or (Issue(e.code, "case", e.message),)
         return tuple(validate_setup(pkg, setup))
 
-    def update_package(self, package: PackageSpec, *, allow_drop_blocks: bool = False) -> ProjectManifest:
+    def update_package(self, package: PackageSpec, *, allow_drop_blocks: bool = False,
+                       names_blank: bool = False) -> ProjectManifest:
         """PKG 저장(같은 ID면 교체). 블록 PKG를 블록 없이 덮는 것은 기본 거절이고 PKG 탭 편집기만
         `allow_drop_blocks=True`로 허용한다(블록 수를 1로 줄인 뒤 저장, 단계 16 PR C). 새 PKG ID는
         `MAX_NEW_PACKAGE_ID`자 이하(조합 ID 규칙, 단계 17) — 이미 있는 PKG는 그대로 허용. 테이프 시편(단계 27 T2-1)도
-        여기로 저장한다: 재료카드를 쓸 수 없는 재료 이름과, PKG와 테이프 시편이 서로의 ID를 덮는 저장은 거절한다."""
+        여기로 저장한다: 재료카드를 쓸 수 없는 재료 이름과, PKG와 테이프 시편이 서로의 ID를 덮는 저장은 거절한다. 빈 ID는
+        거절한다. `names_blank` = 예전에 ID 없이 저장된 PKG에 ID를 정하는 저장: 그 PKG를 대신하고 시편 연결도 옮긴다."""
         what = "시편" if is_specimen(package) else "PKG"
         issues: list[Issue] = list(validate_package(package))
         try:
@@ -877,6 +905,12 @@ class ProjectService:
                     field = "tape" if lk.material == tape_material_of(package) else metal
                     raise _invalid(f"재료 {lk.material}에 재료카드가 연결돼 있습니다 — 다른 재료 이름을 쓰세요",
                                    f"package.{part}.{field}_material")
+            if names_blank and m.package("") is not None:
+                if old is not None:
+                    raise _invalid(f"이미 있는 PKG ID입니다: {package.package_id}", "package.package_id")
+                return replace(m, packages=tuple(p if p.package_id else package for p in m.packages),
+                               specimens=tuple(s if s.package_id else replace(s, package_id=package.package_id)
+                                               for s in m.specimens))
             if old is None:
                 return replace(m, packages=m.packages + (package,))
             return replace(m, packages=tuple(package if p.package_id == package.package_id else p
@@ -1063,18 +1097,20 @@ class ProjectService:
         return self._chit
 
     def project_tests(self) -> tuple[str, ...]:
-        """2. 모델에 보일 시험 탭(`infer_tests`). 레시피는 `recipes/*.yaml`(`_`로 시작하는 임시 파일 제외)."""
-        m = self.load()
+        """2. 모델에 보일 시험 탭(`infer_tests`)."""
+        return infer_tests(self.load(), self.recipe_texts())
+
+    def recipe_texts(self) -> tuple[str, ...]:
+        """저장된 계획 `recipes/*.yaml`의 글(최근에 저장한 것부터). `_`로 시작하는 임시 파일과 읽지 못하는 파일은 뺀다."""
         root = getattr(self._files, "root", None)
-        texts: list[str] = []
-        if root is not None and (Path(root) / "recipes").is_dir():
-            for p in sorted((Path(root) / "recipes").glob("*.yaml")):
-                if not p.name.startswith("_"):
-                    try:
-                        texts.append(p.read_text(encoding="utf-8"))
-                    except OSError:
-                        pass
-        return infer_tests(m, texts)
+        found: list[tuple[int, str, str]] = []
+        for p in (Path(root) / "recipes").glob("*.yaml") if root is not None else ():
+            if not p.name.startswith("_"):
+                try:
+                    found.append((-p.stat().st_mtime_ns, p.name, p.read_text(encoding="utf-8")))
+                except (OSError, UnicodeDecodeError):
+                    pass
+        return tuple(text for _age, _name, text in sorted(found))
 
     def enable_test(self, key: str) -> ProjectManifest:
         """[+ 시험]: 시험 탭을 켠다(케이스·레시피는 만들지 않는다)."""
@@ -1464,8 +1500,7 @@ class ProjectService:
             # 이름(r01…)은 append면 아래서 다시 붙인다
             curve, trim = curve_table.build_curve(data, mapping, end, sha, f"r{i + 1:02d}", sniff, impact)
             if impact and curve.x_kind == AxisKind.TIME:
-                name = f"{Path(src).name}: " if len(sources) > 1 else ""
-                self.last_data_notes += tuple(name + n for n in record_notes(curve.x, curve.y))
+                self._note_record(curve, Path(src), len(sources))
             ref = self._files.write_bytes_atomic(f"inputs/raw/in-{sha[:12]}/{Path(src).name}", data,
                                                  kind="raw_curve")
             raw_refs.append(ref)
@@ -1483,10 +1518,7 @@ class ProjectService:
         # 복제 케이스가 원본 데이터셋을 공유 중이면 덧붙이지 않고 이 케이스용 새 데이터셋을 만든다(원본과 분리)
         obs = self._register_dataset(case_id, curves, band, tuple(raw_refs), None, import_meta=info)
         if update_end_time:
-            try:
-                self.apply_auto_end_time(case_id)
-            except MatfitError as e:        # 판 재료 값·확정 전 등: 하중은 예전 값 그대로, 값이 갖춰지면 다시 계산한다
-                self.last_load_gap = e.message
+            self._fit_load(case_id)
         return obs
 
     def _appended(self, case_id: str, new: list[CurveSeries], new_refs: list[ArtifactRef],

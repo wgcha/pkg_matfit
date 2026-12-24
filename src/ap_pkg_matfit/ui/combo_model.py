@@ -18,6 +18,7 @@ from ap_pkg_matfit.application.tape_recipes import TapeMethod, used_jig
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import Issue
 from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
+from ap_pkg_matfit.domain.labels import MESH_CHECK_KO, label
 
 DONE, TODO, REDO = "done", "todo", "redo"
 DEFAULT_MESH_ID = "aligned_hexa_v1"          # 새 시험 레시피의 메쉬 설정(계획 기본 메쉬와 같다)
@@ -75,7 +76,7 @@ class ConditionPreview:
     def first_fail(self) -> str:
         bad = next((c for c in self.checks if not c.passed), None)
         if bad is not None:
-            return bad.name
+            return label(MESH_CHECK_KO, bad.name)
         return self.error
 
 
@@ -145,10 +146,10 @@ def _structure_errors(issues: Sequence[Issue]) -> list[Issue]:
 def combo_steps(*, method_id: str | None, dirty: bool, issues: Sequence[Issue], pkg_dirty: bool,
                 applies: Sequence[str], previews: Mapping[str, PackagePreview], keys: Mapping[str, str],
                 statuses: Mapping[str, Any], unlinked: Mapping[str, Sequence[str]] | None = None,
-                noun: str = "PKG") -> tuple[Step, Step, Step]:
+                noun: str = "PKG", design: str = "") -> tuple[Step, Step, Step]:
     """① 시험 조건 ② 적용 PKG 검사 ③ 조합 확정. `statuses` = PKG → ComboStatus(이 방법 행), `keys` = PKG → 지금
     `change_key`. 확정된 조합은 ②에서 통과로 센다(확정 때 검사함). `unlinked` = PKG → 확정인데 아직 연결 안 된 케이스
-    (있으면 ③은 다 확정이어도 할 일: "확정 n/n · 미연결 u")."""
+    (있으면 ③은 다 확정이어도 할 일: "확정 n/n · 미연결 u"). `design` = 이 시험의 대상이 프로젝트에 하나도 없을 때의 안내."""
     if not method_id:
         none = Step(TODO, "시험 레시피 없음")
         return none, Step(TODO, ""), Step(TODO, "")
@@ -171,6 +172,8 @@ def combo_steps(*, method_id: str | None, dirty: bool, issues: Sequence[Issue], 
             ok += 1
     if pkg_dirty:
         s2 = Step(REDO, f"{noun} 미저장", f"시편 설계 탭에서 [{noun} 저장]")
+    elif design:
+        s2 = Step(TODO, f"{noun} 없음", design)
     elif not n:
         s2 = Step(TODO, f"대상 {noun} 없음", f"대상 {noun} 탭에서 켜세요")
     elif bad:

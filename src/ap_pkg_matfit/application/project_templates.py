@@ -1,4 +1,5 @@
-"""프로젝트 템플릿 4종: 표준 2단계(정적 굽힘 → CHIT), 3점 굽힘, CHIT 충격(셋은 데이터셋이 없다), 테이프 정적(예시 데이터까지).
+"""프로젝트 템플릿 6종: 표준 2단계(정적 굽힘 → CHIT), 3점 굽힘, CHIT 충격(셋은 데이터셋이 없다), 테이프 정적, 테이프 정적 → 고속,
+테이프 고속(셋은 예시 데이터까지).
 
 12-14 사용자 결정: 간이 소형 충격(`impact.compact@1`)을 템플릿에서 뺐다. 소형 충격 단독 템플릿은 없애고,
 표준 2단계의 충격 단계는 CHIT로 바꿨다. 시험 유형 자체는 남아 있어 예전 프로젝트는 그대로 열린다.
@@ -8,37 +9,47 @@ schema 2(단계 18 D3 §1.4): 굽힘 템플릿은 시험 레시피(방법) `bend
 조합 `chit_rear_comp--pkg_pop`을 확정한다. 케이스·덱은 v1 템플릿과 같다(condition_id만 더해짐).
 
 테이프 정적(단계 27 T2-2 `tape_static`)은 두 시편의 시험 모델까지 확정하고 계산기로 만든 예시 곡선을 넣어, 만들자마자 실행할 수
-있다. 가상 데이터는 실제 솔버 프로필이 거절하므로 이 템플릿만 고른 프로필 대신 시험용 가상 솔버(`mock_test`)를 쓴다."""
+있다. 가상 데이터는 실제 솔버 프로필이 거절하므로 고른 프로필 대신 시험용 가상 솔버(`mock_test`)를 쓴다. 테이프 정적 → 고속(단계 28
+`tape_static_fast`)도 같고, 듀폰 프레임 시편과 고속 케이스 셋(하나는 검증 역할)이 더 있다. 테이프 고속(`tape_fast`)은 프레임만 있고,
+속도가 다른 세 곡선 가운데 하나로 한 속도 카드를 맞추는 계획이다(§9.1, 속도 항까지로 바꿀 수 있다)."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 from ap_pkg_matfit.domain.cohesive import CohesiveLaw, ModeLaw
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
+from ap_pkg_matfit.domain.dupont_calc import simulate
+from ap_pkg_matfit.domain.dupont_case import case_of
+from ap_pkg_matfit.domain.dupont_spec import default_spec
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import Layer, PackageSpec, tape_package
+from ap_pkg_matfit.domain.geometry import Layer, PackageSpec, frame_package, tape_package
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.specimens import CaseSpec, Specimen
 from ap_pkg_matfit.domain.tape_case import curve_of
 from ap_pkg_matfit.domain.tape_coupon import TapeCoupon, default_coupon, new_coupon
+from ap_pkg_matfit.domain.tape_frame import TapeFrame, new_frame
 from ap_pkg_matfit.domain.tape_plan import ArmElastic, plan_load
 from ap_pkg_matfit.domain.tape_static import TapeStaticJig, build_assembly
-from ap_pkg_matfit.domain.test_kinds import TAPE_STATIC
+from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC
 
 from .bend_recipes import BendMethod, BendMethodCondition
 from .project_service import ProjectManifest, ProjectService
 from .recipe_combos import CONDITION_SEP, combo_id
 from .recipe_links import RECIPE_LINKS
+from .tape_impact_recipes import TAPE_IMPACT_LINK
 from .tape_recipes import TAPE_LINK, TapeMethod
 
 if TYPE_CHECKING:
     from .recipe_links import RecipeLinkService
     from .rig_service import RigService
 
-TEMPLATE_IDS = ("standard_2stage", "bending_3point", "chit_impact", "tape_static")
+TEMPLATE_IDS = ("standard_2stage", "bending_3point", "chit_impact", "tape_static", "tape_static_fast", "tape_fast")
 
 _PACKAGE = PackageSpec("pkg_a", 14.0, 2.0, (Layer("die", 0.2, "die"), Layer("emc", 0.3, "emc")))
 _BASELINE = {
@@ -86,7 +97,8 @@ class ProjectTemplate:
     search_bounds: tuple[tuple[str, float, float], ...]
     recipe_yaml: str
     packages: tuple[PackageSpec, ...] = ()              # 시편이 여럿일 때 전부(비면 `package` 하나)
-    curves: tuple[tuple[str, float], ...] = ()          # 예시 곡선을 넣을 케이스 → 곡선의 끝 변위 mm
+    curves: tuple[tuple[str, float], ...] = ()          # 예시 곡선을 넣을 케이스 → 곡선의 끝(변위 mm, 고속은 시간 s)
+    answer: tuple[tuple[str, float], ...] = ()          # 예시 곡선을 만든 테이프 값(찾아야 할 답). 나머지는 `baseline`과 같다
     profile: str = ""                                   # 이 템플릿이 쓰는 솔버 실행 설정(비면 고른 것)
 
 
@@ -201,33 +213,118 @@ def _tape_case(cid: str, package_id: str) -> CaseSpec:
                     TAPE_STATIC.load_defaults, condition_id=TAPE_METHOD_ID)
 
 
-def _tape_curves(coupon: TapeCoupon, end_mm: float) -> list[CurveSeries]:
-    """예시 측정 곡선: `TAPE_EXAMPLE_VALUES`를 1차원 계산기에 넣은 하중–변위를 반복 시편마다 조금씩 늘리고 줄인 것."""
-    b, x = _TAPE_BASELINE, TAPE_EXAMPLE_VALUES
-    arm = ArmElastic(b["arm.static_e"], b["arm.nu"], b["arm.rho"])
-    law = CohesiveLaw(b["tape.rho"], ModeLaw(b["tape.coh_e"], x["coh_t0"], x["coh_g1c"]),
-                      ModeLaw(b["tape.coh_g"], x["coh_s0"], x["coh_g2c"]))
+def _series(x: np.ndarray, y: np.ndarray, kind: AxisKind, unit: str) -> list[CurveSeries]:
+    """계산한 곡선 하나 → 반복 시편마다 하중을 조금씩 늘리고 줄인 예시 측정 곡선."""
+    return [CurveSeries(x, y * s, kind, AxisKind.FORCE, unit, "N", source_sha256=None, synthetic=True, label=f"r{i + 1:02d}")
+            for i, s in enumerate(_TAPE_SCATTER)]
+
+
+def _tape_curves(coupon: TapeCoupon, end_mm: float, values: Mapping[str, float]) -> list[CurveSeries]:
+    """정적 시편의 예시 하중–변위: 재료 값 `values`를 1차원 계산기에 넣은 것."""
+    arm = ArmElastic(*(values[f"{coupon.arm_material}.{k}"] for k in ("static_e", "nu", "rho")))
+    law = CohesiveLaw(values["tape.rho"], *(ModeLaw(*(values[f"tape.{k}"] for k in keys)) for keys in (
+        ("coh_e", "coh_t0", "coh_g1c"), ("coh_g", "coh_s0", "coh_g2c"))))
     asm = build_assembly(coupon, TapeStaticJig())
     c = curve_of(asm, arm, law, plan_load(asm, arm, end_mm))
-    return [CurveSeries(c.displacement, c.force * s, AxisKind.DISPLACEMENT, AxisKind.FORCE, "mm", "N",
-                        source_sha256=None, synthetic=True, label=f"r{i + 1:02d}") for i, s in enumerate(_TAPE_SCATTER)]
+    return _series(c.displacement, c.force, AxisKind.DISPLACEMENT, "mm")
+
+
+def _impact_curves(frame: TapeFrame, case: CaseSpec, end_s: float, values: Mapping[str, float]) -> list[CurveSeries]:
+    """듀폰 프레임의 예시 하중–시간(1 µs 간격): 재료 값 `values`의 속도 항을 켜고 스프링-질량 계산기에 넣은 것."""
+    panel = ArmElastic(*(values[f"{frame.panel_material}.{k}"] for k in ("static_e", "nu", "rho")))
+    law = ModeLaw(*(values[f"tape.{k}"] for k in ("coh_e", "coh_t0", "coh_g1c")), 0.0,
+                  *(values[f"tape.{k}"] for k in ("coh_t1", "coh_edot_t", "coh_g1c_inf", "coh_edot_g1")))
+    load = dict(case.load)
+    c = simulate(case_of(frame, default_spec(), panel, load["velocity"], load["mass"], end_s), law, rated=True)
+    t = np.linspace(0.0, end_s, round(end_s / 1e-6) + 1)
+    return _series(t, np.interp(t, c.time, c.force), AxisKind.TIME, "s")
 
 
 def _fill_tape(service: ProjectService, links: "RecipeLinkService", tpl: ProjectTemplate) -> None:
-    """테이프 템플릿: 시험 레시피 저장 → 두 시편 확정(케이스에 반영) → 예시 곡선 등록(하중은 곡선의 끝 변위로 맞춘다)."""
-    targets = tuple(p.package_id for p in tpl.packages)
-    links.save_method(TAPE_LINK.kind, TapeMethod(TAPE_METHOD_ID, TapeStaticJig(), targets))
-    _confirm(links, TAPE_LINK.kind, TAPE_METHOD_ID, targets, tpl.template_id)
-    coupons = {f"spec_{p.package_id}": p.tape for p in tpl.packages}
-    of = {c.case_id: coupons[c.specimen_id] for c in tpl.cases}
-    for case_id, end_mm in tpl.curves:
-        service.add_example_curves(case_id, _tape_curves(of[case_id], end_mm))          # type: ignore[arg-type]
+    """테이프 템플릿: 시험 레시피 저장 → 시편 확정(케이스에 반영) → 예시 곡선 등록(하중은 곡선의 끝에 맞춘다)."""
+    pkgs = {f"spec_{p.package_id}": p for p in tpl.packages}
+    static = tuple(p.package_id for p in tpl.packages if p.tape is not None)
+    fast = tuple(p.package_id for p in tpl.packages if p.frame is not None)
+    if static:
+        links.save_method(TAPE_LINK.kind, TapeMethod(TAPE_METHOD_ID, TapeStaticJig(), static))
+        _confirm(links, TAPE_LINK.kind, TAPE_METHOD_ID, static, tpl.template_id)
+    if fast:
+        impact = links.service(TAPE_IMPACT_LINK.kind)
+        links.save_method(TAPE_IMPACT_LINK.kind, impact.new_method(FAST_METHOD_ID, STANDIN_RIG_ID, fast))  # type: ignore[union-attr]
+        _confirm(links, TAPE_IMPACT_LINK.kind, FAST_METHOD_ID, fast, tpl.template_id)
+    values = {**tpl.baseline.as_dict(), **dict(tpl.answer)}
+    of = {c.case_id: c for c in tpl.cases}
+    for case_id, end in tpl.curves:
+        case = of[case_id]
+        pkg = pkgs[case.specimen_id]
+        service.add_example_curves(case_id, _tape_curves(pkg.tape, end, values) if pkg.tape is not None
+                                   else _impact_curves(pkg.frame, case, end, values))    # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------- 테이프 정적 → 고속(단계 28)
+
+FAST_METHOD_ID = "dupont_std"           # 듀폰 프레임의 시험 레시피(방법): 내장 표준 시험기, 시험 조건은 처음 값
+_FAST_TAPE = replace(default_coupon("dcb"), tape_thickness_mm=new_frame().tape_thickness_mm)     # 세 시편은 같은 테이프다
+# DCB는 균열이 짧고 판이 두꺼워야 벌어지는 양에서 테이프가 늘어나는 몫이 커져 수직 강도가 곡선에서 정해진다. 처음 치수(균열 60, 판
+# 두께 3)로는 합격한 강도가 참값의 0.65 ~ 1.5배까지 흩어지고, 그 어긋남이 고속 강도 기울기로 옮겨 간다
+_FAST_COUPONS = (("dcb_demo", replace(_FAST_TAPE, crack_length_mm=30.0, arm_thickness_mm=8.0)),
+                 ("enf_demo", new_coupon("enf", like=_FAST_TAPE)))
+_FAST_FRAME = "frame_demo"
+# 예시 재료: 얇은 점착 테이프 수준의 일반값. coh_*는 탐색 시작값이고 기준 속도(coh_edot_*)는 찾지 않는다
+_FAST_BASELINE = {
+    "arm.rho": 2.7e-9, "arm.nu": 0.33, "arm.static_e": 7.0e4, "panel.rho": 2.7e-9, "panel.nu": 0.33, "panel.static_e": 7.0e4,
+    "tape.rho": 1.2e-9, "tape.nu": 0.4, "tape.static_e": 200.0, "tape.coh_e": 200.0, "tape.coh_g": 80.0,
+    "tape.coh_t0": 2.5, "tape.coh_g1c": 0.12, "tape.coh_s0": 4.5, "tape.coh_g2c": 0.4,
+    "tape.coh_t1": 0.2, "tape.coh_edot_t": 2.0, "tape.coh_g1c_inf": 0.2, "tape.coh_edot_g1": 2.0,
+}
+FAST_EXAMPLE_VALUES = {"coh_t0": 3.0, "coh_g1c": 0.15, "coh_s0": 6.0, "coh_g2c": 0.5, "coh_t1": 0.3, "coh_g1c_inf": 0.25}
+# 듀폰 케이스 → (팁 속도 mm/s, 역할). 1 m/s는 테이프가 떨어지지 않아 피팅에서 빼 두고 맞춘 값을 견주는 데 쓴다
+_FAST_CASES = {"frame_1": (1000.0, "validation"), "frame_2": (2000.0, "fit"), "frame_3": (3000.0, "fit")}
+# 정적 곡선의 끝 = 균열이 자라기 시작한 직후(더 길면 강도가 결과를 거의 바꾸지 않아 되찾지 못한다), 고속 곡선의 끝 = 센서 힘이
+# 최대의 5 % 아래로 잦아든 뒤
+_FAST_CURVES = (("dcb_1", 0.27), ("enf_1", 1.75), ("frame_1", 1.0e-3), ("frame_2", 6.0e-4), ("frame_3", 6.0e-4))
+# 한 단계에서 네 값을 찾으므로 40회로는 강도가 덜 좁혀진 채 합격한다
+_FAST_STATIC_STAGE = _TAPE_STAGE.replace("max_evaluations: 40", "max_evaluations: 120")
+_FAST_STAGE = """  - id: fast_fit
+    test: tape.impact@1
+    cases: [frame_2, frame_3]
+    lock_from: tape_fit.tape_properties
+    material_keys: [tape.coh_t1, tape.coh_g1c_inf]
+    optimizer:
+      id: adaptive_lhs@3
+      max_evaluations: 60
+    objective: tape_impact_v1
+    gate: {policy: stop, profile: tape_impact_qualification_v1}
+    outputs: {lock: fast_properties}
+"""
+
+
+def _fast_case(cid: str, velocity: float, role: str, mass: float = dict(TAPE_IMPACT.load_defaults)["mass"]) -> CaseSpec:
+    load = tuple({**dict(TAPE_IMPACT.load_defaults), "velocity": velocity, "mass": mass}.items())
+    return CaseSpec(cid, f"spec_{_FAST_FRAME}", TAPE_IMPACT.test_id, TAPE_IMPACT.default_jig, "front", None,
+                    role, load, condition_id=FAST_METHOD_ID)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------- 테이프 고속만(단계 28 §9.1)
+
+# 예시 곡선을 만든 값은 `tape_static_fast`와 같다. 3 m/s에서 이 테이프의 강도는 약 5.0 MPa, 파괴 에너지는 0.25 N/mm다. 재료 표의
+# 속도 값은 비워 둔다: 한 속도 카드는 쓰지 않고, 속도 항까지로 바꾸면 컴파일러가 느린 단계의 속도를 기준 속도로 넣는다
+_ONE_SPEED_ANSWER = {**FAST_EXAMPLE_VALUES, "coh_edot_t": 2.0, "coh_edot_g1": 2.0}
+_ONE_SPEED_BASELINE = {**{k: v for k, v in _FAST_BASELINE.items()
+                          if not k.startswith("arm.") and k.partition(".")[2] not in TAPE_IMPACT.rate_params},
+                       "tape.coh_t0": 4.0, "tape.coh_g1c": 0.2}
+# 1 m/s는 처음 질량(50 g)으로 테이프가 떨어지지 않아 파괴 에너지를 정할 수 없다: 넉넉히 떨어지는 만큼(200 g) 올린다
+_ONE_SPEED_CASES = {"frame_1": (1000.0, "fit", 2.0e-4), "frame_2": (2000.0, "fit"), "frame_3": (3000.0, "fit")}
+_ONE_SPEED_CURVES = tuple((cid, 6.0e-4) for cid in _ONE_SPEED_CASES)
+_ONE_SPEED_STAGE = _FAST_STAGE.replace("[frame_2, frame_3]\n    lock_from: tape_fit.tape_properties", "[frame_3]").replace(
+    "[tape.coh_t1, tape.coh_g1c_inf]", "[tape.coh_t0, tape.coh_g1c]")
 
 
 def _build(profile: str) -> tuple[ProjectTemplate, ...]:
     base = ParameterSet.of(_BASELINE)
     spec_a, spec_pop = Specimen("spec_a", "pkg_a"), Specimen("spec_pop", "pkg_pop")
     coupons = tuple(tape_package(pid, c) for pid, c in _TAPE_COUPONS)
+    fast = (*(tape_package(pid, c) for pid, c in _FAST_COUPONS), frame_package(_FAST_FRAME, new_frame()))
     return (
         ProjectTemplate(
             "standard_2stage", "표준 2단계(정적 굽힘 → CHIT 충격)",
@@ -254,8 +351,31 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
             tuple(_tape_case(cid, p.package_id) for (cid, _), p in zip(_TAPE_CURVES, coupons)),
             ParameterSet.of(_TAPE_BASELINE), _BOUNDS_ALL,
             _recipe("tape_static", _TAPE_STAGE, TAPE_PROFILE, package=coupons[0].package_id),
-            packages=coupons, curves=_TAPE_CURVES, profile=TAPE_PROFILE),
+            packages=coupons, curves=_TAPE_CURVES, answer=_answer(TAPE_EXAMPLE_VALUES), profile=TAPE_PROFILE),
+        ProjectTemplate(
+            "tape_static_fast", "테이프 정적 → 고속 피팅(DCB·ENF·듀폰 프레임)",
+            "DCB·ENF로 정적 값을 정한 뒤 듀폰 프레임의 충격 하중–시간으로 속도에 따른 값을 정한다. 시편과 시험 레시피, 예시 "
+            "데이터까지 갖춰 바로 실행할 수 있다. 예시 데이터라 실제 해석에는 측정 데이터로 바꾸세요. 솔버 실행 설정은 시험용 "
+            "가상 솔버로 정해집니다.",
+            fast[0], tuple(Specimen(f"spec_{p.package_id}", p.package_id) for p in fast),
+            (*(_tape_case(cid, pid) for cid, (pid, _) in zip(("dcb_1", "enf_1"), _FAST_COUPONS)), *(_fast_case(cid, *of) for cid, of in _FAST_CASES.items())),
+            ParameterSet.of(_FAST_BASELINE), _BOUNDS_ALL,
+            _recipe("tape_static_fast", _FAST_STATIC_STAGE + _FAST_STAGE, TAPE_PROFILE, package=fast[0].package_id),
+            packages=fast, curves=_FAST_CURVES, answer=_answer(FAST_EXAMPLE_VALUES), profile=TAPE_PROFILE),
+        ProjectTemplate(
+            "tape_fast", "테이프 고속 피팅(듀폰 프레임, 한 속도 카드)",
+            "듀폰 프레임의 3 m/s 충격 하중–시간 하나로 그 속도에서 쓸 테이프 값을 정한다. 1·2 m/s 곡선도 있어 4. 해석 계획에서 "
+            "속도 항까지로 바꿀 수 있다. 예시 데이터라 실제 해석에는 측정 데이터로 바꾸세요. 솔버 실행 설정은 시험용 가상 "
+            "솔버로 정해집니다.",
+            fast[-1], (Specimen(f"spec_{_FAST_FRAME}", _FAST_FRAME),),
+            tuple(_fast_case(cid, *of) for cid, of in _ONE_SPEED_CASES.items()), ParameterSet.of(_ONE_SPEED_BASELINE),
+            _BOUNDS_ALL, _recipe("tape_fast", _ONE_SPEED_STAGE, TAPE_PROFILE, package=_FAST_FRAME),
+            packages=fast[-1:], curves=_ONE_SPEED_CURVES, answer=_answer(_ONE_SPEED_ANSWER), profile=TAPE_PROFILE),
     )
+
+
+def _answer(values: Mapping[str, float]) -> tuple[tuple[str, float], ...]:
+    return tuple((f"tape.{k}", v) for k, v in values.items())
 
 
 def list_templates() -> tuple[ProjectTemplate, ...]:
@@ -267,7 +387,7 @@ def create_project(service: ProjectService, template_id: str, project_id: str, n
                    rig_source: Path | None = None, rigs: "RigService | None" = None) -> ProjectManifest:
     """템플릿 새 프로젝트(schema 2). 굽힘 케이스가 있는 템플릿은 방법 `bend_std`를 저장하고(확정 안 함), CHIT 템플릿
     (`standard_2stage`·`chit_impact`)은 표준 소형 충격 시험기를 가져와 방법 `chit_rear_comp`를 저장한 뒤 조합
-    `chit_rear_comp--pkg_pop`을 확정한다(CHIT 케이스 없음). 테이프 템플릿은 방법 확정과 예시 데이터까지 넣고, 프로필은
+    `chit_rear_comp--pkg_pop`을 확정한다(CHIT 케이스 없음). 테이프 템플릿 셋은 방법 확정과 예시 데이터까지 넣고, 프로필은
     `ProjectTemplate.profile`(시험용 가상 솔버)로 정한다. 모든 템플릿에 `links`(RecipeLinkService)가 필요하다 — 없으면
     INVALID_STATE. `rigs`·`rig_source`를 안 주면 bootstrap이 ProjectService에 붙인 값(`attach_chit`)을 쓴다."""
     tpl = next((t for t in _build(profile) if t.template_id == template_id), None)

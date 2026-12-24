@@ -304,7 +304,8 @@ def test_no_coupon_sends_to_the_design_tab(make_window, project):
     tp.steps.clicked.emit(1)
     assert mp.sub_tabs.currentIndex() == mp.pkg_tab_index and mp.side_buttons["tape"].isChecked()
     assert mp.coupon_editor.new_coupon() == "dcb"
-    assert [p.package_id for p in tp._packages] == ["dcb"] and _steps(tp)[1] == (TODO, "대상 시편 없음")    # noqa: SLF001
+    assert [p.package_id for p in tp._packages] == ["dcb"] and _steps(tp)[1] == (TODO, "통과 0/1")          # noqa: SLF001
+    assert tp.method().applies_to == ("dcb",)                                      # 먼저 만든 시험 레시피의 대상이 된다
     tp.steps.clicked.emit(1)
     assert tp.tabs.currentIndex() == tp.tab_index("applies")
 

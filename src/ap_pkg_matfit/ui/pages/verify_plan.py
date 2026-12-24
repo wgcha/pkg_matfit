@@ -45,6 +45,7 @@ SUBTITLE = ("최적화 없이 고른 재료로 바로 해석해 하중을 봅니
 UNAVAILABLE = "가상검증을 쓸 수 없습니다"
 NO_CASES = "3. 시험 케이스·데이터에 케이스가 없습니다."
 TAPE_CASES_ONLY = "가상검증에 쓸 케이스가 없습니다. 테이프 시편의 케이스는 가상검증에 쓰지 않습니다."
+NO_PACKAGE = "가상검증할 PKG가 없습니다. 2. 모델 › 시편 설계에서 PKG를 만드세요(테이프 시편은 가상검증에 쓰지 않습니다)."
 NO_LIBRARY_TIP = "재료카드 라이브러리를 쓸 수 없습니다"
 COMBO_LINK = "2. 모델 탭에서 확정"
 MATERIAL_NOTE = "값 카드는 값을, 원본 카드는 원본을 이 설계안에만 씁니다. 다른 설계안·최적화·PKG는 그대로입니다."
@@ -485,7 +486,7 @@ class VerifyPlanPanel(QWidget):
                 self._defaults[v.package_id] = tuple(self._svc.variant_materials(v.package_id, ()))
             defaults = {m.material: m for m in self._defaults[v.package_id]}
         except Exception as e:  # noqa: BLE001 - 없는 PKG 등: 표를 비우고 사유
-            t.placeholder = describe_error(e).splitlines()[0]
+            t.placeholder = describe_error(e).splitlines()[0] if v.package_id else NO_PACKAGE
             _fit_height(t, 0, 4)
             return
         t.placeholder = "PKG 재료가 없습니다."

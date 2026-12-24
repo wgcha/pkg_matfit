@@ -5,8 +5,9 @@
 다시 만든다. 시험 종류 설명서의 `TestKind.recipe_link`(예: "bend"·"rig")가 어댑터를 고르고, 컴파일러·평가·발행·
 설계안 비교·프로젝트 서비스·3번 레시피 상태 열·4번 재확정 경고는 시험 ID로 분기하지 않고 이 등록부를 읽는다.
 
-케이스 저장 칸은 연결 종류마다 그대로다(굽힘 `bend_recipe_*`, 시험기·테이프 `test_recipe_*`): 어댑터가 자기 칸을 읽고 쓴다.
-기본 어댑터는 `bend_recipes.BendRecipeLink`·`rig_recipes.RigRecipeLink`·`tape_recipes.TapeRecipeLink`(처음 조회할 때 등록).
+케이스 저장 칸은 연결 종류마다 그대로다(굽힘 `bend_recipe_*`, 시험기·테이프 정적·테이프 고속 `test_recipe_*`): 어댑터가 자기 칸을 읽고 쓴다.
+기본 어댑터는 `bend_recipes.BendRecipeLink`·`rig_recipes.RigRecipeLink`·`tape_recipes.TapeRecipeLink`·
+`tape_impact_recipes.TapeImpactRecipeLink`(처음 조회할 때 등록).
 계약: docs/contracts/test-kind.md §5
 """
 from __future__ import annotations
@@ -19,7 +20,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import mixed_plan_text, package_test_issue
+from ap_pkg_matfit.domain.geometry import mixed_plan_text, package_test_issue, tape_material_of
 from ap_pkg_matfit.domain.geometry import is_compression, mixed_package_text
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.specimens import CaseSpec
@@ -100,7 +101,7 @@ class RecipeLink:
     recompute_end_time: bool = False     # 연결하면 데이터가 있는 케이스의 종료 시간을 다시 계산(스냅샷이 초기 간극을 정한다)
     auto_velocity: bool = False          # 속도도 데이터 끝 변위에서 정한다(`auto_load`): 속도를 직접 고칠 수 없다.
                                          # 속도가 자동인지는 서비스·화면 모두 이 값으로만 정한다
-    by_materials: bool = False           # 재료 이름이 같으면 대상이 여럿이어도 한 계획에 쓴다(계획의 대상은 재료 번호·카드만 정한다)
+    by_materials: bool = False           # 테이프 이름이 같으면 대상이 여럿이어도 한 계획에 쓴다(계획의 대상은 재료 번호·카드만 정한다)
 
     # -------------------------------------------------------------- 케이스 칸
 
@@ -184,6 +185,11 @@ class RecipeLink:
         종료 시간을 직접 정한 케이스에서는 `auto_velocity`인 연결만 부른다(그 시간에 맞는 속도를 구한다)."""
         return None
 
+    def base_rates(self, env: LinkEnv, cases: Sequence[CaseSpec]) -> Mapping[str, float]:
+        """이 케이스들로 정적 값을 찾는 단계의 확정값을 받아 속도 항을 찾을 때, 그 정적 값이 해당하는 기준 속도 {재료 값 `<재료>.<이름>`:
+        값}. 빈 것 = 정할 수 없으니 재료 표의 값을 그대로 쓴다."""
+        return {}
+
     def rank_group(self, snapshot: Any) -> str:
         """검증 순위에서 서로 견줄 수 있는 케이스끼리의 묶음 이름. ""이면 시험 하나가 한 묶음."""
         return ""
@@ -240,12 +246,14 @@ class RecipeLinkCatalog:
 def _builtin_links() -> tuple[RecipeLink, ...]:
     from .bend_recipes import BEND_LINK
     from .rig_recipes import RIG_LINK
+    from .tape_impact_recipes import TAPE_IMPACT_LINK
     from .tape_recipes import TAPE_LINK
 
-    return (BEND_LINK, RIG_LINK, TAPE_LINK)
+    return (BEND_LINK, RIG_LINK, TAPE_LINK, TAPE_IMPACT_LINK)
 
 
-# 프로그램 전체가 읽는 연결 등록부. 기본 연결: "bend"(굽힘 3점·4점), "rig"(CHIT 시험기), "tape"(테이프 정적)
+# 프로그램 전체가 읽는 연결 등록부. 기본 연결: "bend"(굽힘 3점·4점), "rig"(CHIT 시험기), "tape"(테이프 정적),
+# "tape_impact"(테이프 고속, 듀폰 지그)
 RECIPE_LINKS = RecipeLinkCatalog(_builtin_links)
 
 
@@ -296,8 +304,8 @@ class PlanPackage:
     """계획(4번)이 쓸 패키지: Stage 케이스에 연결된 확정 시험 레시피의 PKG(이슈 76).
     `cases` = PKG ID → 그 PKG로 확정한 레시피에 연결된 케이스(매니페스트 순서). 연결이 없는 케이스는 빠진다.
     package_id = 계획이 쓸 PKG: 연결 PKG가 하나이고 프로젝트에 있으면 그 ID, 여럿이면 함께 쓸 수 있을 때
-    (`RecipeLink.by_materials` + 같은 재료 이름) 그 첫 PKG, 아니면 None(맞추지 않음).
-    message = 재료 이름이 다르거나 PKG 시험과 테이프 시험이 섞여 함께 쓸 수 없을 때의 안내 글. ""이면 부르는 쪽이 `cases`로
+    (`RecipeLink.by_materials` + 같은 테이프 이름) 그 첫 PKG, 아니면 None(맞추지 않음).
+    message = 테이프 이름이 다르거나 PKG 시험과 테이프 시험이 섞여 함께 쓸 수 없을 때의 안내 글. ""이면 부르는 쪽이 `cases`로
     글을 만든다."""
     package_id: str | None
     cases: Mapping[str, tuple[str, ...]]
@@ -310,17 +318,24 @@ class PlanPackage:
 
 
 def material_names(package: "PackageSpec") -> tuple[str, ...]:
-    """층 순서의 재료 이름. `by_materials` 연결은 이것이 같은 대상끼리 한 계획에 쓴다."""
-    return tuple(la.material for la in package.layers)
+    """한 계획에 함께 쓸 수 있는지 견주는 재료 이름. 테이프 시편은 테이프 이름 하나다: 재료 값은 이름으로 프로젝트에 하나라 금속이
+    다른 시편(DCB의 팔과 듀폰 프레임의 창판)은 금속 이름이 다르다. 그 밖은 층 순서의 재료 이름."""
+    tape = tape_material_of(package)
+    return (tape,) if tape is not None else tuple(la.material for la in package.layers)
+
+
+def materials_text(package: "PackageSpec") -> str:
+    """안내 글에 적는 대상 `이름(재료·재료)`."""
+    return f"{package.package_id}({'·'.join(dict.fromkeys(la.material for la in package.layers))})"
 
 
 def _shared_package(project: "ProjectManifest", package_ids: Iterable[str]) -> tuple[str | None, str]:
-    """재료 이름이 모두 같은 대상들 → (매니페스트 순서의 첫 대상, ""), 다르면 (None, 안내 글)."""
+    """테이프 이름이 모두 같은 대상들 → (매니페스트 순서의 첫 대상, ""), 다르면 (None, 안내 글)."""
     want = set(package_ids)
     found = [p for p in project.packages if p.package_id in want]
     if len({material_names(p) for p in found}) <= 1:
         return (found[0].package_id if found else None), ""
-    used = ", ".join(f"{p.package_id}({'·'.join(dict.fromkeys(material_names(p)))})" for p in found)
+    used = ", ".join(materials_text(p) for p in found)
     if all(is_compression(p) for p in found):
         return None, f"단계의 시편들이 서로 다른 재료 이름을 씁니다: {used}. 시편 설계 탭에서 압축 시편의 재료 이름을 맞추세요"
     return None, (f"단계의 시편들이 서로 다른 재료 이름을 씁니다: {used}. 시편 설계 탭에서 판·테이프 재료 이름을 맞추세요")
@@ -328,7 +343,7 @@ def _shared_package(project: "ProjectManifest", package_ids: Iterable[str]) -> t
 
 def plan_package(env: LinkEnv, case_ids: Iterable[str]) -> PlanPackage:
     """케이스에 연결된 확정 시험 레시피의 PKG. 없음·변조 스냅샷은 빼고(컴파일 검사가 따로 알린다) 모은다. PKG가 여럿이면
-    모든 연결이 `by_materials`이고 재료 이름이 같을 때만 하나를 고른다."""
+    모든 연결이 `by_materials`이고 테이프 이름이 같을 때만 하나를 고른다."""
     want = set(case_ids)
     by: dict[str, list[str]] = {}
     shareable = True
@@ -386,19 +401,35 @@ def plan_link_snapshots(plan: Any) -> dict[SnapshotKey, Any]:
                             for r in getattr(plan, link.plan_field, ()))
 
 
+def _with_metals(base: "CardContext", snapshots: Iterable[Any]) -> "CardContext":
+    """`base`(재료 이름 순서의 번호 1..n)에 테이프 시편 확정본의 재료를 더한 컨텍스트. 계획의 시편과 금속 이름이 다른 시편의 금속도
+    번호를 받는다. 더할 이름이 없으면 그대로."""
+    names = {name for name, _mid in base.mid_map}
+    more = {la.material for s in snapshots if tape_material_of(s.package) is not None for la in s.package.layers} - names
+    if not more:
+        return base
+    return dataclasses.replace(base, mid_map=tuple((m, i + 1) for i, m in enumerate(sorted(names | more))))
+
+
+def link_card_context(link: RecipeLink, base: "CardContext", snapshot: Any | None) -> "CardContext":
+    """모델을 스냅샷에서 만드는 연결의 카드 컨텍스트(`RecipeLink.card_context`). 스냅샷 시편의 재료가 `base`에 없으면 더한다."""
+    return link.card_context(base if snapshot is None else _with_metals(base, (snapshot,)), snapshot)
+
+
 def case_card_context(base: "CardContext", case: CaseSpec, snapshots: Mapping[SnapshotKey, Any]) -> "CardContext":
     """케이스 카드 컨텍스트: 모델을 스냅샷에서 만드는 연결이면 그 스냅샷 기준(`RecipeLink.card_context`), 아니면 base.
     `snapshots` = `snapshot_key` → 스냅샷(`RunPlan.link_snapshots`)."""
     link = link_for(case)
     if link is None or not link.builds_model:
         return base
-    return link.card_context(base, snapshots.get(link.linked(case) or ("", "")))
+    return link_card_context(link, base, snapshots.get(link.linked(case) or ("", "")))
 
 
 def shared_card_context(base: "CardContext", cases: Sequence[CaseSpec],
                         snapshots: Mapping[SnapshotKey, Any]) -> "CardContext":
     """발행 카드 컨텍스트: 케이스가 모두 같은 연결(모델을 스냅샷에서 만드는)의 같은 내용(recipe_hash)이면 그 기준, 아니면
-    base. recipe_id만 다른 케이스들은 모델이 같으므로 함께 본다."""
+    base. recipe_id만 다른 케이스들은 모델이 같으므로 함께 본다. 계획에 든 테이프 시편들의 금속은 모두 번호를 받는다."""
+    base = _with_metals(base, snapshots.values())
     links = {link_for(c) for c in cases}
     if not cases or len(links) != 1:
         return base
@@ -742,5 +773,5 @@ class RecipeLinkService:
 __all__ = ["ASSIGN_LINKED", "ASSIGN_REDO", "ASSIGN_TODO", "ASSIGN_KEPT", "assign_needs_confirm", "RecipeLink", "RecipeLinkCatalog", "RECIPE_LINKS", "LinkEnv", "CompileScope", "RecipeLinkService",
            "ComboStatus", "ComboResult", "PlanPackage", "SIDE_NAMES", "link_kind", "link_for", "link_of_kind",
            "plan_package", "plan_package_message", "material_names", "side_name", "builds_model", "SnapshotKey",
-           "snapshot_key", "snapshots_by_key", "plan_order", "plan_link_snapshots", "case_card_context",
+           "snapshot_key", "snapshots_by_key", "plan_order", "plan_link_snapshots", "link_card_context", "case_card_context",
            "shared_card_context"]
