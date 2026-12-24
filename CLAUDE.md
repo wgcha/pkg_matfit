@@ -35,7 +35,7 @@
 
 ## 로컬 환경 메모
 
-- Linux에서 화면 시험(`tests/ui`, PySide6 offscreen)에는 `libegl1`과 한글 폰트가 있어야 한다(폰트가 없으면 머리글 폭·글자 그림 시험이 실패): `apt-get install -y libegl1 libxkbcommon0 libfontconfig1 libdbus-1-3 fonts-wqy-zenhei`.
+- Linux에서 화면 시험(`tests/ui`, PySide6 offscreen)은 글꼴에 따라 머리글 폭·글자 그림 시험 결과가 달라진다. CI는 개발 컨테이너와 같게 맞춘다: `apt-get install -y libegl1 libxkbcommon0 libfontconfig1 libdbus-1-3 fonts-inter fonts-wqy-zenhei` + `tools/ci/fonts/*.conf`를 `/etc/fonts/conf.d/`에(기본 Inter, 회색조·힌팅 없음).
 - 시험 의존성: `pip install -e ".[ui,agent,dev]"` (병렬은 `pytest-xdist`를 따로 설치해 `-n auto`).
 - 시험을 끄거나 건너뛰어 통과시키지 않는다. 플랫폼 전용 동작을 확인하는 시험만 `skipif(sys.platform ...)`를 쓰고, 그 플랫폼 CI에서 돌게 한다.
 - 버튼·칸·표를 넣거나 이름을 바꾸는 PR은 `src/ap_pkg_matfit/resources/help/features.yaml` 설명과, 사용자가 알아챌 변화면 같은 폴더 `changelog.yaml` 한 줄도 함께 고친다(빠지면 `tests/ui/test_help.py` 실패, 계약 `docs/contracts/stage24-help.md`).
