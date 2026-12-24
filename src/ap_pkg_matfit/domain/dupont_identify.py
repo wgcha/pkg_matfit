@@ -28,8 +28,8 @@ Level = Literal["yes", "caution", "no"]
 CHANGE = 0.05                      # 민감도를 볼 때 값에 주는 로그 변화
 SAMPLES = 1201                     # 민감도를 견주는 시각 수
 BARELY_OPEN = 0.1                  # 떨어지지 않았고 벌어짐이 파단 벌어짐의 이 몫 아래면 파괴 에너지를 정하기 어렵다
-ONSET = 0.05                       # 시작점 = 측정한 최대 하중의 이 몫을 처음 넘는 때(목적함수의 정렬과 같다)
-FIRST_LOAD = 0.15                  # 부호는 하중의 크기가 가장 큰 값의 이 몫을 처음 넘는 때(첫 봉우리)로 본다
+ONSET = 0.05                       # 시작점 = 측정한 최대 하중의 이 몫을 넘는 때(측정 곡선에서는 첫 봉우리 앞에서 마지막으로 넘는 때)
+FIRST_LOAD = 0.15                  # 첫 봉우리는 하중의 크기가 가장 큰 값의 이 몫을 처음 넘는 때로 찾고, 부호도 거기서 본다
 MIN_POINTS = 10
 SCAN = 8                           # 출발값을 고를 때 계수 하나에 넣어 보는 값의 수
 TRY_BEST = 3                       # 끝까지 맞춰 보는 출발값 수(둘이면 드물게 다른 골에 빠진다)
@@ -151,11 +151,14 @@ def _measured(time: np.ndarray, force: np.ndarray, span: float) -> tuple[np.ndar
         raise _invalid("측정 곡선에 숫자가 아닌 값이 있습니다")
     if not (np.diff(t) > 0).all():
         raise _invalid("시간은 점마다 늘어나야 합니다(같은 값이 있으면 빼고 넣으세요)")
-    first = float(f[np.argmax(np.abs(f) >= FIRST_LOAD * np.abs(f).max())])      # 되튈 때의 음수 하중은 첫 봉우리보다 클 수 있다
+    loaded = int(np.argmax(np.abs(f) >= FIRST_LOAD * np.abs(f).max()))           # 되튈 때의 음수 하중은 첫 봉우리보다 클 수 있다
+    first, level = float(f[loaded]), ONSET * float(f.max())
     if first <= 0:
         raise _invalid(f"처음 걸리는 하중이 음수입니다({first:.4g} N, 전체 {f.min():.4g} ~ {f.max():.4g} N). 부호가 반대인지 "
                        "확인하세요")
-    t = t - _onset(t, f, ONSET * f.max())
+    below = np.flatnonzero(f[:loaded] < level)
+    since = int(below[-1]) if below.size else 0                                  # 때리기 전의 잡음을 시작점으로 보지 않게
+    t = t - _onset(t[since:], f[since:], level)
     use = (t >= 0) & (t <= span)
     if use.sum() < MIN_POINTS:
         raise _invalid(f"하중이 걸린 뒤 종료 시간({span:g} s) 안의 측정 점이 {use.sum()}개뿐입니다. {MIN_POINTS}개 이상이 되게 더 촘촘한 "

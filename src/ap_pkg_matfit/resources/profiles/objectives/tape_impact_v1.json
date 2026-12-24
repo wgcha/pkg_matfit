@@ -12,5 +12,6 @@
   "failure_required": false,
   "min_overlap_fraction": 0.5,
   "time_align": "onset",
-  "onset_fraction": 0.05
+  "onset_fraction": 0.15,
+  "compare_range": "observed"
 }

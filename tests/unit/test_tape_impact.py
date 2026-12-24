@@ -3,16 +3,23 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from ap_pkg_matfit.application.evaluations import material_rate, stage_rate
 from ap_pkg_matfit.application.tape_impact_recipes import TAPE_IMPACT_LINK
+from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
 from ap_pkg_matfit.domain.errors import MatfitError
-from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec
+from ap_pkg_matfit.domain.hashing import to_jsonable
+from ap_pkg_matfit.domain.impact_record import from_first_load
+from ap_pkg_matfit.domain.objectives import evaluate
+from ap_pkg_matfit.domain.results import SimulationResult
+from ap_pkg_matfit.domain.run_view import Observation, align_for_display
+from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec, ObservationSet
 from ap_pkg_matfit.domain.test_kinds import BUILTIN_TEST_KINDS, TAPE_IMPACT, TAPE_STATIC, TEST_KINDS
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
 from ap_pkg_matfit.plugins.test_types.tape_impact import TapeImpact
-from tests.fixtures.tape_impact import tape_impact_registered
+from tests.fixtures.tape_impact import FRAME_A, measured, tape_impact_registered
 
 LINKED = CaseSpec("imp_1", "spec_a", TAPE_IMPACT.test_id, TAPE_IMPACT.default_jig, "front", None, "fit",
                   TAPE_IMPACT.load_defaults, test_recipe_id="dupont--frame", test_recipe_hash="a" * 64)
@@ -69,3 +76,40 @@ def test_the_objective_compares_the_whole_curve_and_two_metrics(tmp_path):
     assert {m.name for m in spec.metrics} == set(TapeImpact().profile(case).metrics)
     assert {m.name for m in spec.metrics if m.weight > 0} == {"peak_force", "impulse"} == set(gate.required_metrics)
     assert spec.r2_weight > 0 and TAPE_IMPACT.role_metric in gate.required_metrics
+
+
+@pytest.mark.parametrize("end", [1.0e-4, 1.0e-3, 1.0e-2])
+def test_the_output_keeps_up_with_a_rise_of_20_us(end):
+    with tape_impact_registered():
+        setup = TapeImpact().setup(replace(LINKED, load=tuple({**dict(LINKED.load), "end_time": end}.items())))
+    assert {c.sampling_dt_s for c in setup.output_request.channels} == {min(end / 1000, 1.0e-6)}
+
+
+def series(x, y) -> CurveSeries:
+    return CurveSeries(x, y, AxisKind.TIME, AxisKind.FORCE, "s", "N", None)
+
+
+@pytest.mark.parametrize("cut", [6.0e-5, 8.0e-5, 2.0e-4])
+def test_data_that_ends_with_load_left_is_compared_up_to_its_end(cut, tmp_path):
+    """해석은 데이터보다 길게 푼다. 참값의 해석이라도 끝까지 적분하면 충격량이 어긋난다: 데이터가 있는 시간까지만 견준다."""
+    catalog, hit = FileProfileCatalog(tmp_path), measured(FRAME_A, 2000.0, end_time=9.0e-4)
+    spec = catalog.objective(TAPE_IMPACT.objective)
+    t = np.arange(0.0, 9.0e-4, 1.0e-6)
+    force = np.interp(t, hit.time, hit.force)
+    data, _ = from_first_load(series(t[t <= cut], force[t <= cut]))
+    late = SimulationResult("c", (("force_time", series(t[t <= 1.5 * cut + 5.0e-6], force[t <= 1.5 * cut + 5.0e-6])),), None, None,
+                            "normal")
+    seen = ObservationSet("d", "c", "fit", data, None, (), None, None, "mean")
+    now, whole = (evaluate(seen, late, q) for q in (spec, replace(spec, compare_range="full")))
+    error = [next(m.rel_error_pct for m in e.metrics if m.name == "impulse") for e in (now, whole)]
+    assert error[0] < 0.5 and now.loss < 0.01 and now.notes == ()
+    assert error[1] > 3.0 and whole.loss > now.loss
+    stage, (x, y) = {"objective": to_jsonable(spec)}, (late.curves[0][1].x, late.curves[0][1].y)
+    shown = align_for_display(stage, Observation("c", "time", "s", "N", data.x, data.y, data.y, data.y), (x, y))
+    assert shown.shift_s == now.time_shift_s and not shown.incomplete
+
+
+def test_the_other_objectives_still_compare_the_whole_curve(tmp_path):
+    catalog = FileProfileCatalog(tmp_path)
+    for k in BUILTIN_TEST_KINDS:
+        assert "compare_range" not in to_jsonable(catalog.objective(k.objective)) and not k.impact_record
