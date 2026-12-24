@@ -427,7 +427,7 @@ tabs:
       ex: 두꺼운 판 두 장의 끝을 위아래로 당기는 시험
     - id: CouponEditor.kind_buttons.enf
       title: ENF 시편
-      text: ENF(굽혀서 미끄러뜨리는 시험)에 쓰는 시편을 보입니다. 테이프가 옆으로 밀릴 때의 파괴에너지 II를 구하는 데 씁니다.
+      text: ENF(굽혀서 미끄러뜨리는 시험)에 쓰는 시편을 보입니다. 테이프가 옆으로 밀릴 때의 파괴에너지 II를 구하는 데 씁니다. 받침 밖으로 나온 길이(돌출)는 테이프 정적 탭의 지그·치수에서 고칩니다.
       ex: 시편을 두 점으로 받치고 가운데를 누르는 시험
     - id: CouponEditor.kind_buttons.dupont
       title: 듀폰 프레임 시편

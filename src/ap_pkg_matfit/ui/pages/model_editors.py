@@ -160,7 +160,6 @@ def _package_errors(pkg: PackageSpec) -> tuple[Issue, ...]:
 
 PKG_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 PKG_ID_MAX = 21                 # 새 PKG·시편 ID 최대 글자 수(조합 ID 규칙, ProjectService.update_package와 같다)
-NO_ID = "(ID 없음)"              # 예전에 ID 없이 저장된 PKG를 부르는 말
 PKG_ID_TIP = f"영문 소문자·숫자·_·-, 첫 글자는 소문자나 숫자, {PKG_ID_MAX}자 이내"
 
 
@@ -214,6 +213,7 @@ class PackageEditor(QWidget):
         self._stash: dict[int, tuple[dict[str, Any], list[Layer]]] = {}   # 줄인 블록(저장 전 다시 늘리면 되살림)
         self._quiet = 0                  # >0: 코드가 칸을 채우는 중(편집 신호 없음)
         self._card_notes: dict[str, str] = {}   # 재료 키 → 재료 모델 칸 툴팁(재료카드 연결, 단계 18 L2)
+        self.setStyleSheet(f"QAbstractSpinBox:disabled,QTableView:disabled{{color:{theme.TEXT_FAINT};}}")   # PKG가 없을 때 흐리게
         self.package_label = QLabel("-")
         self.package_label.setObjectName("cardTitle")
         self.length_spin = _dspin(0.1, 1000.0)
@@ -262,7 +262,7 @@ class PackageEditor(QWidget):
         theme.muted(bhint)
         self.block_summary = QLabel("")
         theme.muted(self.block_summary)
-        # 실시간 검사 한 줄(첫 문구 + " 외 N건"): 저장 버튼·메시지 줄이 1280×720에서 스크롤 아래라 표 바로 밑에도 보인다
+        # 실시간 검사 한 줄(첫 문구 + " 외 N건"): 아래 표를 고칠 때는 카드 맨 위의 결과 글이 안 보일 수 있어 표 바로 밑에도 보인다
         self.issue_label = QLabel("")
         self.issue_label.setWordWrap(True)
         theme.set_tone(self.issue_label, "danger")
@@ -357,7 +357,7 @@ class PackageEditor(QWidget):
         self._quiet += 1
         try:
             self.package_id = pkg.package_id
-            self.package_label.setText(pkg.package_id or NO_ID)
+            self.package_label.setText(pkg.package_id or "-")
             self._stash.clear()
             self.load_changed = len(pkg.blocks) == 1          # 블록 1개 = 1블록으로 읽는다(저장 때 blocks 키 빠짐)
             self.length_spin.setValue(pkg.length_mm)

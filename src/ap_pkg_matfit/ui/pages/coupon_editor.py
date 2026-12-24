@@ -2,7 +2,7 @@
 
 - 시편 종류 단추는 보이는 시편을 거를 뿐 저장된 시편의 종류를 바꾸지 않는다. 그 종류의 시편이 없으면 칸을 끈다.
 - 치수 칸은 두 벌이다: DCB·ENF(`coupon_fields`)와 듀폰 프레임(`frame_fields`, 계약 stage28-tape-impact §10). 테이프 두께와
-  테이프 재료 이름 칸은 함께 쓴다. 듀폰 지그 판과 구멍은 시험 조건이라 여기 없다.
+  테이프 재료 이름 칸은 함께 쓴다. 듀폰 지그 판과 구멍, ENF 돌출은 시험 조건이라 여기 없고 고치는 곳만 알린다(`JIG_NOTES`).
 - [새로 만들기]·[복사]·[삭제]는 바로 저장한다. 칸의 값과 재료 값은 페이지의 [시편 저장]이 저장한다.
 - 저장 안 한 편집이 있는지·버리기·저장하기는 재료 표를 가진 페이지가 정한다(`leave`·`unsaved`).
 - 재료 이름을 바꾸면 `materials_changed`로 (옛 이름, 새 이름)을 알린다. 이름이 비었거나 둘이 같으면 고치는 중으로 보고 알리지
@@ -39,7 +39,9 @@ KINDS: tuple[tuple[str, str, str], ...] = (          # (종류, 단추 글, 단�
     ("dcb", "DCB", "두 판을 벌리는 시험의 시편"), ("enf", "ENF", "굽혀서 미끄러뜨리는 시험의 시편"),
     (FRAME, "듀폰 프레임", "충격으로 테이프를 떼는 시험의 시편"))
 KIND_TEXT = {k: text for k, text, _note in KINDS}
-JIG_NOTE = "듀폰 지그 판과 구멍은 테이프 고속 탭의 지그·치수에서 고칩니다."
+JIG_NOTES = {                     # 종류 → 시편이 아니라 시험 조건이라 여기 없는 것을 어디서 고치는가
+    "enf": "ENF 돌출(받침 밖으로 나온 길이)은 테이프 정적 탭의 지그·치수에서 스팬과 시편 민 거리로 고칩니다.",
+    FRAME: "듀폰 지그 판과 구멍은 테이프 고속 탭의 지그·치수에서 고칩니다."}
 DELETE = "삭제"                   # `leave`에 넘기는 말: 다른 것으로 바꾸는 것이 아니라 지운다
 CHECK_MS = 150                    # 입력을 멈춘 뒤 검사 글을 바꾸기까지(고치는 도중의 0에 오류가 번쩍이지 않게)
 DIAGRAM_HEIGHT = 440              # 1280×720 첫 화면에 그림이 다 보이는 높이
@@ -208,11 +210,10 @@ class CouponEditor(QWidget):
                     grid.addWidget(self.shared_labels[key], row + 1, 2 + 2 * k, 1, 3)
             if form is not None:
                 self._forms[form] += made
-        jig_note = QLabel(JIG_NOTE)
-        jig_note.setWordWrap(True)
-        theme.muted(jig_note)
-        self._forms[True].append(jig_note)
-        grid.addWidget(jig_note, 2 * len(rows), 1, 1, 6)
+        self.jig_note = QLabel("")
+        self.jig_note.setWordWrap(True)
+        theme.muted(self.jig_note)
+        grid.addWidget(self.jig_note, 2 * len(rows), 1, 1, 6)
         grid.setColumnStretch(6, 1)
         self.note = QLabel("")                                # 단추 결과·입력 오류(빨강)·경고(노랑)
         self.note.setWordWrap(True)
@@ -329,6 +330,8 @@ class CouponEditor(QWidget):
         for frame, widgets in self._forms.items():
             for w in widgets:
                 w.setVisible(frame == self.is_frame)
+        self.jig_note.setText(JIG_NOTES.get(self.kind, ""))
+        self.jig_note.setVisible(self.kind in JIG_NOTES)
         self._arm_label.ensurePolished()                      # 종류를 바꿔도 칸이 옆으로 움직이지 않게(가장 긴 줄 이름)
         self._grid.setColumnMinimumWidth(0, self._arm_label.sizeHint().width())
         self.kind_note.setText(next(note for k, _t, note in KINDS if k == self.kind))

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from PySide6.QtCore import QPoint, QRect
 
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.geometry import is_tape, tape_package
@@ -102,3 +103,30 @@ def test_delete_asks_about_unsaved_material_values_first(make_window, project):
     mp.confirm_switch = lambda _to: "save"
     ce.delete_btn.click()
     assert ce.coupon_id == "" and app.project_service.load().baseline.as_dict()["tape.coh_t0"] == 0.77
+
+
+def test_enf_says_where_the_overhang_is_set(make_window, project):
+    _mp, ce = _tape_side(make_window, project.app(), "dcb", "enf")
+    assert not ce.jig_note.isVisibleTo(ce)
+    ce.kind_buttons["enf"].click()
+    assert ce.jig_note.isVisibleTo(ce) and "돌출" in ce.jig_note.text() and "테이프 정적 탭의 지그·치수" in ce.jig_note.text()
+
+
+# ------------------------------------------------------------------------------ 저장 단추와 결과 글의 자리
+@pytest.mark.parametrize("size", [(1600, 900), (1280, 800)])
+def test_save_and_its_result_are_on_the_first_screen(make_window, project, qapp, size):
+    w = make_window(project.app())
+    w.resize(*size)
+    w.tabs.setCurrentWidget(w.pages["model"])
+    mp, ce = w.pages["model"], w.pages["model"].coupon_editor
+    mp.show_side("tape")
+    ce.new_btn.click()
+    for side in ("tape", "pkg"):
+        mp.side_buttons[side].click()
+        mp.pkg_save_btn.click()
+        qapp.processEvents()
+        view = QRect(w.mapToGlobal(QPoint(0, 0)), w.size())
+        save, *above = (QRect(b.mapToGlobal(QPoint(0, 0)), b.size()) for b in (mp.pkg_save_btn, *mp.side_buttons.values()))
+        said = QRect(mp.pkg_message.mapToGlobal(QPoint(0, 0)), mp.pkg_message.size())
+        assert "저장됨" in mp.pkg_message.text() and view.contains(save) and view.contains(said)
+        assert not any(save.intersects(b) for b in above) and said.top() - save.bottom() < 20

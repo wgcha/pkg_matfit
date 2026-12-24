@@ -37,8 +37,7 @@ from ap_pkg_matfit.ui.pages.coupon_editor import DELETE, FRAME, CouponEditor, Co
 from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo, CardPickDialog, card_fail_text
 from ap_pkg_matfit.ui.pages.material_table import CARD_MODE_TIP, MaterialTable
 from ap_pkg_matfit.ui.pages.method_panel import jig_test_panel
-from ap_pkg_matfit.ui.pages.model_editors import (NO_ID, PKG_ID_TIP, PackageEditor, check_package_id, free_id,
-                                                   issue_summary)
+from ap_pkg_matfit.ui.pages.model_editors import PKG_ID_TIP, PackageEditor, check_package_id, free_id, issue_summary
 from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
 from ap_pkg_matfit.ui.pages.tape_impact_panel import TapeImpactPanel
@@ -65,6 +64,7 @@ NEW_PACKAGE = replace(CHIT_PACKAGE, package_id="")       # [새로 만들기]의
 # PKG가 있는가 → '새 PKG ID' 옆 단추의 (글, 설명)
 COPY_BUTTON = {True: ("PKG 복사", "지금 PKG(저장본)를 새 ID로 복사해 저장합니다(적층 PKG만)."),
                False: ("새로 만들기", "두 층 PKG를 만들어 저장합니다. 새 PKG ID를 비우면 자동으로 정합니다.")}
+NO_ID = "(ID 없음)"              # 예전에 ID 없이 저장된 PKG를 부르는 말
 NAME_IT = "이 PKG는 ID가 없습니다. '새 PKG ID' 칸에 ID를 넣고 [PKG 저장]을 누르세요."
 NO_PACKAGE = "PKG가 없습니다. [새로 만들기]를 누르세요."
 
@@ -105,6 +105,21 @@ def _same_geometry(a: Any, b: Any) -> bool:
             and all(x.name == y.name and x.on_block == y.on_block and close(x.length_mm, y.length_mm)
                     and close(x.width_mm, y.width_mm) and close(x.offset_x_mm, y.offset_x_mm)
                     and close(x.offset_y_mm, y.offset_y_mm) for x, y in zip(ab, bb)))
+
+
+class _ResultLabel(QLabel):
+    """저장 단추 아래의 결과 글. 글이 있는 동안 같은 자리의 설명(`hint`)을 가린다: 글이 나와도 아래 칸이 밀리지 않게."""
+
+    def __init__(self, hint: QLabel) -> None:
+        super().__init__("")
+        self._hint = hint
+        self.setWordWrap(True)
+        self.setVisible(False)
+
+    def setText(self, text: str) -> None:  # noqa: N802 (Qt 이름)
+        super().setText(text)
+        self.setVisible(bool(text))
+        self._hint.setVisible(not text)
 
 
 class _PkgSplitter(QSplitter):
@@ -201,9 +216,6 @@ class ModelPage(QWidget):
         self.coupon_preview.setVisible(False)
         self.pkg_save_btn = QPushButton("PKG 저장")
         theme.set_role("primary", self.pkg_save_btn)
-        self.pkg_message = QLabel("")
-        self.pkg_message.setWordWrap(True)
-        theme.muted(self.pkg_message)
         tabs = TEST_KINDS.model_tabs(include_legacy=True)
         kinds_of = {key: tuple(k for k in TEST_KINDS.all() if k.model_tab == key) for key, _l in tabs}
         self._side_of = {key: tab_side(kinds) for key, kinds in kinds_of.items()}      # 시험 탭 → 쓰는 쪽
@@ -227,10 +239,14 @@ class ModelPage(QWidget):
             head.addWidget(b)
             self.side_buttons[key] = b
         head.addStretch(1)
+        head.addWidget(self.pkg_save_btn)      # 저장과 결과 글은 첫 화면에 늘 보이게 카드 맨 위에 둔다
         pl.addLayout(head)
         self.card_hint = QLabel(self._pkg_hint)
         self.card_hint.setObjectName("cardHint")
         self.card_hint.setWordWrap(True)
+        self.pkg_message = _ResultLabel(self.card_hint)
+        theme.muted(self.pkg_message)
+        pl.addWidget(self.pkg_message)
         pl.addWidget(self.card_hint)
         srow = QHBoxLayout()
         srow.setSpacing(6)
@@ -292,10 +308,6 @@ class ModelPage(QWidget):
         ce.materials_changed.connect(self._coupon_materials_changed)
         ce.opened.connect(self._coupon_opened)
         ce.focused.connect(self.coupon_preview.diagram.set_focus_key)
-        prow = QHBoxLayout()
-        prow.addWidget(self.pkg_save_btn)
-        prow.addWidget(self.pkg_message, 1)
-        pl.addLayout(prow)
         pkg_page = QWidget()
         ppl = theme.page_layout(pkg_page)
         self.pkg_split = _PkgSplitter(Qt.Horizontal)   # 왼쪽 편집, 오른쪽 미리보기(파라미터 적층이면 늘)
