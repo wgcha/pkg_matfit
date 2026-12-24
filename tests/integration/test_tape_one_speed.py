@@ -12,7 +12,7 @@ import yaml
 
 from ap_pkg_matfit.application import plan_builder as PB
 from ap_pkg_matfit.application import project_templates as T
-from ap_pkg_matfit.application.dupont_fit import dupont_fit_for
+from ap_pkg_matfit.application.dupont_fit import DupontFit, dupont_fit_for
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.speed_plan import RATES, choose_speed, speed_choices
 from ap_pkg_matfit.application.speed_scope import speed_scope
@@ -126,6 +126,14 @@ def test_the_slow_stage_sets_the_reference_rate(one):
     assert f"기준 속도를 저속 단계의 테이프 속도 {rate:g} /s로 씁니다(재료 표의 값 2 /s 대신)" in warnings
     assert {k: v for k, v in base.items() if "edot" not in k} == {k: v for k, v in TABLE.items() if "edot" not in k}
     assert speed_scope(plan) == ""
+
+
+def test_repeats_of_the_slowest_speed_are_all_used(one):
+    """정적 값이 비어 있으면(확정값과 견주는 `estimate_check`도 그렇다) 가장 느린 속도의 반복 케이스를 모두 쓴다."""
+    slow, fast = dupont_fit_for(one.app).fit_cases(("imp_a", "imp_b"))
+    empty = [replace(c, law=replace(c.law, strength=0.0, energy=0.0)) for c in (fast, slow, replace(slow, case_id="again"))]
+    found = DupontFit.estimate(empty)
+    assert {tuple(cid for cid, _v in v.by_case) for v in found.values if v.by_case} == {("imp_a", "again")}
 
 
 # ---------------------------------------------------------------- 템플릿(완료 기준 ④)

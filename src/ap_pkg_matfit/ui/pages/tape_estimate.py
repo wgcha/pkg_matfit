@@ -5,23 +5,26 @@
 - 창은 바로 열리고 계산은 배경에서 한다(케이스마다 2~8초). 도중에 닫으면 결과를 버린다. 다시 열면 끝난 케이스는 바로 나온다.
 - 정하기 어려운 계수와, 정할 수 있어도 변위 오차에 약한 강성은 체크를 꺼 둔다(`StartValue.suggested`).
 - [적용]은 체크한 줄만 넣고, 그 전에 시편·데이터가 바뀌었으면 넣지 않고 알린다.
+- 듀폰 프레임은 창 위에서 한 속도 카드와 속도 항까지를 고른다(계약 stage28-tape-impact §9.1). 바꾸면 다시 계산한다.
 - 사람이 정한 탐색 범위는 바꾸지 않는다. 추정값이 그 밖이면 알린다.
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QPaintEvent
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QLabel, QProgressBar, QPushButton, QScrollArea,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
+                               QScrollArea, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.dupont_fit import ROUGH, DupontFit, FrameCase, dupont_fit_for
+from ap_pkg_matfit.application.speed_plan import SpeedChoice
 from ap_pkg_matfit.application.tape_fit import LABELS, FitCase, StartValue, TapeEstimate, TapeFit, mode_law, tape_fit_for
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.tape_coupon import TapeCoupon
+from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._tasks import start_task
 from ap_pkg_matfit.ui.pages.coupon_editor import CouponEditor
@@ -56,6 +59,7 @@ FRAME_TEXTS = Texts("하중–시간", "1~3초", "충격 에너지가 모자라�
                     "확인하세요.", f"{ROUGH}. 속도가 오를 때 파괴에너지는 커질 수도 줄 수도 있습니다.", True)
 DEFAULTS_TEXT = "{} 칸이 아직 기본값입니다. 테이프 정적 시험의 DCB로 먼저 정하거나, 칸을 비우고 느린 케이스로 찾으세요."
 FIT_TEXT = {"yes": "예", "caution": "주의", "no": "어려움"}
+WAITING = "계산이 끝나면 추정값이 나옵니다."
 CHANGED = "그사이 시편이나 데이터가 바뀌어 이 추정값을 넣지 않았습니다. 창을 닫고 [초기값 추정]을 다시 누르세요."
 RANGE_HINT = " — 적용하면 탐색 범위 표에서 범위를 고쳐야 저장할 수 있습니다"
 
@@ -74,6 +78,7 @@ class TapeEstimateDialog(QDialog):
     """추정값 표와 메모. `show_result`가 오기 전에는 계산 중 표시만 보인다. `selected()` = 체크한 줄."""
     # 창이 처음 그려진 뒤 한 번. 배경 계산은 이때 시작한다: 먼저 시작하면 계산 스레드와 GIL을 다퉈 창이 0.6초쯤 늦게 떴다
     first_painted = Signal()
+    speed_picked = Signal(object)          # 고르기 칸에서 고른 `SpeedChoice`
 
     def __init__(self, cases: Sequence[str], now: Mapping[str, float], problem: Callable[[str, float], str],
                  law_issue: Callable[[Mapping[str, float]], str], still_valid: Callable[[], bool],
@@ -89,17 +94,27 @@ class TapeEstimateDialog(QDialog):
         self._notes: list[str] = []
         head = QLabel(HEAD_TEXT.format(texts.curve))
         head.setWordWrap(True)
+        self.speed_combo = QComboBox()         # 듀폰 프레임만(`set_speeds`)
+        self.speed_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.speed_combo.currentIndexChanged.connect(lambda i: self.speed_picked.emit(self.speed_combo.itemData(i)))
+        self.speed_row = QWidget()
+        self.speed_row.setVisible(False)
+        speed = QHBoxLayout(self.speed_row)
+        speed.setContentsMargins(0, 0, 0, 0)
+        speed.addWidget(QLabel("속도"))
+        speed.addWidget(self.speed_combo)
+        speed.addStretch(1)
         self.busy = QProgressBar()
         self.busy.setRange(0, 0)
         self.busy.setTextVisible(False)
-        self.status = QLabel(f"케이스 {', '.join(cases)}의 데이터를 계산하고 있습니다. 케이스마다 보통 {texts.seconds} 걸립니다.")
+        self._seconds = texts.seconds
+        self.status = QLabel("")
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)
-        self.table = theme.Table(list(COLUMNS), "계산이 끝나면 추정값이 나옵니다.", max_widths={C_CASES: 260})
+        self.table = theme.Table(list(COLUMNS), WAITING, max_widths={C_CASES: 260})
         self.table.horizontalHeaderItem(C_CHECK).setToolTip("체크한 줄만 재료 표에 넣습니다.")
         self.table.horizontalHeaderItem(C_NEW).setToolTip("케이스가 여럿이면 케이스별 추정값의 기하 평균입니다.")
         self.table.horizontalHeaderItem(C_FIT).setToolTip(CAUTION_TEXT.format(texts.caution))
-        self.table.setColumnHidden(C_CASES, len(cases) < 2)
         self.table.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
         self.table.setWordWrap(texts.wrap)
         self._fit_height(3)                    # 시편 하나의 값은 셋이다. 나머지 자리는 메모가 쓴다
@@ -130,6 +145,7 @@ class TapeEstimateDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setSpacing(8)
         lay.addWidget(head)
+        lay.addWidget(self.speed_row)
         lay.addWidget(self.busy)
         lay.addWidget(self.status)
         lay.addWidget(self.table)
@@ -139,6 +155,31 @@ class TapeEstimateDialog(QDialog):
         lay.addWidget(self.buttons)
         self.table.itemChanged.connect(lambda _it: self._sync())
         self._painted = False
+        self.begin(cases)
+
+    def set_speeds(self, choices: Sequence[SpeedChoice], first: SpeedChoice) -> None:
+        """속도 고르기 칸을 보인다. 고를 수 없는 것은 까닭을 말풍선에 두고 꺼 둔다."""
+        self.speed_combo.blockSignals(True)
+        for i, c in enumerate(choices):
+            self.speed_combo.addItem(c.text, c)
+            self.speed_combo.setItemData(i, c.reason, Qt.ToolTipRole)
+            self.speed_combo.model().item(i).setEnabled(c.enabled)
+        self.speed_combo.setCurrentIndex(choices.index(first))
+        self.speed_combo.blockSignals(False)
+        self.speed_row.setVisible(True)
+
+    def begin(self, cases: Sequence[str]) -> None:
+        """이 케이스들의 계산이 시작됐다: 표를 비우고 계산 중 표시를 보인다."""
+        self._rows = ()
+        self.busy.setVisible(True)
+        theme.set_tone(self.status, "")
+        self.status.setText(f"케이스 {', '.join(cases)}의 데이터를 계산하고 있습니다. 케이스마다 보통 {self._seconds} 걸립니다.")
+        self.status.setVisible(True)
+        self.table.placeholder = WAITING
+        self.table.setRowCount(0)
+        self.table.setColumnHidden(C_CASES, len(cases) < 2)
+        self.notes.setText("")
+        self._sync()
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 (Qt 이름)
         super().paintEvent(event)
@@ -277,20 +318,43 @@ class TapeEstimator(QObject):
         except Exception:  # noqa: BLE001 - 그사이 바뀌었다: 단추를 끄고 이유를 보인다
             self._table.refresh_estimate()
             return None
-        values, coupon, fit = self._table.values()[0], self._editor.coupon(), self._fit
-        issue = _law_issue if fit is self._tape else lambda new, frame: self._dupont.law_issue(cases, new, frame)
-        dlg = TapeEstimateDialog([c.case_id for c in cases], values, self._table.start_value_problem,
-                                 lambda new: issue({**values, **new}, coupon), lambda: self._same(cases), self._table,
-                                 COUPON_TEXTS if fit is self._tape else self._frame_texts(coupon.tape_material))
-        self._token += 1
-        self._dialog, token = dlg, self._token
+        values, coupon, frame = self._table.values()[0], self._editor.coupon(), self._editor.is_frame
+        choices, chosen = self._dupont.speed_choices(cases) if frame else ((), None)
 
-        def work() -> object:
-            try:
-                return token, fit.estimate(cases, lambda: self._left(token)), ""
-            except Exception as e:  # noqa: BLE001 - 이유를 창에 보인다
-                return token, None, _plain(e)
-        dlg.first_painted.connect(lambda: start_task(work, self._table, self._finished, self._crashed))
+        def issue(new: Mapping[str, float]) -> str:
+            if not frame:
+                return _law_issue({**values, **new}, coupon)
+            unused = TAPE_IMPACT.rate_params if chosen.group is not None else ()    # 한 속도 카드는 재료 표의 속도 값을 쓰지 않는다
+            known = {k: v for k, v in {**values, **new}.items() if k.partition(".")[2] not in unused}
+            return self._dupont.law_issue(self._used(cases, chosen), known, coupon)
+        dlg = TapeEstimateDialog([c.case_id for c in self._used(cases, chosen)], values, self._table.start_value_problem, issue,
+                                 lambda: self._same(cases), self._table, FRAME_TEXTS if frame else COUPON_TEXTS)
+        self._dialog = dlg
+
+        def compute() -> None:
+            self._token += 1
+            token, choice = self._token, chosen
+
+            def work() -> object:
+                def left() -> bool:
+                    return self._left(token)
+                try:
+                    return token, self._dupont.estimate_for(choice, cases, left) if frame else self._tape.estimate(cases, left), ""
+                except Exception as e:  # noqa: BLE001 - 이유를 창에 보인다
+                    return token, None, _plain(e)
+            start_task(work, self._table, self._finished, self._crashed)
+
+        def pick(choice: SpeedChoice) -> None:
+            nonlocal chosen
+            chosen = choice
+            dlg.begin([c.case_id for c in self._used(cases, choice)])
+            dlg.measure.setText(self._frame_measure(choice, coupon.tape_material))
+            compute()
+        if frame:
+            dlg.set_speeds(choices, chosen)
+            dlg.measure.setText(self._frame_measure(chosen, coupon.tape_material))
+            dlg.speed_picked.connect(pick)
+        dlg.first_painted.connect(compute)
         try:
             self.run_dialog(dlg)
         finally:
@@ -301,12 +365,17 @@ class TapeEstimator(QObject):
             self._editor.tell(f"추정한 시작값 {n}개를 재료 표에 넣었습니다. [시편 저장]을 누르면 저장됩니다.", "warning")
         return dlg
 
-    def _frame_texts(self, tape: str) -> Texts:
-        """듀폰 프레임 창의 글. 고정하는 정적 값이 아직 기본값이면 알린다."""
+    @staticmethod
+    def _used(cases: Sequence[Any], choice: SpeedChoice | None) -> list[Any]:
+        """고른 것이 쓰는 케이스."""
+        return [c for c in cases if choice is None or choice.group is None or c.case_id in choice.group.case_ids]
+
+    def _frame_measure(self, choice: SpeedChoice, tape: str) -> str:
+        """듀폰 프레임 창에 늘 보이는 줄. 재료 표의 정적 값에 고정하는데 그 값이 아직 기본값이면 알린다."""
         names = [LABELS[p] for p in ("coh_t0", "coh_g1c") if self._table.is_default(tape, p)]
-        if not names:
-            return FRAME_TEXTS
-        return replace(FRAME_TEXTS, measure=f"⚠ {DEFAULTS_TEXT.format('·'.join(names))}\n{FRAME_TEXTS.measure}")
+        if not names or choice.group is not None or not self._dupont.has_static():
+            return FRAME_TEXTS.measure
+        return f"⚠ {DEFAULTS_TEXT.format('·'.join(names))}\n{FRAME_TEXTS.measure}"
 
     def _left(self, token: int) -> bool:
         """그 번호의 창을 닫았는가. 배경 스레드도 이것을 보고 멈춘다: 값은 화면 스레드만 바꾸고 여기서는 읽기만 한다."""

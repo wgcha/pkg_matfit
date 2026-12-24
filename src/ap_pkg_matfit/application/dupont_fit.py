@@ -32,11 +32,11 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec
 from ap_pkg_matfit.domain.tape_frame import TapeFrame
 from ap_pkg_matfit.domain.tape_plan import ArmElastic
-from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT
+from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC
 
 from .project_service import dataset_meta_path, load_observation
 from .recipe_combos import specimen_package
-from .speed_plan import SAME_SPEED
+from .speed_plan import SAME_SPEED, SpeedChoice, default_speed, speed_choices
 from .tape_fit import (
     LABELS, PARAM_OF, SPREAD, TOO_FAR, CaseSenses, KeyNote, StartValue, TapeEstimate, case_curve, ready_cases,
 )
@@ -290,6 +290,28 @@ class DupontFit:
             raise _invalid("확정한 시험 레시피가 없습니다")
         return load_tape_impact_recipe(env.files, *pair, check_files=False)
 
+    def has_static(self) -> bool:
+        """데이터가 있는 테이프 정적 피팅 케이스가 프로젝트에 있는가(정적 값은 그 시험으로 정한다)."""
+        return any(c.test_id == TAPE_STATIC.test_id and c.role == "fit" and c.dataset_id for c in self._projects.load().cases)
+
+    def speed_choices(self, cases: Sequence[FrameCase]) -> tuple[tuple[SpeedChoice, ...], SpeedChoice]:
+        """([초기값 추정] 창에서 고를 수 있는 것, 처음 고르는 것). 이 케이스들로 만든 4번 탭과 같은 목록이고, 처음은 정적 시험이 있으면
+        속도 항까지, 없으면 한 속도 카드다(§9.1)."""
+        m, own = self._projects.load(), {c.case_id for c in cases}
+        choices = speed_choices(replace(m, cases=tuple(c for c in m.cases if c.test_id != TAPE_IMPACT.test_id or c.case_id in own)),
+                                TAPE_IMPACT.test_id)
+        if self.has_static():
+            return choices, choices[-1]
+        first = default_speed([c.group for c in choices if c.group is not None])
+        return choices, next(c for c in choices if c.group == first)
+
+    def estimate_for(self, choice: SpeedChoice, cases: Sequence[FrameCase], stopped: Callable[[], bool] = lambda: False
+                     ) -> TapeEstimate:
+        """고른 것에 맞는 추정: 한 속도 카드, 정적 시험이 없는 속도 항까지, 정적 시험 위의 속도 항."""
+        if choice.group is not None:
+            return self.estimate_speed([c for c in cases if c.case_id in choice.group.case_ids], stopped)
+        return (self.estimate if self.has_static() else self.estimate_rates)(cases, stopped)
+
     @staticmethod
     def estimate(cases: Sequence[FrameCase], stopped: Callable[[], bool] = lambda: False) -> TapeEstimate:
         """케이스마다 추정해 재료 값마다 하나로 모은다. 정적 값이 비어 있으면 가장 느린 속도의 케이스만 쓴다. `stopped()`가 참이면 남은
@@ -323,8 +345,8 @@ class DupontFit:
         rated, more = _merged(fast)
         rates = tuple(StartValue(f"{base[0][0].material}.{key}", rate, "", (), suggested=True,
                                  remark="정적 값을 찾은 케이스의 테이프 속도") for _speed, key in _SPEED_OF.values())
-        notes = [f"{_names(base)}(으)로 {LABELS['coh_t0']}와 {LABELS['coh_g1c']}, 기준 속도를 찾았습니다"
-                 + (f". 그 값에 고정하고 {_names(fast)}(으)로 고속 값을 찾았습니다" if fast else "")]
+        notes = [f"{_names(base)}의 곡선에서 {LABELS['coh_t0']}와 {LABELS['coh_g1c']}, 기준 속도를 찾았습니다"
+                 + (f". 그 값에 고정하고 {_names(fast)}의 곡선에서 고속 값을 찾았습니다" if fast else "")]
         if text := speed_text(e.judgement.curve.rate for _c, e in fast):
             notes.append(text)
         return TapeEstimate((*values, *rates, *rated), (*notes, *spreads, *more, *_remarks([*base, *fast])), (*failed, *lost))
