@@ -522,7 +522,8 @@ def validation_view(plan: Mapping[str, Any] | None, cases: Sequence[Any]) -> Val
         view.rows.extend({"stage_id": sid, "candidate_id": "c0001", "case_id": cid, "metric": m.name, "unit": m.unit,
                           **{k: "" if v is None else str(v) for k, v in (("observed", m.observed), ("simulated", m.simulated),
                                                                         ("rel_error_pct", m.rel_error_pct))},
-                          "verdict": m.verdict, "reference": "1" if m.name in c.unscored else "", "label": _labels.filtered_name(m.name, c.lowpass_hz)}
+                          "verdict": m.verdict, "reference": "1" if m.name in c.unscored else "",
+                          "label": _labels.filtered_name(m.name, getattr(c, "lowpass_hz", 0.0))}
                          for m in c.evaluation.metrics)
     return view
 

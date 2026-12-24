@@ -920,7 +920,7 @@ class StagePage(QWidget):
             m = self._app.project_service.load()
         except Exception:  # noqa: BLE001 - 보조 표시: 프로젝트를 읽지 못하면 그대로 둔다
             return
-        self.speed_label.setText(f"{test_label(test)} · 속도" if len(self._speed_tests()) > 1 else "속도")
+        self.speed_label.setText(f"{TEST_KINDS.get(test).label} · 속도" if len(self._speed_tests()) > 1 else "속도")
         choices = speed_choices(m, test, self._source_of())
         now = current_choice(self.model.rows, m, test, self._source_of())
         combo = self.speed_combo

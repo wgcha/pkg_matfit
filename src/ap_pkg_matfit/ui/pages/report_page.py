@@ -462,9 +462,8 @@ class ReportPage(QWidget):
         stages = sorted({st for st, _, _ in data})
         names = rd.METRIC_KO if tape else {}
         ref = {(r.get("stage_id"), f"{r.get('case_id')}:{r.get('metric')}") for r in rows if r.get("reference")}
-        called = {(r.get("stage_id"), f"{r.get('case_id')}:{r.get('metric')}"): r["label"] for r in rows if tape and r.get("label")}
-        labels = [f"{lab.partition(':')[0]} · "
-                  + (called.get((st, lab)) or names.get(lab.partition(':')[2], lab.partition(':')[2]))
+        filtered = sorted({r["label"] for r in rows if tape and r.get("label")})          # 눈금은 짧은 이름, 거른 값이라는 말은 축 아래에
+        labels = [f"{lab.partition(':')[0]} · {names.get(lab.partition(':')[2], lab.partition(':')[2])}"
                   + ("(참고)" if (st, lab) in ref else "") for st, lab, _ in data]
         colors = [REFERENCE_COLOR if (st, lab) in ref else theme.CHART_COLORS[stages.index(st) % len(theme.CHART_COLORS)]
                   for st, lab, _ in data]
@@ -480,7 +479,7 @@ class ReportPage(QWidget):
             if lim <= top * 1.6:
                 ax.axvline(lim, color=col, linewidth=1, linestyle=(0, (3, 3)))
         ax.set_xlim(0, top * 1.45)
-        ax.set_xlabel("상대 오차 |%|  (점선: 5%·10% 기준)")
+        ax.set_xlabel("\n".join(["상대 오차 |%|  (점선: 5%·10% 기준)", *filtered]))
         from matplotlib.patches import Patch
 
         shown = {self._validation.stage_id: VALIDATION_ITEM} if self._validation is not None else {}

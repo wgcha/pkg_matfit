@@ -86,7 +86,7 @@ COLUMNS: tuple[tuple[str, str, float], ...] = (
 PARAMS = tuple(p for p, _h, _s in COLUMNS)
 EROSION = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
 HARDENING = ("swift_k", "swift_e0", "swift_n", "hs_sat", "hs_m", "hs_p", "hs_weight", "curve_eps_max")
-COHESIVE_COLUMNS = tuple(p for p in PARAMS if p.startswith("coh_"))
+COHESIVE_COLUMNS = tuple(p for p in PARAMS if p.startswith("coh_") and p not in SHEAR.rates)      # 전단 속도 열은 `_show_extra`가 여닫는다
 
 
 class _View(NamedTuple):
@@ -105,7 +105,7 @@ class _View(NamedTuple):
 
 VIEWS: Mapping[str, _View] = {
     "pkg": _View(
-        frozenset(PARAMS) - {"dynamic_e", *HARDENING, *COHESIVE_COLUMNS}, frozenset({"dynamic_e", *HARDENING}), True,
+        frozenset(PARAMS) - {"dynamic_e", *HARDENING, *COHESIVE_COLUMNS, *SHEAR.rates}, frozenset({"dynamic_e", *HARDENING}), True,
         "경화식·동적 계수 열 보기", "PKG 저장",
         "칸을 두 번 눌러 초기값(기준값)을 고치고 [PKG 저장]을 누르면 저장됩니다. 최적화는 이 값에서 출발하며 시험 레시피를 "
         "다시 확정할 필요는 없습니다. 기울임 흐린 값은 기본값, 회색 칸은 고른 재료 모델이 쓰지 않는 값, 빈 칸은 쓰지 "
@@ -113,7 +113,7 @@ VIEWS: Mapping[str, _View] = {
         "패키지 재료가 없습니다.", (Qt.Horizontal, (600, 400)),      # 3 : 2(사용자가 끌어 바꿀 수 있다)
         False, 320),
     "tape": _View(
-        frozenset({"rho", "nu", "static_e", *COH_REQUIRED}), frozenset(COHESIVE_COLUMNS) - set(COH_REQUIRED), False,
+        frozenset({"rho", "nu", "static_e", *COH_REQUIRED}), frozenset({*COHESIVE_COLUMNS, *SHEAR.rates}) - set(COH_REQUIRED), False,
         "강성·평탄 비율·속도 열 보기", "시편 저장",
         "칸을 두 번 눌러 초기값(기준값)을 고치고 [시편 저장]을 누르면 저장됩니다. 기울임 흐린 값은 기본값, 회색 칸은 그 재료가 "
         "쓰지 않는 값입니다. 강성은 비우면 E와 ν로 정하고, 평탄 비율은 비우면 0입니다.",
