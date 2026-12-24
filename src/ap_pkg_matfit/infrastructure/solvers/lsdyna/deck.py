@@ -392,6 +392,9 @@ class LsDynaDeckBuilder:  # DeckBuilder
         self._check_lock(case)
         tape = _tape_input(case)
         bundle = self._encoder.encode(case.material, case.card_context)   # MID 범위·단위 검사 포함
+        if case.geometry.compression is not None:   # 압축(단계 29): 평판 두 장 + 처방 속도
+            from . import compression_deck
+            return compression_deck.build(self._files, case, bundle, request, target)
         text = (_model_text(case, request) if tape is None else tape_deck.model_text(tape)).encode("utf-8")
         if case.material.raw_cards:   # 원본 재료카드 곡선·표 ID가 덱 전체에서 유일한지(단계 18)
             check_curve_ids(bundle.text.encode("utf-8"), ((MODEL_FILE, text),))

@@ -1,0 +1,238 @@
+"""압축 시편(원기둥·직육면체·원뿔대)의 LS-DYNA 덱(계약 stage29-compression §6.2): 형상·평판·접촉을 담은 `model.k` 글,
+제어·출력·하중을 담은 `main.k` 글, 그리고 `deck.py`가 부르는 `build`.
+
+- 위아래 강체 평판 두 장이 시편을 누른다. 아래 평판은 고정, 위 평판은 z로만 움직이며 처방 속도 −v로 내려온다.
+- 하중 `punch_force` = 아래 평판 접촉(2)의 시편 쪽 z 반력 × +1(로드셀), 변위 `punch_displacement` = 위 평판 절점 하나의
+  nodout z × −1(`rigid_pid` = 위 평판: nodout이 없는 GPU 판독기는 rbdout으로 읽는다). rbdout은 ASCII로만 읽히므로 binout만
+  쓰는 MPP 실행을 위해 테이프 ENF 덱과 같이 nodout으로 읽는다.
+- 위 평판 밀도 = 케이스 하중 `mass` / 위 평판 부피(D15). 질량이 없으면 강 밀도.
+- 시편 재료 카드는 `MaterialEncoder` 출력(`material.k`)을 `*INCLUDE` 한다. 재료 법칙이 서지 않는 값(접선계수 ≥ 탄성계수)은
+  Mock과 같이 파일을 쓰기 전에 계산 실패(NUMERICAL_FAILURE)로 돌려준다.
+
+실제 LS-DYNA로 돌려 보지 않았다(계약 §14.2). 특히 아래 평판 접촉 반력 부호(+1)는 가정이다 — 반대면 `FORCE_SIGN`만 고친다.
+"""
+from __future__ import annotations
+
+import posixpath
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from ap_pkg_matfit.application.ports import ChannelMap, DeckRef, OutputMapping, SimulationCase
+from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain.compression_case import TSSFAC, CompressionLoad, laws_of, load_of, platen_density, require_valid
+from ap_pkg_matfit.domain.compression_mesh import PART_IDS
+from ap_pkg_matfit.domain.compression_spec import CompressionAssembly
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes, to_jsonable
+from ap_pkg_matfit.domain.mesh import MeshResult
+from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
+from ap_pkg_matfit.domain.tests import OutputRequest
+
+from .chit_deck import STEEL, _check_ids, _check_lines, _contact, _f, _hdr, _row
+from .raw_cards import check_curve_ids
+
+MAIN_FILE = "main.k"                    # deck.py와 같은 파일 이름(그 모듈을 import하면 순환이 된다)
+MODEL_FILE = "model.k"
+MATERIAL_FILE = "material.k"
+META_FILE = "deck_meta.json"
+_RUN_JOB_RE = re.compile(r"^(runs/[^/]+)/jobs/")
+
+SECID_SPECIMEN, SECID_PLATEN = 1, 2     # 굽힘 덱과 같은 단면(둘 다 elform 1, 모래시계 카드 없음)
+MID_PLATEN = {"platen_bottom": 1001, "platen_top": 1002}     # 시편 재료 MID는 1 ~ 999
+CON_PLATEN = {"platen_bottom": (7.0, 7.0), "platen_top": (4.0, 7.0)}   # 아래 = 고정, 위 = z 이동만
+CONTACT_IDS = {"platen_top": 1, "platen_bottom": 2}          # rcforc 접촉 ID(순서 고정)
+FORCE_CONTACT = CONTACT_IDS["platen_bottom"]
+FORCE_SIGN = 1.0                        # 아래 평판이 시편을 +z로 민다(가정, §14.2)
+DISP_SIGN = -1.0                        # 위 평판은 −z로 내려온다(굽힘 압자와 같은 규칙)
+LCID_VELOCITY = 1
+HISTORY_ROWS = 1000                     # 하중·변위·에너지 기록 수
+D3PLOT_STATES = 20
+BINARY = 3                              # 출력 형식: ASCII와 binout 둘 다(MPP는 binout만 쓴다)
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class CompressionDeckInput:
+    assembly: CompressionAssembly
+    mesh: MeshResult
+    mid_map: tuple[tuple[str, int], ...]             # 재료 이름 → MID(시편)
+    load: CompressionLoad
+
+
+def _check(inp: CompressionDeckInput) -> None:
+    if not inp.mesh.ok:
+        failed = ", ".join(c.name for c in inp.mesh.checks if not c.passed)
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"메쉬 검사를 통과하지 못한 압축 모델로는 덱을 만들 수 없습니다: {failed}")
+    if inp.assembly.specimen is None:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "가져온 모델의 압축 덱은 아직 만들 수 없습니다")
+    if inp.assembly.specimen.material not in dict(inp.mid_map):
+        raise MatfitError(ErrorCode.CARD_INVALID, f"시편 재료 MID 매핑 없음: {inp.assembly.specimen.material!r}")
+
+
+def top_density(inp: CompressionDeckInput) -> float:
+    """위 평판 *MAT_RIGID 밀도 t/mm³(질량이 없으면 강 밀도)."""
+    return platen_density(inp.assembly, inp.load.mass_t, STEEL[0])
+
+
+def track_node(inp: CompressionDeckInput) -> int:
+    """변위를 기록할 절점: 위 평판(강체)의 가장 작은 절점 ID. 강체라 어느 절점이든 z 이동이 같다."""
+    mesh = inp.mesh
+    used = np.unique(mesh.elements[mesh.element_part_ids == PART_IDS["platen_top"]])
+    ids = mesh.node_ids[np.isin(mesh.node_ids, used)]
+    if ids.size == 0:
+        raise MatfitError(ErrorCode.CARD_INVALID, "위 평판 절점이 없어 변위를 기록할 수 없습니다")
+    return int(ids.min())
+
+
+def _mesh_lines(mesh: MeshResult) -> list[str]:
+    out = ["*NODE", "$#" + "nid".rjust(6) + "".join(n.rjust(16) for n in ("x", "y", "z")) + "tc".rjust(8) + "rc".rjust(8)]
+    out += [_f(n, 8) + _f(x, 16) + _f(y, 16) + _f(z, 16) + _f(0, 8) + _f(0, 8)
+            for n, (x, y, z) in zip(mesh.node_ids.tolist(), mesh.nodes.tolist())]
+    out += ["*ELEMENT_SOLID", _hdr(("eid", "pid", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"), 8)]
+    out += [_row((eid, pid, *conn), 8) for eid, pid, conn in zip(
+        mesh.element_ids.tolist(), mesh.element_part_ids.tolist(), mesh.elements.tolist())]
+    return out
+
+
+def _part_lines(inp: CompressionDeckInput) -> list[str]:
+    """단면·파트와 두 평판의 *MAT_RIGID. 시편 MID는 인코더 매핑."""
+    mids = dict(inp.mid_map)
+    spec = inp.assembly.specimen
+    assert spec is not None
+    part_hdr = _hdr(("pid", "secid", "mid", "eosid", "hgid", "grav", "adpopt", "tmid"))
+    out = ["*SECTION_SOLID", _hdr(("secid", "elform", "aet")), _row((SECID_SPECIMEN, 1, 0)), _row((SECID_PLATEN, 1, 0)),
+           "*PART"]
+    for name, pid in PART_IDS.items():
+        secid, mid = (SECID_SPECIMEN, mids[spec.material]) if name == "specimen" else (SECID_PLATEN, MID_PLATEN[name])
+        out += ["$# title", name, part_hdr, _row((pid, secid, mid, 0, 0, 0, 0, 0))]
+    _, e, pr = STEEL
+    for name, mid in MID_PLATEN.items():
+        ro = top_density(inp) if name == "platen_top" else STEEL[0]
+        con1, con2 = CON_PLATEN[name]
+        out += ["*MAT_RIGID", f"$# {name}", _hdr(("mid", "ro", "e", "pr", "n", "couple", "m", "alias")),
+                _row((mid, ro, e, pr, 0.0, 0.0, 0.0)), _hdr(("cmo", "con1", "con2")), _row((1.0, con1, con2)),
+                _hdr(("lco_a1", "a2", "a3", "v1", "v2", "v3")), _row((0.0, 0.0, 0.0, 0.0, 0.0, 0.0))]
+    return out
+
+
+def _contact_lines(inp: CompressionDeckInput) -> list[str]:
+    """세그먼트 세트 셋과 접촉 둘: 1 = 위 평판 면(슬레이브) ↔ 시편 바깥 면(마스터), 2 = 아래 평판 면 ↔ 시편."""
+    jig = inp.assembly.jig
+    friction = (float(jig.friction_static), None if jig.friction_dynamic is None else float(jig.friction_dynamic),
+                float(jig.friction_decay))
+    sets = {s.name: s for s in inp.mesh.segment_sets}
+    out: list[str] = []
+    for s in inp.mesh.segment_sets:
+        out += ["*SET_SEGMENT", f"$# {s.name}", _hdr(("sid", "da1", "da2", "da3", "da4", "solver")),
+                _row((s.set_id, 0.0, 0.0, 0.0, 0.0)), _hdr(("n1", "n2", "n3", "n4"))]
+        out += [_row(seg) for seg in np.asarray(s.segments).tolist()]
+    for name, cid in CONTACT_IDS.items():
+        out += _contact("*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID", cid, name, sets[f"{name}_face"].set_id,
+                        sets["specimen_skin"].set_id, 0, 0, *friction)
+    return out
+
+
+def model_text(inp: CompressionDeckInput) -> str:
+    """형상·파트·평판 재료·세트·접촉. 처방 운동·제어·출력은 `main.k`에 있어 같은 형상·질량끼리 나눠 쓸 수 있다."""
+    _check(inp)
+    _check_ids(inp.mesh)
+    spec = inp.assembly.specimen
+    assert spec is not None
+    out = ["*KEYWORD", f"$ matfit compression {spec.shape} model (platens: bottom fixed, top moves -z)",
+           *_mesh_lines(inp.mesh), *_part_lines(inp), *_contact_lines(inp), "*END"]
+    _check_lines(out, "model.k")
+    return "\n".join(out) + "\n"
+
+
+def main_text(inp: CompressionDeckInput, includes: Sequence[str]) -> str:
+    """제어·출력·속도 곡선·위 평판 처방 운동과 `*INCLUDE`(형상·재료 파일의 상대 경로)."""
+    _check(inp)
+    spec = inp.assembly.specimen
+    assert spec is not None
+    end, v = inp.load.end_time_s, inp.load.velocity_mm_s
+    every, output = end / HISTORY_ROWS, _hdr(("dt", "binary", "lcur", "ioopt"))
+    out = ["*KEYWORD", "*TITLE", f"matfit compression {spec.shape}", f"$# units: {U.REQUIRED_UNIT_SYSTEM}",
+           "*CONTROL_TERMINATION", _hdr(("endtim", "endcyc", "dtmin", "endeng", "endmas")), _row((end, 0, 0.0, 0.0, 0.0)),
+           "*CONTROL_TIMESTEP", _hdr(("dtinit", "tssfac", "isdo", "tslimt", "dt2ms", "lctm", "erode", "ms1st")),
+           _row((0.0, TSSFAC, 0, 0.0, float(inp.load.dt2ms_s or 0.0), 0, 0, 0)),
+           "*CONTROL_ENERGY", _hdr(("hgen", "rwen", "slnten", "rylen")), _row((2, 2, 2, 2))]
+    for name in ("RCFORC", "RBDOUT", "GLSTAT", "NODOUT"):
+        out += [f"*DATABASE_{name}", output, _row((every, BINARY, 0, 1))]
+    out += ["*DATABASE_HISTORY_NODE", _hdr(tuple(f"id{i}" for i in range(1, 9))), _row((track_node(inp),)),
+            "*DATABASE_BINARY_D3PLOT", _hdr(("dt", "lcdt", "beam", "npltc", "psetid")),
+            _row((end / D3PLOT_STATES, 0, 0, 0, 0)),
+            "*DEFINE_CURVE", _hdr(("lcid", "sidr", "sfa", "sfo", "offa", "offo", "dattyp")),
+            _row((LCID_VELOCITY, 0, 1.0, 1.0, 0.0, 0.0, 0)), "$#" + "a1".rjust(18) + "o1".rjust(20),
+            _row((0.0, 1.0), 20), _row((end, 1.0), 20),
+            "*BOUNDARY_PRESCRIBED_MOTION_RIGID", _hdr(("pid", "dof", "vad", "lcid", "sf")),
+            _row((PART_IDS["platen_top"], 3, 0, LCID_VELOCITY, -v))]
+    for path in includes:
+        out += ["*INCLUDE", path]
+    out.append("*END")
+    _check_lines(out, "main.k")
+    return "\n".join(out) + "\n"
+
+
+def output_mapping(inp: CompressionDeckInput) -> OutputMapping:
+    """하중 `punch_force`(아래 평판 반력 N), 변위 `punch_displacement`(위 평판이 내려온 거리 mm) — 이름은 굽힘 시험과 같다."""
+    force = ChannelMap("punch_force", "rcforc", FORCE_CONTACT, "z", FORCE_SIGN)
+    moved = ChannelMap("punch_displacement", "nodout", track_node(inp), "z", DISP_SIGN, rigid_pid=PART_IDS["platen_top"])
+    return OutputMapping((force, moved), (("force_displacement", "punch_displacement", "punch_force"),))
+
+
+def meta_of(inp: CompressionDeckInput) -> dict[str, object]:
+    """덱 메타에 더하는 압축 칸(위 평판 질량·밀도, 하중)."""
+    return {"compression": {"shape": None if inp.assembly.specimen is None else inp.assembly.specimen.shape,
+                            "load": to_jsonable(inp.load), "platen_top_mass_t": inp.load.mass_t,
+                            "platen_top_density": top_density(inp),
+                            "platen_volume_mm3": inp.assembly.platen_volume_mm3}}
+
+
+def deck_input(case: SimulationCase) -> CompressionDeckInput:
+    """압축 케이스 → 덱 입력."""
+    asm = case.geometry.compression
+    if asm is None:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "압축 시험이 아닌 케이스입니다")
+    load = case.setup.load
+    return CompressionDeckInput(asm, case.mesh, case.card_context.mid_map,
+                                load_of(load.velocity_mm_s, load.end_time_s, load.impactor_mass_t, load.dt2ms_s))
+
+
+def build(files, case: SimulationCase, bundle, request: OutputRequest, target: WorkspaceRef) -> DeckRef:
+    """`deck.py` `LsDynaDeckBuilder.build`의 압축 갈래(단위·메쉬 검사·잠금·재료 인코딩은 거기서 끝났다).
+    `model.k`(잡 폴더면 실행의 `models/m-<sha12>/`에 나눠 씀)·`material.k`·`main.k`·메타를 쓴다."""
+    inp = deck_input(case)
+    require_valid(laws_of(inp.assembly, {m.material: dict(m.fields) for m in case.material.materials}))
+    text = model_text(inp).encode("utf-8")
+    if case.material.raw_cards:   # 원본 재료카드 곡선·표 ID가 덱 전체에서 유일한지(단계 18)
+        check_curve_ids(bundle.text.encode("utf-8"), ((MODEL_FILE, text),))
+    key = sha256_bytes(text)      # model.k는 하중 속도·시간과 무관해 글이 같으면 나눠 쓴다
+    m = _RUN_JOB_RE.match(target.path)
+    if m is not None:
+        shared = f"{m.group(1)}/models/m-{key[:12]}/{MODEL_FILE}"
+        rel = posixpath.relpath(shared, target.path)
+    else:
+        shared = f"{target.path}/{MODEL_FILE}"
+        rel = MODEL_FILE
+    if files.exists(shared) and files.read_bytes(shared) == text:
+        model_ref = ArtifactRef(f"lsdyna_model-{key[:12]}", shared, "lsdyna_model", 1, key)
+    else:
+        model_ref = files.write_bytes_atomic(shared, text, kind="lsdyna_model")
+    if len(rel) > 78:  # include 경로가 길면 잡 폴더에 복사
+        rel = MODEL_FILE
+        model_ref = files.write_bytes_atomic(f"{target.path}/{MODEL_FILE}", text, kind="lsdyna_model")
+    mat = files.write_bytes_atomic(f"{target.path}/{MATERIAL_FILE}", bundle.text.encode("utf-8"), kind="lsdyna_material")
+    main = files.write_bytes_atomic(f"{target.path}/{MAIN_FILE}", main_text(inp, (rel, MATERIAL_FILE)).encode("utf-8"),
+                                    kind="lsdyna_main")
+    meta = {"end_time_s": case.setup.load.end_time_s, "model": rel, "model_sha256": model_ref.sha256,
+            "material_sha256": mat.sha256, "encoder_version": bundle.encoder_version,
+            "test_id": case.setup.test_id, "impactor": to_jsonable(case.setup.impactor), **meta_of(inp)}
+    files.write_json_atomic(f"{target.path}/{META_FILE}", meta, kind="lsdyna_deck_meta")
+    fp = content_hash({"main": main.sha256, "model": model_ref.sha256, "material": mat.sha256})
+    return DeckRef(main, (model_ref, mat), output_mapping(inp), fp)
+
+
+__all__ = ["CONTACT_IDS", "CompressionDeckInput", "DISP_SIGN", "FORCE_CONTACT", "FORCE_SIGN", "MID_PLATEN", "build",
+           "deck_input", "main_text", "meta_of", "model_text", "output_mapping", "top_density", "track_node"]

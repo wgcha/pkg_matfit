@@ -89,6 +89,8 @@ def _deck_payload(case: SimulationCase, recipe: RigRecipe | dict | None = None) 
         require_valid(g.tape, law)          # 실제 덱 작성기와 같이 덱을 쓰기 전에 NUMERICAL_FAILURE
         load = load_of(g.tape, arm, case.setup.load.velocity_mm_s, case.setup.load.end_time_s)
         payload["tape"] = to_jsonable({"coupon": g.tape.coupon, "jig": g.tape.jig, "load": load})
+    if g.compression is not None:
+        return _compression_payload(case, payload)
     return payload
 
 
@@ -204,6 +206,8 @@ def _impactor_stiffness(setup: dict) -> float | None:
 
 
 def _respond(d: dict) -> SimulationResultPayload:
+    if "compression" in d:
+        return _respond_compression(d)
     if "tape" in d:
         return _respond_tape(d)
     setup = d["setup"]
@@ -687,3 +691,28 @@ class MockSolverProvider:  # SolverProvider
         return SolverComponents(MockDeckBuilder(self._files, enc),
                                 MockExecutor(self._files, self._opt, self._state, self._clock),
                                 MockResultReader(self._files), ((MODEL_REF, enc),))
+
+
+# ---------------------------------------------------------------- 압축(단계 29, 계약 stage29-compression §7)
+
+def _compression_payload(case: SimulationCase, payload: dict) -> dict:
+    """payload에 "compression" 키(조립 형상·하중·표본 수)를 더한다. 재료 값은 payload의 재료에서 읽는다.
+    실제 덱 작성기와 같이 덱을 쓰기 전에 재료 값이 성립하는지 본다(NUMERICAL_FAILURE)."""
+    from ap_pkg_matfit.domain.compression_case import SAMPLES, laws_of as c_law, load_of as c_load, require_valid as c_valid
+    asm, load = case.geometry.compression, case.setup.load
+    assert asm is not None
+    c_valid(c_law(asm, _fields_by_material(payload)))
+    plan = c_load(load.velocity_mm_s, load.end_time_s, load.impactor_mass_t, load.dt2ms_s)
+    payload["compression"] = to_jsonable({"assembly": asm, "load": plan, "samples": SAMPLES})
+    return payload
+
+
+def _respond_compression(d: dict) -> SimulationResultPayload:
+    """원기둥·직육면체·원뿔대: 탄성 컴플라이언스 + 부피 일정 + 마찰 보정의 하중–변위(`compression_case.curve_of`)."""
+    from ap_pkg_matfit.domain.compression_case import CompressionLoad, curve_of as c_curve, laws_of as c_law
+    from ap_pkg_matfit.domain.compression_spec import CompressionAssembly
+    c = d["compression"]
+    asm = decode(CompressionAssembly, c["assembly"])
+    delta, force = c_curve(asm, c_law(asm, _fields_by_material(d)), decode(CompressionLoad, c["load"]), int(c["samples"]))
+    return SimulationResultPayload(d["case"]["case_id"], (
+        ("force_displacement", "displacement", tuple(delta.tolist()), tuple(force.tolist())),))
