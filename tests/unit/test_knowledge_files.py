@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -480,7 +481,12 @@ def test_builtin_huge_int_year_is_internal(tmp_path):
     assert e.value.code.value == "INTERNAL" and "year는 1900~2100 정수" in e.value.message
 
 
-@pytest.mark.parametrize("bad", ["{team}\x00x", "/syn/\ud800"], ids=["nul", "unencodable"])
+@pytest.mark.parametrize("bad", [
+    pytest.param("{team}\x00x", id="nul"),
+    # Windows 파일 이름은 UTF-16이라 짝 없는 서로게이트도 경로로 쓸 수 있다(os.fsencode가 surrogatepass) → POSIX 전용
+    pytest.param("/syn/\ud800", id="unencodable",
+                 marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows에서는 인코딩할 수 있는 경로")),
+])
 def test_invalid_team_path_string_is_unreadable_layer_only(tmp_path, bad):
     team = tmp_path / "team"
     _write(team, _local("team_syn", 2000.0, 120000.0, "합성 팀"))

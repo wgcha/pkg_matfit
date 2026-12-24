@@ -299,10 +299,11 @@ def test_rename_retries_then_fails_and_cleans(built, tmp_path, monkeypatch):
     fails = {"n": 2}
 
     def flaky(a, b):  # noqa: ANN001, ANN202
-        if str(b) == str(tmp_path / "ok") and fails["n"] > 0:
+        b = str(b).removeprefix("\\\\?\\")          # Windows에서는 긴 경로 접두사(\\?\)를 붙여 부른다
+        if b == str(tmp_path / "ok") and fails["n"] > 0:
             fails["n"] -= 1
             raise PermissionError(errno.EACCES, "busy")
-        if str(b) == str(tmp_path / "never"):
+        if b == str(tmp_path / "never"):
             raise PermissionError(errno.EACCES, "busy")
         return real(a, b)
 

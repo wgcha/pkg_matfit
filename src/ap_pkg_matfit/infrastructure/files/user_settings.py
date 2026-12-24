@@ -25,7 +25,9 @@ def default_settings_path() -> Path:
 
 
 def _norm(path: str) -> str:
-    return os.path.normcase(os.path.normpath(path)).lower()
+    """비교용 키(저장 값은 그대로). 대소문자처럼 '\\'도 Windows 규칙으로 구분자로 본다: POSIX normpath는
+    'c:\\KEEP'와 'C:/keep'을 다르게 남겨 같은 프로젝트가 두 번 들어갔다(Windows에서는 normpath가 바꿔 준다)."""
+    return os.path.normcase(os.path.normpath(path.replace("\\", "/"))).lower()
 
 
 def _recent_of(data: dict) -> tuple[str, ...]:

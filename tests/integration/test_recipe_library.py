@@ -55,7 +55,7 @@ class Pc:
 
     def files(self, *roots: Path) -> dict[str, bytes]:
         """프로젝트·라이브러리 파일(잠금·실행 폴더 제외)."""
-        return {str(p.relative_to(self.tmp)): p.read_bytes() for r in (roots or (self.tmp,)) for p in sorted(r.rglob("*"))
+        return {p.relative_to(self.tmp).as_posix(): p.read_bytes() for r in (roots or (self.tmp,)) for p in sorted(r.rglob("*"))
                 if p.is_file() and ".runtime" not in p.parts and not p.name.startswith(".lock")}
 
 

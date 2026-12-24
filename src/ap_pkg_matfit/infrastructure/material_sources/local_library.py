@@ -9,7 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from ap_pkg_matfit.application._codec import decode
 from ap_pkg_matfit.application.approval_service import (
@@ -152,7 +152,8 @@ class LocalMaterialLibrary:  # MaterialLibrary
             return p
         rel = PurePosixPath(path.replace("\\", "/"))
         # 상대 경로는 프로젝트 안만: '..'·드라이브 상대(C:foo)·빈 경로로 프로젝트 밖을 가리키지 못하게 한다
-        if not rel.parts or ".." in rel.parts or p.drive or p.anchor or rel.is_absolute():
+        # 드라이브는 Windows 규칙으로 본다: POSIX의 Path("C:foo")는 드라이브가 없어 Linux에서 그냥 통과했다
+        if not rel.parts or ".." in rel.parts or PureWindowsPath(path).anchor or p.anchor or rel.is_absolute():
             raise MatfitError(ErrorCode.INVALID_INPUT, f"프로젝트 상대 경로가 아니다(절대 경로 또는 '..' 없는 상대): {path!r}")
         return self._files.root.joinpath(*rel.parts)
 
