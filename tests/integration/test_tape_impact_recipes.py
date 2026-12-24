@@ -355,7 +355,7 @@ def test_shear_values_cannot_be_searched(env):
     assert [(p, m.partition(":")[0]) for p, m in got] == [
         ("stages[0].material_keys", "tape.coh_s0"), ("stages[0].material_keys", "tape.coh_g2c"),
         ("stages[1].material_keys", "tape.coh_s1"), ("stages[1].material_keys", "tape.coh_g2c_inf")]
-    assert all("전단 값은 찾을 수 없습니다 — 후보에서 빼거나 테이프 정적 시험(ENF)에서 찾으세요" in m for _p, m in got)
+    assert all("전단 값은 찾을 수 없습니다 — 후보에서 빼세요(정적 전단 값은 테이프 정적 시험의 ENF로" in m for _p, m in got)
 
 
 def test_fracture_energy_may_fall_with_speed(env):

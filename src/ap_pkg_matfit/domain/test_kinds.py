@@ -229,8 +229,8 @@ TAPE_IMPACT = TestKind(
     input_panel="tape_impact", recipe_link="tape_impact", mass_scaling=True, rate_by_stage=True,
     data_note="첫 충격이 끝난 곳까지만 자른 하중–시간 곡선을 넣으세요. 창판이 떨어져 부딪힌 뒤의 하중은 빼세요",
     unseen_keys=("coh_s0", "coh_g2c", "coh_s1", "coh_g2c_inf"),
-    unseen_reason="테이프를 두께 방향으로만 당기는 시험이라 전단 값은 찾을 수 없습니다 — 후보에서 빼거나 테이프 정적 시험(ENF)에서 "
-                  "찾으세요",
+    unseen_reason="테이프를 두께 방향으로만 당기는 시험이라 전단 값은 찾을 수 없습니다 — 후보에서 빼세요(정적 전단 값은 테이프 "
+                  "정적 시험의 ENF로 찾습니다)",
 )
 
 BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT, TAPE_STATIC)
