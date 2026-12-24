@@ -345,7 +345,7 @@ def _error_table(evaluations: Sequence[tuple[Evaluation, tuple[str, ...]]]) -> s
     넣지 않은 지표 이름을 받아, 그 줄은 판정 대신 "참고"로 적는다(합격한 단계에 "기준 초과"가 보이지 않게)."""
     rows = [(ev.case_id, _METRIC_KO.get(m.name, m.name), m.unit, _cell(m.observed), _cell(m.simulated),
              "-" if m.rel_error_pct is None else f"{m.rel_error_pct:.1f}%",
-             "참고(점수에 넣지 않음)" if m.name in unscored else _VERDICT_KO.get(m.verdict, m.verdict))
+             "참고(점수에 안 들어감)" if m.name in unscored else _VERDICT_KO.get(m.verdict, m.verdict))
             for ev, unscored in evaluations for m in ev.metrics]
     return _table(("케이스", "지표", "단위", "시험", "해석", "오차", "판정"), rows, left=3) if rows else ""
 

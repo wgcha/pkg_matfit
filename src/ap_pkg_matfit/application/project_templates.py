@@ -262,11 +262,11 @@ def _fill_tape(service: ProjectService, links: "RecipeLinkService", tpl: Project
 # ---------------------------------------------------------------- 테이프 정적 → 고속(단계 28)
 
 FAST_METHOD_ID = "dupont_std"           # 듀폰 프레임의 시험 레시피(방법): 내장 표준 시험기, 시험 조건은 처음 값
-# 세 시편은 같은 테이프다. 균열이 짧고 판이 두꺼워야 테이프가 벌어지는 몫이 커져 정적 강도가 곡선에서 정해진다(처음 치수의 균열 60,
-# 판 두께 3이면 합격한 강도가 참값의 0.65 ~ 1.5배까지 흩어지고, 그 어긋남이 고속 강도 기울기로 옮겨 간다)
-_FAST_DCB = replace(default_coupon("dcb"), tape_thickness_mm=new_frame().tape_thickness_mm, crack_length_mm=25.0,
-                    arm_thickness_mm=5.0)
-_FAST_COUPONS = (("dcb_demo", _FAST_DCB), ("enf_demo", replace(new_coupon("enf", like=_FAST_DCB), crack_length_mm=30.0)))
+_FAST_TAPE = replace(default_coupon("dcb"), tape_thickness_mm=new_frame().tape_thickness_mm)     # 세 시편은 같은 테이프다
+# DCB는 균열이 짧고 판이 두꺼워야 벌어지는 양에서 테이프가 늘어나는 몫이 커져 수직 강도가 곡선에서 정해진다. 처음 치수(균열 60, 판
+# 두께 3)로는 합격한 강도가 참값의 0.65 ~ 1.5배까지 흩어지고, 그 어긋남이 고속 강도 기울기로 옮겨 간다
+_FAST_COUPONS = (("dcb_demo", replace(_FAST_TAPE, crack_length_mm=30.0, arm_thickness_mm=8.0)),
+                 ("enf_demo", new_coupon("enf", like=_FAST_TAPE)))
 _FAST_FRAME = "frame_demo"
 # 예시 재료: 얇은 점착 테이프 수준의 일반값. coh_*는 탐색 시작값이고 기준 속도(coh_edot_*)는 찾지 않는다
 _FAST_BASELINE = {
@@ -280,7 +280,7 @@ FAST_EXAMPLE_VALUES = {"coh_t0": 3.0, "coh_g1c": 0.15, "coh_s0": 6.0, "coh_g2c":
 _FAST_CASES = {"frame_1": (1000.0, "validation"), "frame_2": (2000.0, "fit"), "frame_3": (3000.0, "fit")}
 # 정적 곡선의 끝 = 균열이 자라기 시작한 직후(더 길면 강도가 결과를 거의 바꾸지 않아 되찾지 못한다), 고속 곡선의 끝 = 센서 힘이
 # 최대의 5 % 아래로 잦아든 뒤
-_FAST_CURVES = (("dcb_1", 0.38), ("enf_1", 0.8), ("frame_1", 1.0e-3), ("frame_2", 6.0e-4), ("frame_3", 6.0e-4))
+_FAST_CURVES = (("dcb_1", 0.27), ("enf_1", 1.75), ("frame_1", 1.0e-3), ("frame_2", 6.0e-4), ("frame_3", 6.0e-4))
 # 한 단계에서 네 값을 찾으므로 40회로는 강도가 덜 좁혀진 채 합격한다
 _FAST_STATIC_STAGE = _TAPE_STAGE.replace("max_evaluations: 40", "max_evaluations: 120")
 _FAST_STAGE = """  - id: fast_fit

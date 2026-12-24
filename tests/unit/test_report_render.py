@@ -162,7 +162,7 @@ def test_force_time_stages_and_validation_cases_show_metric_errors(tmp_path):
     row = "".join(f'<td class="l">{v}</td>' for v in ("imp_a", "최대 힘", "N")) + "".join(
         f"<td>{v}</td>" for v in ("100", "96", "4.0%", "엄격 기준 통과"))
     fast = between(new, "<h2>단계 impact_fit</h2>", "<h2>검증 케이스 순위 비교</h2>")
-    assert row in fast and "<td>25.0%</td><td>참고(점수에 넣지 않음)</td>" in fast
+    assert row in fast and "<td>25.0%</td><td>참고(점수에 안 들어감)</td>" in fast
     checks = between(new, "<h2>검증 케이스 순위 비교</h2>", "<h2>입력</h2>")
     assert row.replace("imp_a", "imp_slow") in checks and "<td>25.0%</td><td>기준 초과</td>" in checks
     assert checks.count("<svg") == 2 and "견주지 못한 케이스: imp_lost" in checks

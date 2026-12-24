@@ -93,7 +93,7 @@ def test_the_report_shows_the_errors_of_force_time_stages_and_of_validation_case
     for part, case in ((high, "imp_2"), (high, "imp_3"), (check, SLOW)):
         rows = re.findall(rf'<tr><td class="l">{case}</td><td class="l">([^<]+)</td>.*?<td>([^<]+)</td></tr>', part)
         assert [n for n, _v in rows] == ["최대 힘", "충격량", "상승 시간", "접촉 시간", "하중 기울기"]
-        assert dict(rows)["접촉 시간"] == "참고(점수에 넣지 않음)" != dict(rows)["최대 힘"]
+        assert dict(rows)["접촉 시간"] == "참고(점수에 안 들어감)" != dict(rows)["최대 힘"]
     assert "비교 못 함" in check and check.count("<svg") == 1 and 'class="obs"' in check and 'class="sim"' in check
 
 
