@@ -51,7 +51,7 @@ from .tape_shear_recipes import TAPE_SHEAR_LINK
 if TYPE_CHECKING:
     from ap_pkg_matfit.domain.specimens import CaseSpec
 
-    from .project_service import ProjectService
+    from .project_service import ProjectManifest, ProjectService
     from .recipe_links import LinkEnv, RecipeLinkService
 
 FRAME, SHEAR_FRAME = "frame", "shear"
@@ -97,6 +97,11 @@ class FitSide:
     def speeds(self) -> dict[str, str]:
         """기준 속도의 계산기 이름 → 재료 파라미터(이 방향의 자기 칸)."""
         return {speed: REFERENCE_RATES[self.params[name]][0] for name, speed in _SPEED_OF.items()}
+
+    @property
+    def rates(self) -> frozenset[str]:
+        """이 방향의 속도 값: 고속 값 둘과 그 기준 속도 둘의 재료 파라미터."""
+        return frozenset((*(self.params[name] for name in RATED), *self.speeds.values()))
 
     def label(self, name: str) -> str:
         return LABELS[self.params[name]]
@@ -620,6 +625,15 @@ def _notes(found: Sequence[tuple[FrameCase, ImpactEstimate]], slow: Sequence[Fra
     return (*out, *_remarks(found))
 
 
+def frame_side(manifest: ProjectManifest, package: PackageSpec) -> FitSide:
+    """듀폰 프레임 시편의 값을 정하는 방향: 창판이 테이프 가운데에서 벗어난 시편(노멀 시험에는 쓸 수 없다)과 전단 케이스만 쓰는 시편은
+    전단, 그 밖은 노멀."""
+    if package.frame is not None and package.frame.panel_shift_b_mm:
+        return SHEAR
+    tests = {c.test_id for c in manifest.cases if specimen_package(manifest, c) == package.package_id}
+    return SHEAR if SHEAR.test.test_id in tests and NORMAL.test.test_id not in tests else NORMAL
+
+
 def dupont_fit_for(app: Any, test_id: str = TAPE_IMPACT.test_id) -> DupontFit | None:
     """그 시험(테이프 고속, 테이프 고속 전단)의 서비스를 `App`(또는 같은 모양)으로 만든다. 프로젝트·시험 레시피 서비스가 없으면 None."""
     projects, links = getattr(app, "project_service", None), getattr(app, "recipe_links", None)
@@ -628,5 +642,5 @@ def dupont_fit_for(app: Any, test_id: str = TAPE_IMPACT.test_id) -> DupontFit | 
 
 
 __all__ = ["BARELY", "EMPTY", "OVERWRITES", "NORMAL", "REFERENCE_RATE", "ROUGH", "SHEAR", "SIDES", "DupontFit", "FitSide", "FrameCase",
-           "ShearFit", "base_rates", "dupont_fit_for", "empty_value_text", "frame_case", "is_rated", "solver_values", "speed_note",
+           "ShearFit", "base_rates", "dupont_fit_for", "empty_value_text", "frame_case", "frame_side", "is_rated", "solver_values", "speed_note",
            "speed_text"]

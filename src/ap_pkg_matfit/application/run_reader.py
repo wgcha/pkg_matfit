@@ -18,6 +18,7 @@ import numpy as np
 
 from ap_pkg_matfit.domain import digest as D
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.labels import filtered_name
 from ap_pkg_matfit.domain.run_view import (
     BASIS_UNKNOWN, Observation, StageLive, align_for_display, best_of, box_of, candidate_index, curve_from_result,
     doe_sample, last_box, last_optimizer_state, plan_stage, stage_live_from,
@@ -392,6 +393,7 @@ class RunReader:
         thr = self.thresholds
         ev = sd.best_evals.get(case_id) or {}
         metrics = [m for m in ev.get("metrics") or [] if isinstance(m, Mapping)]
+        hz = float((sd.stage.get("objective") or {}).get("lowpass_hz") or 0.0)
         obs, sim = self._curves(run_id, sd, jobs, case_id)
         seg = D.segments(obs.x, obs.y, sim[0], sim[1], thr) if obs is not None and sim is not None else None
         flags = D.case_flags(case_id, failure_match=ev.get("failure_match"),
@@ -404,7 +406,8 @@ class RunReader:
                "failure_match": ev.get("failure_match") if isinstance(ev.get("failure_match"), bool) else None,
                "time_shift_s": D.sig4(ev.get("time_shift_s")),
                "metrics": [{"name": str(m.get("name")), "unit": str(m.get("unit") or ""),
-                            "err_pct": D.sig4(m.get("rel_error_pct")), "verdict": str(m.get("verdict"))}
+                            "err_pct": D.sig4(m.get("rel_error_pct")), "verdict": str(m.get("verdict")),
+                            **({"label": name} if (name := filtered_name(str(m.get("name")), hz)) else {})}
                            for m in metrics],
                "segments": None if seg is None else seg.as_json()}
         return row, flags, obs, sim

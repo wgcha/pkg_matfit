@@ -52,6 +52,7 @@ from ap_pkg_matfit.domain.knowledge.plausibility import ROOM_TEMPERATURE_KO, Gra
 from ap_pkg_matfit.domain.materials import ParameterSpec
 from ap_pkg_matfit.domain.search_bounds import (SOURCE_KO, KeyBounds, Limit, auto_rule_text, check_bounds,
                                                 key_bounds, model_lower)
+from ap_pkg_matfit.application.dupont_fit import NORMAL, SHEAR, frame_side
 from ap_pkg_matfit.application.material_card_library import values_match
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.coupon_editor import CouponEditor
@@ -79,6 +80,8 @@ COLUMNS: tuple[tuple[str, str, float], ...] = (
     ("coh_fg1", "평탄 비율 I", 1.0), ("coh_fg2", "평탄 비율 II", 1.0),
     ("coh_t1", "고속 강도 기울기 [MPa]", 1.0), ("coh_edot_t", "강도 기준 속도 [1/s]", 1.0),
     ("coh_g1c_inf", "고속 파괴에너지 I [N/mm]", 1.0), ("coh_edot_g1", "파괴에너지 기준 속도 [1/s]", 1.0),
+    ("coh_s1", "고속 전단 강도 기울기 [MPa]", 1.0), ("coh_edot_s", "전단 강도 기준 속도 [1/s]", 1.0),
+    ("coh_g2c_inf", "고속 파괴에너지 II [N/mm]", 1.0), ("coh_edot_g2", "파괴에너지 II 기준 속도 [1/s]", 1.0),
 )
 PARAMS = tuple(p for p, _h, _s in COLUMNS)
 EROSION = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
@@ -284,7 +287,7 @@ class MaterialTable(QWidget):
                                    | QAbstractItemView.AnyKeyPressed | QAbstractItemView.SelectedClicked)
         self.note = QLabel()
         self.view = "pkg"
-        self._extra_on = {**{v: spec.extra_on for v, spec in VIEWS.items()}, "frame": True}      # `_extra_slot` → 켜짐
+        self._extra_on = {**{v: spec.extra_on for v, spec in VIEWS.items()}, "frame": True, "shear": True}      # `_extra_slot` → 켜짐
         self._editor: CouponEditor | None = None           # 시편 편집기: 처음 테이프 보기로 바꿀 때 찾는다
         self.extra_check = QCheckBox()
         self.extra_check.toggled.connect(self._show_extra)
@@ -459,7 +462,7 @@ class MaterialTable(QWidget):
             return
         why = self._estimator.reason()
         self.estimate_btn.setEnabled(not why)
-        curve = "하중–시간" if self._extra_slot() == "frame" else "하중–변위"
+        curve = "하중–시간" if self._extra_slot() in ("frame", "shear") else "하중–변위"
         self.estimate_btn.setToolTip(why or f"등록한 {curve} 데이터로 테이프 재료의 시작값을 추정합니다. 고른 값은 표에만 들어가고 "
                                             f"[{self.save_name}] 때 저장됩니다.")
 
@@ -472,8 +475,13 @@ class MaterialTable(QWidget):
             self._editor.checked.connect(self._sync_extra)
 
     def _extra_slot(self) -> str:
-        """체크 칸을 따로 기억하는 이름: "pkg" | "tape" | "frame"(테이프 보기에서 듀폰 프레임을 열었을 때)."""
-        return "frame" if self.view == "tape" and self._editor is not None and self._editor.is_frame else self.view
+        """체크 칸을 따로 기억하는 이름: "pkg" | "tape" | "frame"(테이프 보기에서 듀폰 프레임을 열었을 때) | "shear"(그 가운데 전단
+        시험의 시편)."""
+        if self.view != "tape" or self._editor is None or not self._editor.is_frame:
+            return self.view
+        package = self._editor.package()
+        side = None if package is None else frame_side(self._editor.app.project_service.load(), package)
+        return "shear" if side is SHEAR else "frame"
 
     def _sync_extra(self) -> None:
         """체크 칸과 열을 기억한 상태로 맞춘다."""
@@ -484,9 +492,11 @@ class MaterialTable(QWidget):
         self._show_extra(on)
 
     def _show_extra(self, on: bool) -> None:
-        self._extra_on[self._extra_slot()] = bool(on)
+        slot = self._extra_slot()
+        self._extra_on[slot] = bool(on)
+        other = (NORMAL if slot == "shear" else SHEAR).rates           # 속도 열은 지금 시편의 시험이 정하는 것만
         for p in VIEWS[self.view].extra:
-            self.table.setColumnHidden(2 + PARAMS.index(p), not on)
+            self.table.setColumnHidden(2 + PARAMS.index(p), not on or p in other)
 
     # ---- 채우기
     def set_bounds_context(self, specs: Mapping[str, ParameterSpec],

@@ -374,9 +374,10 @@ class ReportPage(QWidget):
             rows = [r for r in v.rows if v.tests[r["case_id"]] == test]
             on = rd.metric_group(test)
         else:
-            impact = {str(st.get("stage_id")) for st in (self._plan or {}).get("stages", []) if rd.is_fast_stage(st)}
-            fast = self._tape and self.stage_combo.currentText() in impact
-            rows = [r for r in self._rows if not self._tape or (r.get("stage_id") in impact) == fast]
+            impact = {str(st.get("stage_id")): st.get("test_id") for st in (self._plan or {}).get("stages", []) if rd.is_fast_stage(st)}
+            test = impact.get(self.stage_combo.currentText())             # 노멀과 전단은 하중의 크기와 재는 방법이 달라 섞지 않는다
+            fast = self._tape and test is not None
+            rows = [r for r in self._rows if not self._tape or impact.get(str(r.get("stage_id"))) == test]
             on = rd.FAST_METRICS if fast else rd.TAPE_METRICS if self._tape else rd.FIVE_METRICS
         ks = {k.metric: k for k in (rd.kpis(rows) if on is rd.FIVE_METRICS else rd.tape_kpis(rows, on))}
         for cards, names in ((self.kpi_cards, rd.FIVE_METRICS), (self.tape_cards, rd.TAPE_METRICS),
@@ -461,7 +462,9 @@ class ReportPage(QWidget):
         stages = sorted({st for st, _, _ in data})
         names = rd.METRIC_KO if tape else {}
         ref = {(r.get("stage_id"), f"{r.get('case_id')}:{r.get('metric')}") for r in rows if r.get("reference")}
-        labels = [f"{lab.partition(':')[0]} · {names.get(lab.partition(':')[2], lab.partition(':')[2])}"
+        called = {(r.get("stage_id"), f"{r.get('case_id')}:{r.get('metric')}"): r["label"] for r in rows if tape and r.get("label")}
+        labels = [f"{lab.partition(':')[0]} · "
+                  + (called.get((st, lab)) or names.get(lab.partition(':')[2], lab.partition(':')[2]))
                   + ("(참고)" if (st, lab) in ref else "") for st, lab, _ in data]
         colors = [REFERENCE_COLOR if (st, lab) in ref else theme.CHART_COLORS[stages.index(st) % len(theme.CHART_COLORS)]
                   for st, lab, _ in data]
