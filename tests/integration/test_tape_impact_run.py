@@ -24,7 +24,8 @@ from tests.fixtures.tape_impact import (
 )
 
 FAKE = str(Path(__file__).resolve().parents[1] / "fixtures" / "fake_lsdyna.py")
-CHECK = "imp_check"                                     # 검증 역할 케이스
+CHECK = "imp_check"                                     # 검증 역할 케이스: 피팅에 쓰지 않은 느린 속도(떨어지지 않음)
+CHECK_VELOCITY = 1000.0
 KEYS = (*STATIC_KEYS, *RATE_KEYS)
 
 
@@ -50,9 +51,10 @@ def done(registered, tmp_path_factory):  # noqa: ANN001, ANN201
         ps, links = app.project_service, app.recipe_links
         add_measured_dataset(app, "imp_a", measured(*CASES["imp_a"], rated=False))
         case = links.case_for_condition(TAPE_IMPACT_LINK.kind, METHOD, CHECK, f"spec_{FRAME_A}")
-        ps.add_case(replace(case, role="validation"), join_stages=False)
+        slow = tuple({**dict(case.load), "velocity": CHECK_VELOCITY}.items())
+        ps.add_case(replace(case, role="validation", load=slow), join_stages=False)
         links.autolink_new_case(CHECK)
-        add_measured_dataset(app, CHECK, measured(FRAME_A, 2000.0))
+        add_measured_dataset(app, CHECK, measured(FRAME_A, CHECK_VELOCITY))
         ps.apply_auto_end_time(CHECK)
         ps.update_baseline({k: 1.05 * BASELINE[k] for k in KEYS})
         ps.set_search_bounds([(k, 0.9 * BASELINE[k], 1.1 * BASELINE[k]) for k in KEYS])

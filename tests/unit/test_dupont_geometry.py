@@ -34,12 +34,12 @@ def test_default_layout():
              "inner": asm.tape_inner, "panel": asm.panel}
     n_a = {k: pytest.approx((lo[0], hi[0], lo[1], hi[1])) for k, (lo, hi) in boxes.items()}
     assert n_a == {"left": (0, 15, -30, -20), "right": (0, 15, 20, 30), "plate": (15, 20, -30, 30),
-                   "outer": (14.8, 15, -16.5, 16.5), "inner": (14.8, 15, -14.5, 14.5),
-                   "panel": (11.8, 14.8, -17.5, 17.5)}
+                   "outer": (14.9, 15, -16.5, 16.5), "inner": (14.9, 15, -14.5, 14.5),
+                   "panel": (11.9, 14.9, -17.5, 17.5)}
     assert asm.hole_center == (0.0, 0.0)
-    assert (asm.tip.apex_n, asm.tip.center_a, asm.tip.diameter) == (pytest.approx(14.81), 0.0, 20.0)
+    assert (asm.tip.apex_n, asm.tip.center_a, asm.tip.diameter) == (pytest.approx(14.91), 0.0, 20.0)
     assert asm.axis == "-x" and asm.origin == (-10.01, 40.0, 33.39)          # 원점은 스테이지 윗면
-    assert fall_room(FRAME, SPEC) == pytest.approx(11.8)
+    assert fall_room(FRAME, SPEC) == pytest.approx(11.9)
     assert check(FRAME, SPEC) == ()
 
 
@@ -65,7 +65,7 @@ EDGES = [
     ("지그 판 밖으로", "specimen_offset_b_mm", 13.5, 13.6, "error"),
     ("들어가지 않습니다", "frame.panel_a_mm", 39.9, 40.0, "error"),
     ("들어가지 않습니다", "specimen_offset_a_mm", 2.4, -2.5, "error"),
-    ("닿은 채", "supports.thickness_mm", 3.3, 3.2, "error"),
+    ("닿은 채", "supports.thickness_mm", 3.2, 3.1, "error"),
     ("폭 방향 요소", "mesh.tape_width_elements", 4, 3, "warning"),
     ("만 개를 넘습니다", "mesh.metal_size_mm", 0.2, 0.1, "error"),
 ]

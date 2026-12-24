@@ -52,7 +52,7 @@ def new_frame(tape_material: str | None = None, panel_material: str | None = Non
         return out
 
     tape = tape_material or free("tape", panel_material)
-    return TapeFrame(33.0, 33.0, 2.0, 0.2, 35.0, 35.0, 3.0, tape, panel_material or free("panel", tape))
+    return TapeFrame(33.0, 33.0, 2.0, 0.1, 35.0, 35.0, 3.0, tape, panel_material or free("panel", tape))
 
 
 def validate_frame(f: TapeFrame, base: str = "frame") -> tuple[Issue, ...]:

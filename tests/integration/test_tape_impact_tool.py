@@ -110,11 +110,11 @@ def test_deck_writes_four_cases_the_program_can_read(written):
     d = json.loads((written / "check.json").read_text(encoding="utf-8"))
     assert (d["kind"], d["schema"], d["unit_system"]) == ("matfit_tape_impact_check", 1, "ton-mm-s-N-MPa")
     assert [(c["name"], c["velocity_mm_s"], c["end_time_s"], c["rated"], c["expected"]["breaks"]) for c in d["cases"]] == [
-        ("fast", 4000.0, 6.0e-4, True, True), ("slow", 1000.0, 1.0e-3, True, False), ("fast_static", 4000.0, 6.0e-4, False, True),
-        ("fast_rect", 4000.0, 6.0e-4, True, True)]
+        ("fast", 3000.0, 6.0e-4, True, True), ("slow", 1000.0, 1.0e-3, True, False), ("fast_static", 3000.0, 6.0e-4, False, True),
+        ("fast_rect", 3000.0, 6.0e-4, True, True)]
     fast, slow, static, rect = d["cases"]
     assert fast["mass_t"] == pytest.approx({"tip": 5.0e-5, "panel": 9.9225e-6, "plate": 1.22e-4}, rel=2e-3)
-    assert (fast["expected"]["max_force_n"], fast["expected"]["rate_1_s"]) == pytest.approx((2003.0, 1829.0), rel=2e-3)
+    assert (fast["expected"]["max_force_n"], fast["expected"]["rate_1_s"]) == pytest.approx((2227.0, 1735.0), rel=2e-3)
     assert static["expected"]["tape_energy_mj"] == pytest.approx(0.15 * 248.0)
     # 넷의 차이: slow는 하중만, fast_static은 재료만, fast_rect는 형상만 다르다
     same = {n: [f for f in files if (written / n / f).read_bytes() == (written / "fast" / f).read_bytes()] for n in NAMES[1:]}
@@ -168,9 +168,9 @@ def test_calculator_results_pass(decks, capsys):
     code, rows, out = compared(decks, capsys)
     assert code == 0 and failed(rows) == set(), out
     assert rows["fast", "파단 여부"][0].startswith("테이프 네 변 가운데 4곳") and rows["slow", "파단 여부"][0].startswith("테이프 네 변 가운데 0곳")
-    assert ("slow", "파괴 에너지") not in rows and rows["fast·fast_static", "속도 항"][0] == "지그 판 힘의 최대 2003 / 1119 N"
-    assert rows["fast", "지그 판 힘의 최대"] == ["2003 N(-0%)", "계산기 2003 N", "참고", ""]
-    assert rows["slow", "센서 충격량"][:2] == ["0.04734 N·s", "지그 판 힘의 충격량 0.09468 N·s"]
+    assert ("slow", "파괴 에너지") not in rows and rows["fast·fast_static", "속도 항"][0] == "지그 판 힘의 최대 2224 / 1248 N"
+    assert rows["fast", "지그 판 힘의 최대"] == ["2224 N(-0%)", "계산기 2227 N", "참고", ""]
+    assert rows["slow", "센서 충격량"][:2] == ["0.04745 N·s", "지그 판 힘의 충격량 0.0949 N·s"]
     assert rows["fast", "지그 판 강성"][1] == "계산기 498 kN/mm" and "까닭" in out.splitlines()[0]
 
 
@@ -189,7 +189,7 @@ def one_side_holds(_t, v):
 
 
 def fast_tip(t, v):                    # 팁이 거의 느려지지 않음
-    v["impactor_displacement"] = 3990.0 * t
+    v["impactor_displacement"] = 2990.0 * t
 
 
 def cut(t, v):
@@ -204,7 +204,7 @@ def cut(t, v):
     ("fast", one_side_holds, {"지그 판 힘의 충격량", "파단 여부"}, "3곳이 떨어짐"),
     ("slow", lambda t, v: v.update(panel_1=v["panel_1"] + 0.5), {"파단 여부"}, "계산기의 판정과 다릅니다"),
     ("fast", fast_tip, {"지그 판 힘의 충격량", "파괴 에너지"}, "다 떼는 데 드는 에너지보다 작습니다"),
-    ("fast", scaled("internal", 0.6, 0.3), {"전체 에너지 변화"}, "테이프 요소의 몫은 약 15.5%"),
+    ("fast", scaled("internal", 0.6, 0.3), {"전체 에너지 변화"}, "테이프 요소의 몫은 약 27.5%"),
     ("slow", scaled("internal", 1.2), {"전체 에너지 변화"}, "처음 운동 에너지 25 mJ와 다릅니다"),
     ("fast_rect", lambda t, v: v.update(internal=v["internal"] - 0.04, hourglass=v["hourglass"] + 0.04), {"아워글래스 에너지"}, "요소 수를 늘려"),
     ("fast", cut, {"-"}, "계산이 끝까지 가지 않았습니다"),

@@ -153,7 +153,7 @@ def test_case_file_and_channels(built):
     """팁은 −x로 날아가고, 하중은 시험기의 센서 단면, 이력 절점은 팁과 테이프 네 띠의 (창판, 지그 판)."""
     c, deck, texts = built["tied"]
     ids, case = c.recipe.ids, texts["case.k"]
-    assert cards(case, "*INITIAL_VELOCITY_RIGID_BODY") == [[[ids.part + 5, -4000.0, 0.0, 0.0, 0.0, 0.0, 0.0]]]
+    assert cards(case, "*INITIAL_VELOCITY_RIGID_BODY") == [[[ids.part + 5, -3000.0, 0.0, 0.0, 0.0, 0.0, 0.0]]]
     assert cards(case, "*CONTROL_TERMINATION")[0][0][0] == 6.0e-4
     assert {kw for kw, _ in blocks(case) if kw.startswith("*DATABASE_")} == {
         "*DATABASE_RCFORC", "*DATABASE_NODOUT", "*DATABASE_GLSTAT", "*DATABASE_SECFORC"}

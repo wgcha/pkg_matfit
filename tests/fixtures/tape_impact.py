@@ -30,7 +30,7 @@ from tests.fixtures.make_project import FakeClock, Sleeper
 
 FRAME_A, FRAME_B = "frame_a", "frame_b"                     # 시편 ID(재료 이름이 같고 테이프 폭이 다르다)
 METHOD = "dupont_std"
-CASES = {"imp_a": (FRAME_A, 1500.0), "imp_b": (FRAME_B, 2000.0)}             # 케이스 → (시편, 팁 속도 mm/s)
+CASES = {"imp_a": (FRAME_A, 2000.0), "imp_b": (FRAME_B, 3000.0)}             # 케이스 → (시편, 팁 속도 mm/s)
 MODES = (("panel", "elastic"), ("tape", "cohesive"))
 BASELINE = {
     "panel.rho": 2.7e-9, "panel.nu": 0.33, "panel.static_e": 7.0e4,

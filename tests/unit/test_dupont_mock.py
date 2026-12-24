@@ -21,7 +21,7 @@ def made(tmp_path_factory):
     return confirmed(tmp_path_factory.mktemp("dupont"), "rect")
 
 
-@pytest.mark.parametrize(("velocity", "rated", "breaks"), [(4000.0, True, True), (4000.0, False, True), (1000.0, True, False)])
+@pytest.mark.parametrize(("velocity", "rated", "breaks"), [(3000.0, True, True), (3000.0, False, True), (1000.0, True, False)])
 def test_response_is_the_calculator(made, velocity, rated, breaks):
     case = made.case(velocity, rated=rated)
     panel, law = laws_of(FRAME, {m.material: dict(m.fields) for m in case.material.materials})

@@ -92,7 +92,7 @@ def test_layouts(spec):
     low, high = np.unique(tape[:, :4]), np.unique(tape[:, 4:])
     assert np.isin(low, b.part["panel"]).all() and np.isin(high, b.part["jig_plate"]).all()
     assert len(low) == len(high) == len(np.intersect1d(low, b.part["panel"])) and len(np.intersect1d(low, high)) == 0
-    assert np.allclose(xyz[low, 0], 14.8) and np.allclose(xyz[high, 0], 15.0)
+    assert np.allclose(xyz[low, 0], 14.9) and np.allclose(xyz[high, 0], 15.0)
     assert not np.isin(b.part["panel"], b.part["jig_plate"]).any()
 
     # 부피와 테이프 넓이. 원형 구멍은 원 위의 절점이 만드는 다각형이다
@@ -105,7 +105,7 @@ def test_layouts(spec):
         hole = 0.5 * np.sum(d[:, 0] * np.roll(d[:, 1], -1) - np.roll(d[:, 0], -1) * d[:, 1])
         assert hole == pytest.approx(math.pi * 12.5 ** 2, rel=2e-3)
     volume = {k: _hex_volumes(xyz, v).sum() for k, v in b.part.items()}
-    assert volume["tape"] / 0.2 == pytest.approx(248.0, rel=1e-9) and volume["panel"] == pytest.approx(3675.0, rel=1e-9)
+    assert volume["tape"] / 0.1 == pytest.approx(248.0, rel=1e-9) and volume["panel"] == pytest.approx(3675.0, rel=1e-9)
     assert volume["jig_plate"] == pytest.approx((3600.0 - hole) * 5.0, rel=1e-9)
 
     # 접촉 면: 바깥을 향하고 넓이가 맞다. 자리(seat)는 받침 윗면을 빠짐없이 덮는다
@@ -115,7 +115,7 @@ def test_layouts(spec):
         assert (got > 0).all(), name
         assert area is None or got.sum() == pytest.approx(area, rel=1e-9), name
     front = xyz[b.face["tip_front"]]
-    assert np.allclose(front[..., 0], 14.81) and (b.areas("tip_front") < 0).all()
+    assert np.allclose(front[..., 0], 14.91) and (b.areas("tip_front") < 0).all()
     seat = xyz[b.face["plate_seat"]][:, :, 1]
     for lo, hi in asm.supports:
         side = seat[(seat.mean(axis=1) > lo[1] - 1.5) & (seat.mean(axis=1) < hi[1] + 1.5)]
@@ -126,10 +126,10 @@ def test_layouts(spec):
 def test_history_nodes():
     """팁은 뒷면 가운데 절점 하나, 테이프는 네 띠의 가운데에서 위아래로 마주 보는 네 쌍."""
     b = DEFAULT
-    assert b.xyz[b.points["tip_history"]] == pytest.approx(np.array([[34.81, 0.0, 0.0]]))
+    assert b.xyz[b.points["tip_history"]] == pytest.approx(np.array([[34.91, 0.0, 0.0]]))
     panel, plate = b.points["tape_pairs"].reshape(-1, 2).T
     assert np.isin(panel, b.part["panel"]).all() and np.isin(plate, b.part["jig_plate"]).all()
-    assert np.allclose(b.xyz[plate] - b.xyz[panel], [0.2, 0.0, 0.0])
+    assert np.allclose(b.xyz[plate] - b.xyz[panel], [0.1, 0.0, 0.0])
     assert np.allclose(b.xyz[panel, 1:], [(-15.5, 0.0), (15.5, 0.0), (0.0, -15.5), (0.0, 15.5)], atol=0.75)
 
 

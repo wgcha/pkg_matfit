@@ -101,10 +101,10 @@ class Example:
 
 
 EXAMPLES = (
-    Example("fast", "떨어지는 조건", 4000.0, 6.0e-4),
+    Example("fast", "떨어지는 조건", 3000.0, 6.0e-4),
     Example("slow", "떨어지지 않는 조건", 1000.0, 1.0e-3),
-    Example("fast_static", "fast에서 속도 항을 끔", 4000.0, 6.0e-4, rated=False),
-    Example("fast_rect", "fast에서 사각 구멍", 4000.0, 6.0e-4, opening=Opening("rect", size_a_mm=25.0, size_b_mm=25.0)))
+    Example("fast_static", "fast에서 속도 항을 끔", 3000.0, 6.0e-4, rated=False),
+    Example("fast_rect", "fast에서 사각 구멍", 3000.0, 6.0e-4, opening=Opening("rect", size_a_mm=25.0, size_b_mm=25.0)))
 
 
 # ---------------------------------------------------------------- 확정본과 케이스(덱 시험도 쓴다)

@@ -33,7 +33,7 @@ def frame(**kw) -> TapeFrame:
 # ---------------------------------------------------------------- 치수·재료 이름
 
 def test_default_size_and_bonded_area():
-    assert FRAME == TapeFrame(33.0, 33.0, 2.0, 0.2, 35.0, 35.0, 3.0, "tape", "panel")
+    assert FRAME == TapeFrame(33.0, 33.0, 2.0, 0.1, 35.0, 35.0, 3.0, "tape", "panel")
     assert FRAME.area_mm2 == 248.0 and frame(tape_a_mm=23.0).area_mm2 == 208.0
 
 
@@ -48,9 +48,9 @@ def test_material_names_are_inherited_or_avoid_used_ones():
 
 def test_stored_specimen_round_trip_and_derived_layers():
     pkg = frame_package("frame_a", frame(panel_b_mm=40.0))
-    assert is_tape(pkg) and (pkg.length_mm, pkg.width_mm, package_height(pkg)) == (35.0, 40.0, 3.2)
+    assert is_tape(pkg) and (pkg.length_mm, pkg.width_mm, package_height(pkg)) == (35.0, 40.0, 3.1)
     assert [(la.name, la.thickness_mm, la.material, la.material_model) for la in pkg.layers] == [
-        ("panel", 3.0, "panel", "elastic"), ("tape", 0.2, "tape", "cohesive")]
+        ("panel", 3.0, "panel", "elastic"), ("tape", 0.1, "tape", "cohesive")]
     assert material_modes(pkg) == (("panel", "elastic"), ("tape", "cohesive"))
     data = json.loads(canonical_json(pkg))
     assert decode(PackageSpec, data) == pkg
@@ -133,7 +133,7 @@ ERRORS = [
       for v in (0.0, hi + 1.0, math.nan)],
     (frame(tape_width_mm=16.5), "tape_width_mm", "테두리 모양이 되지 않습니다"),
     (frame(tape_a_mm=4.0), "tape_width_mm", "바깥 치수 4 mm"),
-    (frame(tape_width_mm=0.15), "tape_width_mm", "테이프 두께 0.2 mm보다 좁습니다"),
+    (frame(tape_width_mm=0.15, tape_thickness_mm=0.2), "tape_width_mm", "테이프 두께 0.2 mm보다 좁습니다"),
     (frame(tape_a_mm=35.1), "tape_a_mm", "테이프가 창판 밖으로 나갑니다"),
     (frame(panel_b_mm=32.0), "tape_b_mm", "테이프가 창판 밖으로 나갑니다"),
     (frame(panel_material="tape"), "tape_material", "테이프와 창판의 재료 이름이 같습니다"),
@@ -148,6 +148,6 @@ def test_each_error_names_the_field(f, field, text):
 
 
 def test_the_limits_themselves_are_allowed():
-    for f in (FRAME, frame(tape_width_mm=16.4), frame(tape_width_mm=0.2), frame(tape_a_mm=35.0, tape_b_mm=35.0),
+    for f in (FRAME, frame(tape_width_mm=16.4), frame(tape_width_mm=0.1), frame(tape_a_mm=35.0, tape_b_mm=35.0),
               frame(tape_thickness_mm=0.01)):
         assert validate_frame(f) == ()

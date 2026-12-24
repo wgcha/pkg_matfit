@@ -18,14 +18,16 @@ from ap_pkg_matfit.domain.tape_plan import ArmElastic
 
 STRUCTURAL = ModeLaw(200.0, 5.0, 0.4, 0.0, 0.5, 2.0, 0.8, 2.0)
 SOFT = ModeLaw(1.0, 0.5, 1.0, 0.0, 0.1, 2.0, 2.0, 2.0)
+EXAMPLE = ModeLaw(200.0, 3.0, 0.15, 0.0, 0.3, 2.0, 0.25, 2.0)            # 기본 예 테이프(계약 §7)
 
 
 def hit(velocity: float, plate_mm: float = 5.0, mass_t: float = 5.0e-5, end_s: float = 6.0e-4,
-        material: ElasticSpec = STEEL) -> ImpactCase:
+        material: ElasticSpec = STEEL, tape_mm: float = 0.2) -> ImpactCase:
+    """계약 §8.5의 판정 표는 테이프 두께 0.2 mm에서 만든 것이다(기본 시편은 0.1 mm)."""
     spec = default_spec()
     plate = replace(spec.jig_plate, thickness_mm=plate_mm, material=material)
     panel = ArmElastic(7.0e4, 0.33, 2.7e-9)
-    return case_of(new_frame(), replace(spec, jig_plate=plate), panel, velocity, mass_t, end_s)
+    return case_of(replace(new_frame(), tape_thickness_mm=tape_mm), replace(spec, jig_plate=plate), panel, velocity, mass_t, end_s)
 
 
 def measured(case: ImpactCase, law: ModeLaw, seed: int, *, rated: bool = True, start: float = 0.0):
@@ -64,9 +66,28 @@ def test_judgement_table(tape, velocity, plate):
         assert found.curve.break_time == pytest.approx(breaks[plate] * 1e-6, abs=1e-6)
 
 
-def test_numbers_of_the_default_case():
+def test_numbers_of_the_structural_example():
     curve = judge(hit(4000.0), STRUCTURAL, rated=True).curve
     assert (curve.force.max(), curve.tape_force.max(), curve.rate) == pytest.approx((3130.0, 2100.0, 2080.0), rel=5e-3)
+
+
+# 기본 시편·기본 예 테이프·50 g: 속도 → 떨어진 시각 µs, 벌어짐, 센서 힘 N, 테이프 속도 1/s, 판정. 숫자는 같은 식을 따로 짜서 2 ns
+# 간격으로 푼 값이다(계산기의 테이프 속도는 간격이 넓어 5 % 안에서 크다)
+SPEEDS = {1000.0: (None, 0.021, 910.0, 253.0, ("yes", "no")), 2000.0: (115.3, 1.0, 1577.0, 570.0, ("yes", "yes")),
+          3000.0: (76.3, 1.0, 2220.0, 1658.0, ("yes", "yes"))}
+
+
+def test_the_default_specimen_at_the_three_default_speeds():
+    rates = []
+    for velocity, (breaks, opened, force, rate, levels) in SPEEDS.items():
+        found = judge(hit(velocity, tape_mm=new_frame().tape_thickness_mm), EXAMPLE, rated=True)
+        curve = found.curve
+        assert found.levels == tuple(zip(RATED, levels))
+        assert curve.break_time == (breaks and pytest.approx(breaks * 1e-6, abs=1e-6))
+        assert (curve.opening_ratio, curve.force.max()) == pytest.approx((opened, force), rel=0.02)
+        assert curve.rate == pytest.approx(rate, rel=0.05)
+        rates.append(curve.rate)
+    assert speed_levels(rates[1:]) == 2 and speed_levels(rates) == 3
 
 
 def test_the_reason_tells_what_to_change():

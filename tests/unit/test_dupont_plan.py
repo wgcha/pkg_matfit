@@ -94,9 +94,9 @@ def test_energy_warning():
 
 
 def test_travel_warning():
-    assert warnings(panel_travel_mm=11.7) == []
+    assert warnings(panel_travel_mm=11.8) == []
     (path, msg), = warnings(panel_travel_mm=13.0)
-    assert path == "load.end_time" and "어림 13 mm, 여유 11.8 mm" in msg and "0.0009 s 이하" in msg
+    assert path == "load.end_time" and "어림 13 mm, 여유 11.9 mm" in msg and "0.00091 s 이하" in msg
 
 
 def test_tape_element_warning():

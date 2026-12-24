@@ -48,7 +48,7 @@ class Confirmed:
     asm: DupontAssembly
     mesh: MeshResult
 
-    def case(self, velocity: float = 4000.0, end_s: float = 6.0e-4, *, rated: bool = True, dt2ms: float | None = None,
+    def case(self, velocity: float = 3000.0, end_s: float = 6.0e-4, *, rated: bool = True, dt2ms: float | None = None,
              **tape: float) -> SimulationCase:
         """`tape` = 기본 예 테이프에서 바꿀 값."""
         return TOOL.simulation_case(self.recipe, self.asm, self.mesh, TOOL.material_state(FRAME, rated, **tape), velocity, end_s,

@@ -59,7 +59,7 @@ def test_missing_and_impossible_values_say_what_to_do():
 def test_default_layout_becomes_masses_and_springs():
     case = case_of(FRAME, SPEC, PANEL, 4000.0, 5.0e-5, 6.0e-4)
     assert (case.tip_t, case.velocity_mm_s, case.end_time_s, case.area_mm2, case.tape_mm, case.damping) == (
-        5.0e-5, 4000.0, 6.0e-4, 248.0, 0.2, 0.05)
+        5.0e-5, 4000.0, 6.0e-4, 248.0, 0.1, 0.05)
     assert case.energy_mj == pytest.approx(400.0)
     assert (case.center_t, case.edge_t) == pytest.approx((3.969e-6, 5.9535e-6), rel=1e-9)      # 35×35×3 알루미늄 9.92 g
     # 접촉 2·E/(1−ν²)·10, 휨 E·t³/(12(1−ν²)) ÷ (0.0116·31²)
