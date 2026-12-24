@@ -41,7 +41,7 @@ def test_mesh_viewer_loads_model_preview_and_redraws_on_rotate(make_window, proj
     assert page.section_fig.axes
 
 
-def test_mesh_viewer_standalone_block():
+def test_mesh_viewer_standalone_block(qapp):
     v = MeshViewer()
     nodes = np.array([[i, j, k] for k in range(2) for j in range(2) for i in range(3)], dtype=float)
     els = np.array([[0, 1, 4, 3, 6, 7, 10, 9], [1, 2, 5, 4, 7, 8, 11, 10]])
