@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QSplitter,
                                QStyleOptionViewItem, QTableWidgetItem, QTabWidget, QWidget)
 
-from ap_pkg_matfit.application.curve_table import TableMapping
+from ap_pkg_matfit.application.curve_table import TableMapping, monotonic_end_index
 from ap_pkg_matfit.domain.geometry import TAPE_TESTS, is_tape
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
@@ -32,7 +32,8 @@ from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 
 # 시험 표시 이름은 시험 종류 설명서(TEST_KINDS)에서 읽는다. 새 케이스·하중은 2. 모델 > 케이스별 하중이 만든다
 # (종료 시간은 데이터 등록 때 자동 계산된다).
-X_UNITS = {"displacement": ("mm", "um", "m"), "time": ("s", "ms")}
+X_UNITS = {"displacement": ("mm", "um", "m"), "time": ("s", "ms", "us")}
+UNIT_KO = {"us": "µs"}           # 화면 글(없으면 이름 그대로)
 Y_UNITS = ("N", "kN")
 DELIM_KO = {",": "쉼표", "\t": "탭", "whitespace": "공백"}
 X_KIND_KO = {"displacement": "변위", "time": "시간"}
@@ -47,6 +48,12 @@ MAX_REG_CURVES = 200
 def _test_short(test_id: str) -> str:
     k = TEST_KINDS.get(test_id)
     return k.label if k is not None else test_id
+
+
+def _impact_record(test_id: str) -> bool:
+    """충격 기록을 넣는 시험인가(테이프 고속): 끝점을 기록 끝까지 옮길 수 있고, 하중의 가장 큰 점을 파손으로 보지 않는다."""
+    k = TEST_KINDS.get(test_id)
+    return k is not None and k.impact_record
 
 
 def draw_trim_preview(fig, x: np.ndarray | None, y: np.ndarray | None, end: int, recommended: int,
@@ -174,6 +181,23 @@ class _CurrentPageTabs(QTabWidget):
                      base.height())
 
 
+class _WrapLabel(QLabel):
+    """여러 줄로 나뉜 글의 높이를 최소 높이로 알리는 이름표: 낮은 창에서 위의 그래프와 겹치지 않고 화면이 스크롤된다."""
+
+    def __init__(self) -> None:
+        super().__init__("")
+        self.setWordWrap(True)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt 이름)
+        s = super().minimumSizeHint()
+        return QSize(s.width(), max(s.height(), self.heightForWidth(self.width())))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.updateGeometry()
+
+
 class TestDataPage(QWidget):
     project_changed = Signal()
     combo_requested = Signal(str, str, str)     # [2단계에서 확정]: 시험 ID, 시험 레시피(방법) ID, PKG ID
@@ -250,8 +274,7 @@ class TestDataPage(QWidget):
         self.replace_btn = QPushButton("교체...")      # 등록된 케이스에 새 파일을 미리볼 때만 보인다
         self.replace_btn.setToolTip("기존 등록 곡선을 버리고 새 파일로 바꿉니다(확인 창을 거칩니다).")
         self.replace_btn.setVisible(False)
-        self.message = QLabel("")
-        self.message.setWordWrap(True)
+        self.message = _WrapLabel()
         theme.muted(self.message)
         self.view_badge = QLabel("")             # 그래프가 등록된 데이터인지 새 파일 미리보기인지
         self.view_badge.setVisible(False)
@@ -356,8 +379,9 @@ class TestDataPage(QWidget):
             cases = ()
         t = self.case_table
         caps = TAPE_CAPS if any(c.test_id in TAPE_TESTS for c in cases) else CASE_CAPS
-        if caps != t.caps:
-            t.set_caps(caps)
+        grow = C_CASE if any(_impact_record(c.test_id) for c in cases) else None
+        if (caps, grow) != (t.caps, t.grow):
+            t.set_caps(caps, grow)
         stale = stale_cases(self._app)          # 연결 케이스 ⚠(등록된 모든 연결)
         self._status = {c.case_id: case_status(self._app, c, stale) for c in cases}
         self._cases = {c.case_id: c for c in cases}
@@ -453,6 +477,7 @@ class TestDataPage(QWidget):
         kind = TEST_KINDS.get(case.test_id) if case is not None else None
         self.note_label.setText(kind.data_note if kind is not None else "")
         self.note_label.setVisible(bool(self.note_label.text()))
+        self._show_files_label()
         self.jump_btn.setToolTip(JUMP_TIP.format(noun=noun))
         if not cid:
             self.status_label.setText("")
@@ -592,6 +617,11 @@ class TestDataPage(QWidget):
         n = len(paths)
         self.files_label.setText("" if n <= 1 else
                                  f"파일 {n}개 선택 · 첫 파일로 미리보기 · 열 지정은 모두 같게, 끝점은 파일마다 추천 끝점")
+        self._show_files_label()
+
+    def _show_files_label(self) -> None:
+        """충격 기록은 안내 글과 등록 결과가 길다: 낮은 창에서 그래프가 눌리지 않게 빈 줄은 접는다."""
+        self.files_label.setVisible(bool(self.files_label.text()) or not self._impact_case())
 
     def _canvas_clicked(self, event) -> None:  # noqa: ANN001 - matplotlib MouseEvent
         """그래프 클릭 → 가장 가까운 점(유효 범위 안)으로 끝점을 옮긴다."""
@@ -608,11 +638,15 @@ class TestDataPage(QWidget):
         """끝점 변경(그래프 클릭·시험용 공개 진입점). 범위 밖이면 가장 가까운 끝으로."""
         self.end_spin.setValue(max(self.end_spin.minimum(), min(self.end_spin.maximum(), int(index))))
 
+    def _impact_case(self) -> bool:
+        case = self._cases.get(self.case_id() or "")
+        return case is not None and _impact_record(case.test_id)
+
     def mapping(self) -> TableMapping | None:
         if self.x_col.count() == 0 or self.y_col.count() == 0:
             return None
         return TableMapping(self.x_col.currentText(), self.y_col.currentText(), str(self.x_kind.currentData()),
-                            self.x_unit.currentText(), self.y_unit.currentText(),
+                            str(self.x_unit.currentData()), self.y_unit.currentText(),
                             sign_x=-1.0 if self.flip_x.isChecked() else 1.0,
                             sign_y=-1.0 if self.flip_y.isChecked() else 1.0)
 
@@ -640,7 +674,8 @@ class TestDataPage(QWidget):
         self._fill_mapping(pv)
         if pv.trim is not None:
             self.end_spin.blockSignals(True)
-            self.end_spin.setRange(2, max(2, pv.trim.recommended_end_index))
+            last = monotonic_end_index(pv.x) if self._impact_case() else pv.trim.recommended_end_index
+            self.end_spin.setRange(2, max(2, last))
             self.end_spin.setValue(pv.trim.recommended_end_index)
             self.end_spin.blockSignals(False)
         self.end_spin.setEnabled(pv.trim is not None and len(self._sources) <= 1)
@@ -678,11 +713,12 @@ class TestDataPage(QWidget):
 
     def _fill_x_units(self, kind: str, unit: str | None) -> None:
         self.x_unit.clear()
-        self.x_unit.addItems(X_UNITS.get(kind, ()))
+        for u in X_UNITS.get(kind, ()):
+            self.x_unit.addItem(UNIT_KO.get(u, u), u)
         if unit:
-            if self.x_unit.findText(unit) < 0:
-                self.x_unit.addItem(unit)
-            self.x_unit.setCurrentText(unit)
+            if self.x_unit.findData(unit) < 0:
+                self.x_unit.addItem(unit, unit)
+            self.x_unit.setCurrentIndex(self.x_unit.findData(unit))
 
     def _kind_changed(self) -> None:
         self._fill_x_units(str(self.x_kind.currentData()), None)
@@ -720,12 +756,14 @@ class TestDataPage(QWidget):
             tr = pv.trim
             end = self.end_spin.value()
             kind = pv.mapping.x_kind if pv.mapping is not None else "displacement"
-            fail = tr.failure_index if end >= tr.recommended_end_index else None
+            impact = self._impact_case()
+            fail = tr.failure_index if end >= tr.recommended_end_index and not impact else None
             draw_trim_preview(self.figure, pv.x, pv.y, end, tr.recommended_end_index, fail, kind,
                               f"미리보기(미등록) · {name} → {cid}", self._registered)
             obs = {True: "관측됨", False: "없음", None: "판정 불가"}[tr.failure_observed]
             self.trim_label.setText(f"원본 {tr.n_raw}점 · 추천 끝점 {tr.recommended_end_index} · 선택 {end} "
-                                    f"(잘림 {tr.n_raw - 1 - end}점) · 파손(추천 끝점 기준) {obs}")
+                                    f"(잘림 {tr.n_raw - 1 - end}점)"
+                                    + ("" if impact else f" · 파손(추천 끝점 기준) {obs}"))
         self.canvas.draw_idle()
 
     def _confirm_replace(self, cid: str, n_old: int) -> bool:
@@ -777,8 +815,8 @@ class TestDataPage(QWidget):
         how = (f"추가(기존 {n_old}개 + 새 {len(self._sources) if many else 1}개)" if append and n_old else
                f"교체(기존 {n_old}개)" if n_old else
                f"새 시험 데이터로 등록({owner}와 공유하던 데이터에서 분리)" if owner else "등록")
-        self.message.setText(f"{how} 완료: {cid} ← 시험 데이터 {obs.dataset_id[:16]} · {ends} · 파손 관측 "
-                             f"{'예' if obs.failure_observed else '아니오'}"
+        failed = "" if self._impact_case() else f" · 파손 관측 {'예' if obs.failure_observed else '아니오'}"
+        self.message.setText(f"{how} 완료: {cid} ← 시험 데이터 {obs.dataset_id[:16]} · {ends}{failed}"
                              + ("" if gap or end_t is None else f" · 해석 종료 시간 {end_t:.4g} s")
                              + (" · [산포 분석] 탭에서 대표 커브를 만들 수 있습니다." if many else "")
                              + "".join(f"\n⚠ {n}" for n in notes))

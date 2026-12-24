@@ -228,8 +228,8 @@ TAPE_IMPACT = TestKind(
     curve_label="테이프 F–t", fit_keys=(("coh_t0", "coh_g1c", "coh_t1", "coh_g1c_inf"), ()),
     objective="tape_impact_v1", gate_profile="tape_impact_qualification_v1", role_metric="peak_force",
     input_panel="tape_impact", recipe_link="tape_impact", mass_scaling=True, rate_by_stage=True,
-    data_note="첫 충격이 끝난 곳까지만 자른 하중–시간 곡선을 넣으세요. 창판이 떨어져 부딪힌 뒤의 하중은 빼세요. 때리기 전 하중이 0이 되게 "
-              "영점을 맞추고, 점 간격은 5 µs 이하(권장 1 µs)로 하세요. 때리기 전 구간은 남겨 두세요(시작점을 찾은 뒤 자동으로 뺍니다)",
+    data_note="첫 충격이 끝난 곳까지만 자른 하중–시간 곡선을 넣으세요. 때리기 전 하중은 0이 되게 맞추고, 점 간격은 5 µs 이하(권장 1 µs)로 "
+              "하세요.",
     impact_record=True,
     unseen_keys=("coh_s0", "coh_g2c", "coh_s1", "coh_g2c_inf"),
     unseen_reason="테이프를 두께 방향으로만 당기는 시험이라 전단 값은 찾을 수 없습니다 — 후보에서 빼세요(정적 전단 값은 테이프 "

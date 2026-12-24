@@ -19,4 +19,5 @@ class AppLike(Protocol):
     scatter: Any                # 단계 10: ScatterService(반복 시험 산포 분석), 없을 수 있음(None)
     verify: Any                 # 단계 19: VerifyService(가상검증 설정·미리보기·제출·격자·결과), 없을 수 있음(None)
     recipe_links: Any           # RecipeLinkService(시험 레시피 연결 공통: 재확정 상태·새 케이스 연결), 없을 수 있음(None)
+    project_files: Any          # 프로젝트 파일 읽기·쓰기(검증 케이스의 시험 데이터를 다시 읽는다)
     knowledge: Any              # 단계 22 K1: KnowledgeService(재료 분류·물리 타당성), 없을 수 있음(None)

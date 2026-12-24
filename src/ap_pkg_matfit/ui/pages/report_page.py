@@ -42,6 +42,9 @@ REGISTER_DONE = ("재료카드 라이브러리에 등록: {names} — 2. 모델 
                  "있습니다.")
 REGISTER_BUSY = "등록하는 중…"
 REGISTER_EXISTING = " (이미 있음)"     # 같은 내용의 카드가 다른 출처(가져오기·다른 실행)로 이미 있음: 처음 값 유지
+VALIDATION_ITEM = "검증"                # 단계 고르기의 마지막 항목: 검증 케이스의 결과(있을 때만)
+ERRORS_TITLE = "지표 오차 · 단계별 최적 후보"
+REFERENCE_COLOR = "#9CA3AF"           # 점수에 안 들어간 지표의 막대
 REGISTER_OTHER_RUN = "실행 {run_id}의 등록 결과 — "   # 등록하는 동안 다른 실행을 골랐으면 결과 글 앞에(어느 실행인지)
 
 
@@ -110,7 +113,9 @@ class ReportPage(QWidget):
         self.kpi_cards = [KpiCard(m) for m in rd.FIVE_METRICS]
         self.tape_cards = [KpiCard(m) for m in rd.TAPE_METRICS]     # 테이프 정적 단계면 다섯 카드 대신 보인다
         self.fast_cards = [KpiCard(m) for m in rd.FAST_METRICS]     # 테이프 고속 단계면 이 카드가 보인다
-        self._tape_rows: list | None = None
+        self._rows: list = []                   # 지금 실행의 지표 행(피팅 단계)
+        self._tape = False                      # 테이프 실행인가(지표 카드 묶음이 다르다)
+        self._validation: rd.ValidationView | None = None
         self.tape_warning = QLabel("")          # 테이프 실행의 최적 후보 해석에 붙은 표시(운동 에너지 등)
         self.tape_warning.setWordWrap(True)
         theme.set_tone(self.tape_warning, "warning")
@@ -197,7 +202,8 @@ class ReportPage(QWidget):
         self.overlay.head.insertWidget(2, lab)
         self.overlay.head.insertWidget(3, self.stage_combo)
         ol.addWidget(self.overlay, 1)
-        er_card, el = theme.card("지표 오차 · 단계별 최적 후보", spacing=6)
+        er_card, el = theme.card(ERRORS_TITLE, spacing=6)
+        self.errors_title = er_card.findChild(QLabel, "cardTitle")
         el.addWidget(self.canvas, 1)
         charts = QSplitter(Qt.Horizontal)
         charts.setChildrenCollapsible(False)
@@ -225,8 +231,8 @@ class ReportPage(QWidget):
         self.reject_btn.clicked.connect(lambda: self.decide("rejected"))
         self.publish_btn.clicked.connect(self.publish)
         self.register_btn.clicked.connect(self.register_cards)
-        self.stage_combo.activated.connect(lambda _i: (self._show_tape_cards(), self._draw_overlay()))
-        self.overlay.case_combo.activated.connect(lambda _i: self._draw_overlay())
+        self.stage_combo.activated.connect(lambda _i: self._show_stage())
+        self.overlay.case_combo.activated.connect(lambda _i: (self._draw_overlay(), self._show_cards()))
         self.refresh_runs()
 
     def showEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
@@ -276,6 +282,7 @@ class ReportPage(QWidget):
             self.path_label.setText("-")
             self._show_plausibility(None)
             self._set_buttons(None, None)
+            self._rows, self._tape, self._validation = [], False, None
             self._plot([])
             self._draw_overlay()
             return
@@ -311,36 +318,53 @@ class ReportPage(QWidget):
         tape = rd.is_tape_run(self._plan) or any(map(rd.is_fast_stage, (self._plan or {}).get("stages", [])))
         if tape:
             rows = rd.tape_rows(rows, rd.best_ids(self._app.project_root, rid, self._plan))
-        self._plot(rows, tape)
-        self._tape_rows = rows if tape else None
-        ks = {} if tape else {k.metric: k for k in rd.kpis(rows)}
-        for card in self.kpi_cards:
-            card.setVisible(not tape)
-            card.set_kpi(ks.get(card.metric_key))
+        self._rows, self._tape = rd.mark_reference(rows, self._plan), tape
+        self._validation = rd.validation_view(self._app.project_root, rid, self._plan, self._app.project_files)
         self.tape_warning.setText(rd.tape_warnings(self._app.project_root, rid, self._plan, rows) if tape else "")
         self.tape_warning.setVisible(bool(self.tape_warning.text()))
         cur = self.stage_combo.currentText()
         self.stage_combo.clear()
         for st in (self._plan or {}).get("stages", []):
             if st.get("kind") == "fit":
-                self.stage_combo.addItem(str(st.get("stage_id")))
+                self.stage_combo.addItem(str(st.get("stage_id")), str(st.get("stage_id")))
+        if self._validation is not None:
+            self.stage_combo.addItem(VALIDATION_ITEM, self._validation.stage_id)
         if cur:
             self.stage_combo.setCurrentText(cur)
-        self._show_tape_cards()
-        self._draw_overlay()
+        self._show_stage()
         self._show_ranks()
 
-    def _show_tape_cards(self) -> None:
-        """테이프 실행의 지표 카드: 고른 단계가 정적이면 정적 지표, 고속이면 충격 지표."""
-        rows, stages = self._tape_rows, (self._plan or {}).get("stages", [])
-        impact = {str(st.get("stage_id")) for st in stages if rd.is_fast_stage(st)}
-        fast = rows is not None and self.stage_combo.currentText() in impact
-        for cards, on in ((self.tape_cards, rows is not None and not fast), (self.fast_cards, fast)):
-            ks = {k.metric: k for k in rd.tape_kpis([r for r in rows if (r.get("stage_id") in impact) == fast],
-                                                    [c.metric_key for c in cards])} if on else {}
+    def _show_stage(self) -> None:
+        """고른 단계(또는 '검증')의 겹친 곡선·지표 카드·지표 오차."""
+        self._draw_overlay()
+        self._show_cards()
+        v = self._picked_validation()
+        self.errors_title.setText("지표 오차 · 검증 케이스" if v is not None else ERRORS_TITLE)
+        self._plot(v.rows if v is not None else self._rows, self._tape)
+
+    def _picked_validation(self) -> rd.ValidationView | None:
+        v = self._validation
+        return v if v is not None and self.stage_combo.currentText() == VALIDATION_ITEM else None
+
+    def _show_cards(self) -> None:
+        """지표 카드: 굽힘·소형충격 실행은 다섯 지표, 테이프 실행은 고른 단계가 정적이면 정적 지표, 고속이면 충격 지표. '검증'이면 고른
+        케이스와 같은 시험의 검증 케이스만으로, 그 시험이 재는 지표를 보인다."""
+        v = self._picked_validation()
+        if v is not None:
+            test = v.tests.get(self.overlay.case(), "")
+            rows = [r for r in v.rows if v.tests[r["case_id"]] == test]
+            on = rd.metric_group(test)
+        else:
+            impact = {str(st.get("stage_id")) for st in (self._plan or {}).get("stages", []) if rd.is_fast_stage(st)}
+            fast = self._tape and self.stage_combo.currentText() in impact
+            rows = [r for r in self._rows if not self._tape or (r.get("stage_id") in impact) == fast]
+            on = rd.FAST_METRICS if fast else rd.TAPE_METRICS if self._tape else rd.FIVE_METRICS
+        ks = {k.metric: k for k in (rd.kpis(rows) if on is rd.FIVE_METRICS else rd.tape_kpis(rows, on))}
+        for cards, names in ((self.kpi_cards, rd.FIVE_METRICS), (self.tape_cards, rd.TAPE_METRICS),
+                             (self.fast_cards, rd.FAST_METRICS)):
             for card in cards:
-                card.setVisible(on)
-                card.set_kpi(ks.get(card.metric_key))
+                card.setVisible(names is on)
+                card.set_kpi(ks.get(card.metric_key) if names is on else None)
 
     def _show_plausibility(self, rid: str | None) -> None:
         """승인 칸 위 요약 한 줄 + 사유 필수 표시(주의 이상)."""
@@ -406,7 +430,7 @@ class ReportPage(QWidget):
         self.register_btn.setToolTip(self._register_why or REGISTER_TIP)
 
     def _plot(self, rows: list[dict[str, str]], tape: bool = False) -> None:
-        """단계별 최적 후보의 지표 오차: 가로 막대(라벨 겹침 없음), 5%·10% 기준선."""
+        """단계별 최적 후보(또는 검증 케이스)의 지표 오차: 가로 막대(라벨 겹침 없음), 5%·10% 기준선. 점수에 안 들어간 지표는 회색 "참고"."""
         self.figure.clear()
         data = best_candidate_errors(rows)
         ax = self.figure.add_subplot(111)
@@ -417,8 +441,11 @@ class ReportPage(QWidget):
         theme.style_axes(ax, grid_axis="x")
         stages = sorted({st for st, _, _ in data})
         names = rd.METRIC_KO if tape else {}
-        labels = [f"{lab.partition(':')[0]} · {names.get(lab.partition(':')[2], lab.partition(':')[2])}" for _, lab, _ in data]
-        colors = [theme.CHART_COLORS[stages.index(st) % len(theme.CHART_COLORS)] for st, _, _ in data]
+        ref = {(r.get("stage_id"), f"{r.get('case_id')}:{r.get('metric')}") for r in rows if r.get("reference")}
+        labels = [f"{lab.partition(':')[0]} · {names.get(lab.partition(':')[2], lab.partition(':')[2])}"
+                  + ("(참고)" if (st, lab) in ref else "") for st, lab, _ in data]
+        colors = [REFERENCE_COLOR if (st, lab) in ref else theme.CHART_COLORS[stages.index(st) % len(theme.CHART_COLORS)]
+                  for st, lab, _ in data]
         errs = [abs(e) for _, _, e in data]
         ys = list(range(len(data)))[::-1]
         ax.barh(ys, errs, color=colors, height=0.62)
@@ -434,19 +461,22 @@ class ReportPage(QWidget):
         ax.set_xlabel("상대 오차 |%|  (점선: 5%·10% 기준)")
         from matplotlib.patches import Patch
 
-        ax.legend(handles=[Patch(color=theme.CHART_COLORS[i % len(theme.CHART_COLORS)], label=st)
-                           for i, st in enumerate(stages)], loc="lower right")
+        shown = {self._validation.stage_id: VALIDATION_ITEM} if self._validation is not None else {}
+        ax.legend(handles=[Patch(color=theme.CHART_COLORS[i % len(theme.CHART_COLORS)], label=shown.get(st, st))
+                           for i, st in enumerate(stages)]
+                  + ([Patch(color=REFERENCE_COLOR, label="참고(점수에 안 들어감)")] if ref else []), loc="lower right")
         self.canvas.draw_idle()
 
     def _draw_overlay(self) -> None:
-        stage = rd.plan_stage(self._plan, self.stage_combo.currentText()) if self.run_id else None
+        stage = rd.plan_stage(self._plan, str(self.stage_combo.currentData())) if self.run_id else None
         if stage is None or self.run_id is None:
             self.overlay.set_cases([])
             self.overlay.draw(None, {}, None, None, "실행을 선택하면 최적 후보 곡선이 표시됩니다.")
             return
         root = self._app.project_root
         try:
-            curves = rd.best_curves(root, self.run_id, stage)
+            v = self._picked_validation()
+            curves = v.curves if v is not None else rd.best_curves(root, self.run_id, stage)
             obs = rd.stage_observations(root, stage)
         except Exception:  # noqa: BLE001
             curves, obs = {}, {}
@@ -463,15 +493,16 @@ class ReportPage(QWidget):
             self.rank_badge.setText("-")
             theme.set_badge(self.rank_badge, "neutral")
             return
-        lines, bad = [], 0
+        lines, bad, pairs = [], 0, 0
         for r in ranks:
             inv = int(r.get("inversions", 0))
             bad += inv
+            pairs += int(r.get("comparable_pairs", 0))
             lines.append(f"{r.get('set_id')}: 비교한 쌍 {r.get('comparable_pairs', 0)} · 순서 뒤바뀜 {inv} · "
                          f"같음 {r.get('ties', 0)} · 판정 못 함 {r.get('undetermined', 0)}")
         self.rank_label.setText("\n".join(lines))
-        self.rank_badge.setText("순위 일치" if bad == 0 else f"순서 뒤바뀜 {bad}")
-        theme.set_badge(self.rank_badge, "success" if bad == 0 else "danger")
+        self.rank_badge.setText("비교 못 함" if pairs == 0 else "순위 일치" if bad == 0 else f"순서 뒤바뀜 {bad}")
+        theme.set_badge(self.rank_badge, "neutral" if pairs == 0 else "success" if bad == 0 else "danger")
 
     # ---- 동작
     def open_report(self) -> None:

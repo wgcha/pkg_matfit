@@ -48,7 +48,7 @@ LOAD_HINT = ("속도는 팁이 때리는 속도이고 질량은 떨어지는 쪽
              "DT2MS로, 음수면 mass scaling이 걸립니다(비우면 쓰지 않음).")
 PANEL_MIN_HEIGHT = 900          # 낮은 창에서도 지그 칸 여러 줄과 도식이 함께 보이게
 LEFT_WIDTH = 705                # 왼쪽 카드의 최소 폭: 1280 폭 창에서 시험기 표의 역할 칸과 지그 칸 세 줄이 잘리지 않게
-LOAD_CAPS = {0: 104, 1: 120, 2: 112, 3: 72, 4: 60, 5: 96}    # 하중 표의 열 폭 상한(케이스 · 조건 · 시편 · 속도 · 질량 · 종료 시간)
+LOAD_CAPS = {0: 104, 1: 120, 2: 112, 3: 72, 4: 60, 5: 96}    # 하중 표의 열 폭 상한(케이스는 남는 폭만큼 더 넓힌다)
 ESTIMATE_MS = 250
 NO_ESTIMATE = "어림할 수 없습니다"
 _MESH = "mesh.metal_size_mm"
@@ -94,7 +94,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
         self.add_form_tab(TapeImpactEditor())
         self.add_flow_tabs()
         self.loads.hint.setText(LOAD_HINT)
-        self.loads.table.set_caps(LOAD_CAPS)
+        self.loads.table.set_caps(LOAD_CAPS, grow=0)
         self.estimate_label, self.estimate_warning = QLabel(""), QLabel("")
         lay = self.loads.layout()
         for lab in (self.estimate_label, self.estimate_warning):
