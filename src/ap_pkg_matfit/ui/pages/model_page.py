@@ -7,7 +7,7 @@
 
 시험 탭 목록·이름 = `TEST_KINDS.model_tabs`, 탭 내용 = 그 탭 시험의 `TestKind.input_panel`로 고른 패널
 (`PANEL_FACTORIES`): "jig" = 공용 지그 패널(`JigTestPanel`: 3점굽힘, 새 인장·압축 …), "chit" = 소형충격 시험기
-패널(`ChitPanel`), "tape" = 테이프 정적 패널(`TapePanel`). 모든 시험 패널은 2단계 공통 틀(`TestPanelFrame`)을 쓴다: 단계 표시줄 ① PKG → ② 미리보기·검사 →
+패널(`ChitPanel`), "tape" = 테이프 정적 패널(`TapePanel`), "tape_impact" = 테이프 고속 패널(`TapeImpactPanel`). 모든 시험 패널은 2단계 공통 틀(`TestPanelFrame`)을 쓴다: 단계 표시줄 ① PKG → ② 미리보기·검사 →
 ③ 시험 레시피 확정, 같은 하위 탭 순서·버튼·상태 배지·3D 미리보기·메쉬 검사. 새 시험이 "jig"이면 이 파일을
 고치지 않는다(docs/contracts/test-kind.md §6). 이 페이지는 시험 키로 분기하지 않고 패널에 `PanelContext`
 (① PKG 상태·PKG 저장·다시 읽기)를 준다.
@@ -25,20 +25,21 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QHBoxLayout, QLabel, QLi
 
 from ap_pkg_matfit.application.project_service import material_modes_in_use
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
-from ap_pkg_matfit.domain.geometry import TAPE_TESTS, is_imported, is_layered, is_tape
+from ap_pkg_matfit.domain.geometry import FRAME_TESTS, TAPE_TESTS, is_imported, is_layered, is_tape
 from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
-from ap_pkg_matfit.ui.pages.coupon_editor import CouponEditor, CouponPreview
+from ap_pkg_matfit.ui.pages.coupon_editor import FRAME, CouponEditor, CouponPreview
 from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo, CardPickDialog, card_fail_text
 from ap_pkg_matfit.ui.pages.material_table import CARD_MODE_TIP, MaterialTable
 from ap_pkg_matfit.ui.pages.method_panel import jig_test_panel
 from ap_pkg_matfit.ui.pages.model_editors import PKG_ID_TIP, PackageEditor, check_package_id, issue_summary
 from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
+from ap_pkg_matfit.ui.pages.tape_impact_panel import TapeImpactPanel
 from ap_pkg_matfit.ui.pages.tape_panel import TapePanel
 from ap_pkg_matfit.ui.pages.test_panel import PanelContext, say
 from ap_pkg_matfit.ui.pages.test_tabs import TestTabs
@@ -51,11 +52,13 @@ PANEL_FACTORIES: dict[str, Callable[[PanelContext], QWidget]] = {
     "jig": jig_test_panel,
     "chit": lambda ctx: ChitPanel(ctx.app, ctx),
     "tape": TapePanel,
+    "tape_impact": TapeImpactPanel,
 }
 
 
 SIDES = {"pkg": "PKG", "tape": "테이프 시편"}      # 시편 설계 탭의 두 쪽
 TAPE_HINT = "판 두 장 사이에 테이프를 붙인 시편의 치수와 재료를 정합니다."
+FRAME_HINT = "창판에 사각 테두리 테이프를 붙인 시편의 치수와 재료를 정합니다."
 
 
 def _pending_panel(label: str) -> QWidget:
@@ -77,7 +80,7 @@ def panel_kind(kinds: tuple[TestKind, ...]) -> str:
 
 def tab_side(kinds: Iterable[TestKind]) -> str:
     """시험 탭이 쓰는 시편 설계 탭의 쪽(`SIDES`): 테이프 시편만 받는 시험이면 "tape"."""
-    return "tape" if {k.test_id for k in kinds} <= set(TAPE_TESTS) else "pkg"
+    return "tape" if {k.test_id for k in kinds} <= {*TAPE_TESTS, *FRAME_TESTS} else "pkg"
 
 
 def _same_geometry(a: Any, b: Any) -> bool:
@@ -180,7 +183,7 @@ class ModelPage(QWidget):
         self.kind_combo = QComboBox()
         self.kind_combo.addItem("파라미터 적층(층 두께·재료)", "layered")
         self.kind_combo.addItem("상세 모델 가져오기(패키지 .k)", "imported")
-        self.kind_combo.addItem("테이프 시편(DCB·ENF)", "tape")      # 고르면 테이프 쪽을 연다(값은 앞의 것으로 되돌림)
+        self.kind_combo.addItem("테이프 시편(DCB·ENF·듀폰)", "tape")      # 고르면 테이프 쪽을 연다(값은 앞의 것으로 되돌림)
         self._kind = "layered"
         self.import_panel = PackageImportPanel(app)
         self.pkg_stack = QStackedWidget()
@@ -331,6 +334,14 @@ class ModelPage(QWidget):
             self.tab_index[key] = self.sub_tabs.addTab(widget, label)
         self.import_panel.on_changed = lambda: (self._each("packages_changed"), self.refresh_materials(),
                                                 self._fill_pkg_combo())
+        # 시험기를 쓰는 탭이 둘 이상이면 같은 시험기 파일을 고친다: 패널 → 마지막으로 읽은 시험기 설정
+        rig_panels = [p for p in self.test_panels.values() if hasattr(p, "rig_box")]
+        self._rigs_seen: dict[QWidget, Any] = dict.fromkeys(rig_panels) if len(rig_panels) > 1 else {}
+        for p in self._rigs_seen:
+            for signal in (p.rig_box.saved, p.rig_box.imported):
+                signal.connect(lambda panel=p: self._rigs_changed(panel))
+            self._rigs_seen[p] = self._rig_configs()
+        self.sub_tabs.currentChanged.connect(lambda _i: self._sync_rigs())
         # 프로젝트에 든 시험 탭만 보이고, 없는 시험은 탭 줄 끝 [+ 시험]으로 켠다(reload_project가 맞춘다)
         self.test_tabs = TestTabs(self.sub_tabs, app.project_service, self.tab_index)
         lay = theme.page_layout(self)
@@ -359,6 +370,29 @@ class ModelPage(QWidget):
         return [getattr(p, method)() for key, p in self.test_panels.items()
                 if hasattr(p, method) and side in ("", self._side_of[key])]
 
+    # ---- 시험기를 함께 쓰는 탭(소형충격·테이프 고속)
+    def _rig_configs(self) -> Any:
+        """시험기마다의 지금 설정(읽지 못하면 None)."""
+        try:
+            return tuple((r.model.rig_id, r.config) for r in self._app.rigs.list())
+        except Exception:  # noqa: BLE001 - 읽지 못한 까닭은 시험기 칸이 보인다
+            return None
+
+    def _rigs_changed(self, panel: QWidget) -> None:
+        """이 탭에서 시험기를 저장했거나 새로 등록했다(이 탭은 이미 새 값이다)."""
+        self._rigs_seen[panel] = self._rig_configs()
+        self._sync_rigs()
+
+    def _sync_rigs(self) -> None:
+        """지금 보는 탭이 마지막으로 읽은 뒤 시험기가 바뀌었으면(다른 탭, 라이브러리에서 불러오기) 시험기 칸과 확정 상태를 다시
+        읽는다. 고른 시험기와 고치던 칸은 그대로 둔다."""
+        panel: Any = self.sub_tabs.currentWidget()
+        if panel not in self._rigs_seen or (now := self._rig_configs()) == self._rigs_seen[panel]:
+            return
+        self._rigs_seen[panel] = now
+        panel.rig_box.reload(show=panel.tabs.currentIndex() == panel.tab_index("rig"))
+        panel.packages_changed()
+
     def run_panels(self) -> list[Any]:
         """시험 패널의 실행 진행 위젯(창이 실행 이벤트를 나눠 준다)."""
         return [rp for p in self.test_panels.values() for rp in getattr(p, "run_panels", lambda: [])()]
@@ -381,7 +415,7 @@ class ModelPage(QWidget):
             b.setVisible(both)
             b.setChecked(key == self._side)
         self.card_title.setText("시편 설계" if both else SIDES[self._side])
-        self.card_hint.setText(TAPE_HINT if tape else self._pkg_hint)
+        self.card_hint.setText(self._pkg_hint if not tape else FRAME_HINT if self.coupon_editor.is_frame else TAPE_HINT)
         for w in self._pkg_only:
             w.setVisible(not tape)
         self.coupon_editor.setVisible(tape)
@@ -404,15 +438,18 @@ class ModelPage(QWidget):
         return ok
 
     def _open_design(self, side: str, panel: Any = None) -> None:
-        """시험 패널에서 시편 설계 탭으로: 그 시험이 쓰는 쪽을 연다. 테이프면 패널에 보이던 시편을 연다(저장 안 한 편집이
-        있으면 고치던 시편 그대로)."""
+        """시험 패널에서 시편 설계 탭으로: 그 시험이 쓰는 쪽을 연다. 테이프면 패널에 보이던 시편을, 없으면 그 시험이 쓰는 시편
+        종류를 연다(저장 안 한 편집이 있으면 고치던 시편 그대로)."""
         self.sub_tabs.setCurrentIndex(self.pkg_tab_index)
         if not self.show_side(side) or side != "tape" or self.unsaved_package():
             return
         coupon = self._app.project_service.load().package(getattr(panel, "shown_package", None) or "")
-        if coupon is not None and coupon.tape is not None:
-            self.coupon_editor.select_kind(coupon.tape.kind)
+        kinds = getattr(panel, "design_kinds", ())
+        if coupon is not None and is_tape(coupon):
+            self.coupon_editor.select_kind(coupon.tape.kind if coupon.tape is not None else FRAME)
             self.coupon_editor.select_coupon(coupon.package_id)
+        elif kinds and self.coupon_editor.kind not in kinds:
+            self.coupon_editor.select_kind(kinds[0])
 
     def _coupon_opened(self) -> None:
         """다른 시편을 열었거나 시편을 만들고 지웠다(바로 저장): 재료 표와 그림, 테이프 시험의 대상 시편까지 다시 읽는다."""

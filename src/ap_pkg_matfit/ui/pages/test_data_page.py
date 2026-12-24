@@ -19,11 +19,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
                                QStyleOptionViewItem, QTableWidgetItem, QTabWidget, QWidget)
 
 from ap_pkg_matfit.application.curve_table import TableMapping
-from ap_pkg_matfit.application.tape_fit import KIND_TEXT
-from ap_pkg_matfit.domain.geometry import TAPE_TESTS
+from ap_pkg_matfit.domain.geometry import TAPE_TESTS, is_tape
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
+from ap_pkg_matfit.ui.pages.combo_tabs import package_makeup
 from ap_pkg_matfit.ui.pages.recipe_steps import case_status, combo_target, needs_confirm, stale_cases, status_display
 from ap_pkg_matfit.ui.pages.scatter_panel import ScatterPanel
 from ap_pkg_matfit.ui.pages.test_panel import FitTable
@@ -349,7 +349,7 @@ class TestDataPage(QWidget):
         try:
             m = self._app.project_service.load()
             cases = m.cases
-            kinds = {p.package_id: KIND_TEXT.get(p.tape.kind, p.tape.kind) for p in m.packages if p.tape is not None}
+            kinds = {p.package_id: package_makeup(p) for p in m.packages if is_tape(p)}
             coupons = {s.specimen_id: f"시편 {s.package_id} ({kinds[s.package_id]})" for s in m.specimens if s.package_id in kinds}
         except Exception as e:  # noqa: BLE001
             self.case_message.setText(describe_error(e))
