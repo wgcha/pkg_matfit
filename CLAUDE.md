@@ -23,6 +23,17 @@
    종료 코드 0 = 전부 통과, 1 = 실패 있음, 2 = 아직 도는 중. 실패하면 그 시험만 로컬에서 다시 돌려 고치고 다시 푸시한다.
 4. PR을 지켜볼 때는 반복 조회(sleep·폴링) 대신 PR 알림을 받고, 알림이 오면 `ci_report.py`를 한 번 실행한다.
 
+## GitHub 검증을 쓸 수 없는 PC(사내 등)
+
+앱 실행·설치(install.bat)·업데이트는 GitHub 검증과 관계없다. 사내에서는 main에 들어간(검증을 통과한) 코드를 `git pull`로 받으면 된다.
+그 PC에서 코드를 직접 고칠 때는 같은 검사를 인터넷·gh 없이 로컬로 돌린다. 실패한 시험 id와 한 줄 이유만 찍고, 전체 로그는 `.pytest_tmp/local_check/`에 남는다.
+```bat
+.venv\Scripts\python tools\ci\local_check.py --quick        :: 문법 + unit (몇 분)
+.venv\Scripts\python tools\ci\local_check.py                :: 문법 + unit·integration·ui 전체
+.venv\Scripts\python tools\ci\local_check.py tests\unit\test_user_settings.py   :: 고른 파일만
+```
+pytest가 없으면 `.venv\Scripts\python -m pip install -e ".[dev]" pytest-xdist`(사내 pip 미러). 종료 코드 0 = 통과, 1 = 실패, 2 = 준비 안 됨.
+
 ## CI 구성 (`.github/workflows/`)
 
 | 작업 | 언제 | 내용 |
