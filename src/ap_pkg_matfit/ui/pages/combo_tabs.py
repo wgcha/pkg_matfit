@@ -438,14 +438,15 @@ class ComboLinkState:
             out.append(p.package_id)
         return tuple(out)
 
-    def aim(self, package: Any) -> list[str]:
+    def aim(self, package: Any) -> tuple[list[str], list[Exception]]:
         """새로 저장한 PKG·시편을, 대상이 하나도 없는 이 탭의 시험 레시피에 켠다(시험 레시피를 먼저 만들었을 때). 대상이 이미
-        있으면 건드리지 않는다. 반환 = 켠 시험 레시피."""
+        있으면 건드리지 않는다. 반환 = (켠 시험 레시피, 켜지 못한 까닭). 하나가 실패해도 나머지는 계속한다."""
         if not self.takes(package):  # type: ignore[attr-defined]
-            return []
+            return [], []
         app, kind = self._app, self.link_kind  # type: ignore[attr-defined]
         ps, links = app.project_service, app.recipe_links
-        done = []
+        done: list[str] = []
+        failed: list[Exception] = []
         with ps.hold_lock():
             known = [p for p in ps.load().packages if self.takes(p)]  # type: ignore[attr-defined]
             for mid in links.service(kind).methods():
@@ -455,9 +456,13 @@ class ComboLinkState:
                     continue
                 targets = self.valid_targets(mid, [package])
                 if targets and not cm.keep_known({mid: now}, (), known)[0][mid].applies_to:
-                    links.set_applies_to(kind, mid, targets)
-                    done.append(mid)
-        return done
+                    try:
+                        links.set_applies_to(kind, mid, targets)
+                    except Exception as e:  # noqa: BLE001 - 예: 지운 PKG의 케이스가 남아 그 대상을 뺄 수 없다
+                        failed.append(e)
+                    else:
+                        done.append(mid)
+        return done, failed
 
     def pending_links(self, statuses: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
         """PKG → 확정인데 연결 안 된 케이스(`statuses` = PKG → ComboStatus, 이 방법 행)."""

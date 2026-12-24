@@ -434,6 +434,9 @@ class MainWindow(QMainWindow):
         """저장 안 한 편집(2. 모델의 PKG·시편과 시험 레시피, 4. 해석 계획)이 있으면 한 번 묻는다. 떠나도 되면 True. 취소했거나
         저장하지 못하면 False이고, 저장하지 못한 화면을 보인다. '버림'은 편집을 지우지 않는다(다른 프로젝트를 열지 못하면
         이 창을 계속 쓴다)."""
+        typing = self.focusWidget()
+        if typing is not None:          # 치던 칸을 끝내 그 값도 편집으로 센다(제목 줄의 ×는 초점을 옮기지 않는다)
+            typing.clearFocus()
         edits = [(key, what, save) for key in ("model", "stage") for what, save in self.pages[key].unsaved_edits()]
         if not edits:
             return True
