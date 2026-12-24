@@ -49,7 +49,7 @@
   51  테이프 고속(단계 28, 1280×720과 1600×900(_wide), 가로 스크롤 없음 단정, 템플릿 tape_static_fast의 예시 값·합성 데이터·Mock):
       51a 듀폰 프레임 시편, 51b 재료 표의 속도 열, 51c [초기값 추정] 창, 51d 시험기, 51e 지그·치수(원형 구멍 지름을 누름),
       51f 사각 구멍, 51g 케이스별 하중과 어림 줄, 51h 대상 시편 3D, 51i 확정 현황, 51j 3번 탭의 데이터, 51k 4 › 두 단계 계획,
-      51l 피팅 변수 창, 51m 5번 탭(두 단계를 마친 실행), 51n 6번 탭 결과, 51o 시험 레시피 불러오기 창
+      51l 피팅 변수 창, 51m 5번 탭(두 단계를 마친 실행), 51n 6번 탭 결과(고속 단계), 51o 시험 레시피 불러오기 창
 환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만,
 =pkgimport 이면 11 장면만, =blocks 이면 31 장면만, =friction 이면 32 장면만, =recipe-split 이면 33 장면만,
 =verify 이면 47 장면만, =coupon 이면 48 장면만, =tape 이면 49 장면만, =tape-fit 이면 50 장면만,
@@ -1584,6 +1584,8 @@ def tape_impact_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
         win.tabs.setCurrentWidget(report)
         report.set_run(rid)
         report.path_label.setText(rf"D:\projects\demo\runs\{rid}\publish\report.html")        # 공개 캡처: 예시 경로
+        report.stage_combo.setCurrentIndex(1)                          # 고속 단계의 지표와 곡선
+        report.stage_combo.activated.emit(1)
         snap("51n_results")
 
         win.tabs.setCurrentWidget(mp)

@@ -117,7 +117,6 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
         applies.insertWidget(1, self._empty_row)
 
         self.set_diagram(TapeImpactDiagram())
-        self.setMinimumHeight(PANEL_MIN_HEIGHT)
         self.split.widget(0).setMinimumWidth(LEFT_WIDTH)
         self.rig_box.saved.connect(self._rig_saved)
         self.rig_box.imported.connect(self._rig_imported)
@@ -126,6 +125,15 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
             signal.connect(self._estimate_timer.start)
         self.rig_box.reload()
         self.start_flow()
+
+    # 탭 묶음의 높이는 숨은 탭의 최소 높이도 따른다: 이 탭이 보일 때만 높여 다른 시험의 화면이 길어지지 않게 한다
+    def showEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
+        self.setMinimumHeight(PANEL_MIN_HEIGHT)
+        super().showEvent(event)
+
+    def hideEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
+        self.setMinimumHeight(0)
+        super().hideEvent(event)
 
     # ================================================================ 시험기(`RigBox`에 주는 것)
     def _run_rig_task(self, what: str, fn: Callable[[], Any], done: Callable[[Any], None]) -> bool:

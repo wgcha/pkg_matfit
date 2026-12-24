@@ -41,6 +41,7 @@ def _shown(page):
 
 def test_a_package_project_can_add_the_test(project, make_window, caplog):
     mp = make_window(project.app()).pages["model"]
+    assert mp.test_panels["tape_impact"].minimumHeight() == 0                      # 숨은 탭이 다른 시험의 화면을 늘리지 않는다
     action = next(a for a in mp.test_tabs.menu.actions() if a.text() == "테이프 고속")
     with caplog.at_level(logging.WARNING):
         action.trigger()
