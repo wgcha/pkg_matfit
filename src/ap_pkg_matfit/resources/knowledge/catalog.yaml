@@ -65,14 +65,14 @@ families:
         limit: [1.0, 10000]
         limit_basis: rule
         src: [matweb_emc_overview, elmahdy2022_rtm6, elmahdy2021_rtm6_silica, rule_model_bounds]
-        note: 추정, 신뢰도 낮음 — 상온 준정적 압축 항복. EMC 21등급 평균 161(최고 350) MPa, 순수 에폭시 116~146 MPa. 굽힘 강도보다 높을 수 있다
+        note: 추정, 신뢰도 낮음 — 상온 준정적 압축 항복. EMC 21등급 평균 161(최고 350) MPa, 순수 에폭시 116~146 MPa
       cs_c:
         estimate: true
         typical: 5000
         range: [1500, 20000]
         limit: [0.01, 1.0e+08]
         limit_basis: rule
-        src: [elmahdy2022_rtm6, elmahdy2021_rtm6_silica, rule_model_bounds]
+        src: [elmahdy2022_rtm6, rule_model_bounds]
         note: 추정, 신뢰도 낮음 — 순수 에폭시(RTM6) 압축 0.001~1018 /s에 맞춤(σy 110 MPa일 때, 오차 4% 안). 필러가 많은 EMC에서 잰 값은 없다
       cs_p:
         estimate: true
@@ -661,7 +661,7 @@ families:
         range: [1.0, 1.0e+06]
         limit: [0.01, 1.0e+08]
         limit_basis: rule
-        src: [liu2014_sac_jc, liang2008_sac_dynamic, yasuda2010_sac_high_rate, rule_model_bounds]
+        src: [liu2014_sac_jc, liang2008_sac_dynamic, rule_model_bounds]
         note: 추정, 신뢰도 낮음 — 문헌이 크게 갈림(약 1000 /s에서 정적의 1.2~4배). 로그 속도식 0.0713을 기준 0.001 /s로 보고 환산. 범위 = 100 /s에서 1.4~2.6배
       cs_p:
         estimate: true

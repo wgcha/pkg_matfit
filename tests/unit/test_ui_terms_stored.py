@@ -11,7 +11,7 @@ from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
 
 # 기본 참고값표의 지문. 용어 교체로는 바뀌면 안 된다(계획 해시·판정 기록에 들어간다).
 # main에서 catalog.yaml이 바뀌면 이 값도 그 커밋 값으로 바꾼다(2026-12-25: 압축 시험용 값, 단계 22 §3.11).
-BUILTIN_FINGERPRINT = "889e78baacb913958e0a98cf9c77fdc8511d5b7d039f7d31470d7a930b8a5439"
+BUILTIN_FINGERPRINT = "aaf0150c2678834f83c182fd03b177fce932b68261b917ede15da340b3f89fe4"
 
 
 def _catalog(tmp_path):
