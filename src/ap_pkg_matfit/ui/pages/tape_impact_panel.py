@@ -205,8 +205,9 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
         elif combo.currentData():
             self.rig_box.fill_drops(combo.currentData())          # 조합을 읽은 뒤라야 확정본의 보고를 찾는다
 
-    def _prepare(self, what: str) -> bool:
-        return self.rig_box.flush_interface() and super()._prepare(what)
+    def flush(self, why: str) -> bool:
+        """시험기 칸의 기다리는 저장까지 한다."""
+        return self.rig_box.flush_interface() and super().flush(why)
 
     def task_finished(self) -> None:
         super().task_finished()
@@ -217,9 +218,6 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
     # ---- 라이브러리(`RecipeLibraryActions`)
     def library_dirty(self) -> bool:
         return self.method_editor.dirty or self.rig_box.interface_pending      # 하중 편집은 시험 레시피 값이 아니다
-
-    def flush_library(self, why: str) -> bool:
-        return self.rig_box.flush_interface() and self.flush(why)
 
     def library_rigs(self) -> tuple[list[tuple[str, str]], str]:
         cb = self.rig_box.rig_combo
@@ -239,10 +237,11 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
             self.show_notice([self.notice.text(), *changed])
 
     def _step_clicked(self, step: int) -> None:
-        if step == 0 and self.method() is not None:
-            self.show_tab("jig")
+        """①은 시험 레시피가 있으면 지그·치수, 없으면 시험기 탭. ②·③은 다른 시험과 같다."""
+        if step == 1 and self.needs_design():
+            self.pkg_tab_requested.emit()
         else:
-            super()._step_clicked(step)
+            self.show_tab(("rig" if self.method() is None else "jig", "applies", "matrix")[step])
 
     # ================================================================ 3D(시험기 장면 위의 새 부품)
     def preview_summary(self, preview: Any) -> dict[str, Any]:

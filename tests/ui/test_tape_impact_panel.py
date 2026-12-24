@@ -249,7 +249,7 @@ def test_specimen_that_does_not_fit_leads_to_the_span(tab, pump):
     tp.show_tab("applies")
     assert tp.goto_issue_field()
     assert "받침 사이(40 mm)에 들어가지 않습니다" in tp.issue_guide.text() and tp.tabs.currentIndex() == tp.tab_index("jig")
-    assert tp.method_editor.fields["supports.span_mm"].selectedText()
+    assert tp.method_editor.fields["supports.span_mm"].lineEdit().selectedText()
 
 
 # ---------------------------------------------------------------- 저장하지 않은 값·다시 확정
