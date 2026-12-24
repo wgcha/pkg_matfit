@@ -170,6 +170,16 @@ def test_fit_cases_skips_validation_and_scatter_representatives():
     assert PB.fit_cases(m, "bending.3point@1", src) == ("bend_a_front", "bend_a_rear", "bend_a_front_p10")
 
 
+def test_a_fast_tape_draft_without_a_lock_takes_the_fastest_speed():
+    from dataclasses import replace
+    cases = tuple(replace(CASES[0], case_id=f"frame_{v}", test_id="tape.impact@1", load=(("velocity", 1000.0 * v),)) for v in (1, 2, 3))
+    recipe, issues = _draft(manifest=_manifest(cases), drafts=[
+        PB.StageDraft("slow", "tape.impact@1", ("frame_1",), ("tape.coh_t0",), lock_output="static_properties"),
+        PB.StageDraft("one", "tape.impact@1", (), ("tape.coh_t0",)),
+        PB.StageDraft("fast", "tape.impact@1", (), ("tape.coh_t1",), lock_from="slow.static_properties")])
+    assert issues == [] and [s["cases"] for s in recipe["stages"]] == [["frame_1"], ["frame_3"], ["frame_1", "frame_2", "frame_3"]]
+
+
 def test_recipe_yaml_matches_gui_dump_and_passes_recipe_schema():
     recipe, _ = _draft()
     text = PB.recipe_yaml(recipe)

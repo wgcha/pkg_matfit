@@ -24,10 +24,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
 
 from ap_pkg_matfit.application.dupont_fit import dupont_fit_for, speed_note
 from ap_pkg_matfit.application.fit_advisor import advisor_for
-from ap_pkg_matfit.application.plan_builder import new_plan_path, plan_head, plan_id, plan_target
+from ap_pkg_matfit.application.plan_builder import fit_cases, new_plan_path, plan_head, plan_id, plan_target
 from ap_pkg_matfit.application.recipe_combos import specimen_package
 from ap_pkg_matfit.application.run_service import RunRequest
-from ap_pkg_matfit.application.scatter_service import representative_tag
+from ap_pkg_matfit.application.speed_plan import SpeedChoice, choose_speed, current_choice, speed_choices
 from ap_pkg_matfit.application.tape_fit import tape_fit_for
 from ap_pkg_matfit.domain.errors import Issue
 from ap_pkg_matfit.domain.geometry import FRAME_TEST, TAPE_TESTS, is_tape, mixed_plan_text, package_test_issue
@@ -35,7 +35,7 @@ from ap_pkg_matfit.domain.labels import GATE_POLICY_KO, LOCK_MODE_KO
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui._app import AppLike
-from ap_pkg_matfit.ui.fit_keys import seen_options
+from ap_pkg_matfit.ui.fit_keys import seen_options, suggest_keys
 from ap_pkg_matfit.ui.pages._recipe_picker import RecipePicker
 from ap_pkg_matfit.ui.pages.recipe_steps import case_status, stale_cases
 from ap_pkg_matfit.ui.pages.stage_pick import StagePickDialog
@@ -64,6 +64,10 @@ _YIELD_NOTE = re.compile(r"케이스 (\S+): 판의 최대 응력이 약 (\d+) MP
 RUN_BLOCKED = ("검사 오류가 있어 실행하지 않았습니다. 아래 '검사'의 문제를 고친 뒤 다시 누르세요.",
                "선택 단계에 검사 오류가 있어 실행하지 않았습니다")          # [이 계획으로 실행], [선택 단계만 실행]
 SPLIT_HOW = "한 종류의 단계만 남기고 저장 경로를 새 이름으로 바꿔 저장하면 됩니다."      # PKG 시험과 테이프 시험을 나누는 방법
+# 속도 고르기 칸(`speed_plan`)의 설명 한 줄: 한 속도 카드, 속도 항까지, 직접 고름
+ONE_SPEED_NOTE = "이 속도의 곡선만으로 수직 강도와 파괴 에너지를 정합니다(속도 항 없음)"
+RATES_NOTE = "앞 단계의 정적 값 위에 속도에 따른 강도·파괴 에너지를 더 찾습니다"
+OWN_SPEED_NOTE = "단계 표가 두 방식과 다릅니다. 하나를 고르면 표가 그 방식으로 바뀝니다"
 ADAPTIVE_TIP = "첫 해석 결과로 범위 중심 옮김 · 최적값이 범위 끝이면 그쪽으로 범위 이동 · 충분히 맞으면 일찍 끝냄"
 
 
@@ -91,6 +95,7 @@ class StagePage(QWidget):
         self._dirty = False                 # 저장 안 된 편집
         self._saved_rel = ""                # 마지막으로 저장한 레시피 경로
         self._new_plan = False              # 이 화면에서 새로 만드는 계획(첫 저장 전): 저장 경로·ID·대상을 화면이 정한다
+        self._speed_removed: tuple[StageRow, ...] = ()      # 속도 고르기가 계획에서 뺀 단계(저장하거나 새로 불러올 때까지 되돌린다)
 
         self.picker = RecipePicker(app.project_root)
         self.picker.setToolTip("계획 파일을 고르면 바로 불러옵니다.")
@@ -124,6 +129,13 @@ class StagePage(QWidget):
         self.run_stage_btn = QPushButton("선택 단계만 실행")
         self.run_stage_btn.setToolTip(RUN_STAGE_TIP)
         self.run_stage_btn.setEnabled(False)
+        self.speed_combo = QComboBox()
+        self.speed_combo.setPlaceholderText("직접 고름")
+        self.speed_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.speed_note = QLabel("")
+        theme.muted(self.speed_note)
+        self.speed_row = QWidget()                              # 속도 항을 단계에서 켜고 끄는 시험(`rate_by_stage`)이 있을 때만 보인다
+        self.speed_row.setVisible(False)
         self.table = theme.Table(COLUMNS, "계획 파일을 불러오면 단계가 표시됩니다.")
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                    | QAbstractItemView.AnyKeyPressed)
@@ -145,6 +157,7 @@ class StagePage(QWidget):
         top, tl = theme.card("최적화 단계 표", "행마다 시험·케이스·피팅 변수·시도 횟수·기준 미달 시 동작을 정하고, 앞 단계와 같은 "
                                          "실행 차례에서 동시에 돌릴 단계는 실행 순서를 '앞 단계와 동시에'로 둡니다. 결과 확정이 '검토 후 확정'이면 "
                                          "결과를 검토·확정해야 다음 차례로 넘어갑니다.")
+        self._table_hint = tl.itemAt(1).widget()
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addWidget(self.picker, 1)
@@ -164,6 +177,13 @@ class StagePage(QWidget):
         tools.addStretch(1)
         tools.addWidget(self.run_stage_btn)
         tl.addLayout(tools)
+        speed = QHBoxLayout(self.speed_row)
+        speed.setContentsMargins(0, 0, 0, 0)
+        speed.setSpacing(8)
+        speed.addWidget(QLabel("속도"))
+        speed.addWidget(self.speed_combo)
+        speed.addWidget(self.speed_note, 1)
+        tl.addWidget(self.speed_row)
         tl.addWidget(self.table, 1)
         tl.addWidget(self.keys_warn)
         tl.addWidget(self.message)
@@ -208,6 +228,7 @@ class StagePage(QWidget):
         self.table.itemChanged.connect(self._item_changed)
         self.table.itemSelectionChanged.connect(self.update_run_stage)
         self.run_stage_btn.clicked.connect(self.run_selected_stage)
+        self.speed_combo.activated.connect(self._speed_picked)
         self.verify.submitted.connect(self.plan_submitted)
         self.table.cellDoubleClicked.connect(self._cell_double_clicked)
         self.pick_btn.clicked.connect(lambda: self.open_picker(self._current()))
@@ -216,19 +237,20 @@ class StagePage(QWidget):
     def showEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
         super().showEvent(event)
         self.mark_unknown_keys()
+        self.refresh_speed()                # 3번 탭에서 데이터나 하중의 속도가 바뀌었을 수 있다
 
     # ---- 케이스·피팅 키 고르기(직접 입력 대신 체크)
-    def cases_for(self, test: str) -> tuple[str, ...]:
-        """새 Stage·시험 변경 때 자동으로 채울 케이스: 그 시험의 피팅 역할 케이스(3단계). 검증 역할 케이스와
-        산포 대표 케이스(`<케이스>_pNN`)는 넣지 않는다(필요하면 [케이스·피팅 키 고르기]로 직접 고른다)."""
+    def cases_for(self, test: str, lock_from: str = "") -> tuple[str, ...]:
+        """새 Stage·시험 변경 때 자동으로 채울 케이스(`plan_builder.fit_cases`): 그 시험의 피팅 역할 케이스(3단계). 검증 역할
+        케이스와 산포 대표 케이스(`<케이스>_pNN`)는 넣지 않는다(필요하면 [케이스·피팅 키 고르기]로 직접 고른다)."""
         try:
-            cases = self._app.project_service.load().cases
+            m = self._app.project_service.load()
         except Exception:  # noqa: BLE001
             return ()
-        ids = [c.case_id for c in cases]
-        src = getattr(getattr(self._app, "scatter", None), "source_of", None)
-        return tuple(c.case_id for c in cases
-                     if c.test_id == test and c.role == "fit" and representative_tag(c.case_id, ids, src) is None)
+        return fit_cases(m, test, self._source_of(), lock_from=lock_from)
+
+    def _source_of(self):  # noqa: ANN202 - ScatterService.source_of | None
+        return getattr(getattr(self._app, "scatter", None), "source_of", None)
 
     def _cell_double_clicked(self, row: int, col: int) -> None:
         if col in (C_CASES, C_KEYS):
@@ -260,21 +282,24 @@ class StagePage(QWidget):
             options = seen_options(r.test, ps.fit_key_options(role, target))
         except Exception:  # noqa: BLE001
             options = ()
-        src = getattr(getattr(self._app, "scatter", None), "source_of", None)
         rated = r.test == FRAME_TEST and bool(r.lock_from)     # 고속 값을 찾는 단계: 앞 단계의 확정값을 재료 값에 덮어 판정한다
-        fit = None if not tape else (dupont_fit_for if r.test == FRAME_TEST else tape_fit_for)(self._app)
+        fit = self._tape_fit(r.test)
         judge = fit.judge if fit is not None else None
         if judge is not None and r.test == FRAME_TEST:
             values = {**(m.baseline.as_dict() if m is not None else {}), **self._lock_values(r.lock_from)}
             judge = partial(judge, values=values, rated=rated)
         return StagePickDialog(r.stage_id, r.test, cases, stale, options, r.cases, r.material_keys, role, self,
-                               source_of=src, statuses=statuses,
+                               source_of=self._source_of(), statuses=statuses,
                                case_packages={c.case_id: spec_pkg.get(c.specimen_id, "") for c in cases},
                                packages=[p.package_id for p in m.packages if is_tape(p) == tape and
                                          (not tape or package_test_issue(p, r.test) is None)] if m is not None else (),
                                plan_package=self.recipe_package(), advise=self.advise_fn(row),
                                coupons=fit.coupon_kinds([c.case_id for c in cases]) if fit is not None else None,
                                judge=judge, speed_note=speed_note if rated else None)
+
+    def _tape_fit(self, test: str):  # noqa: ANN202 - TapeFit | DupontFit | None
+        """그 테이프 시험의 판정 서비스. 테이프 시험이 아니면 None."""
+        return None if test not in TAPE_TESTS else (dupont_fit_for if test == FRAME_TEST else tape_fit_for)(self._app)
 
     def advise_fn(self, row: int):  # noqa: ANN201 - (케이스, 후보 키) → FitAdvice | None
         """[변수 추천] 함수(단계 22 K3): 행의 Stage ID·시험·평가 수로 `FitAdvisor.advise_plan`을 부른다. 평가 수가 변수 수
@@ -486,6 +511,8 @@ class StagePage(QWidget):
             known = {c.case_id for c in self._app.project_service.load().cases}
         except Exception:  # noqa: BLE001
             return
+        for r in self._speed_removed:
+            r.cases = tuple(c for c in r.cases if c in known)
         gone = sorted({c for r in self.model.rows for c in r.cases if c not in known})
         if not gone:
             return
@@ -508,6 +535,7 @@ class StagePage(QWidget):
             return
         self.model = StageModel.from_recipe(recipe)
         self._new_plan = False
+        self._speed_removed = ()
         self.save_path.setText(rel)
         bare = "stages" in recipe and len(recipe) == 1      # 머리말 없이 단계만 저장된 파일: 새 계획처럼 채운다
         if bare:
@@ -721,6 +749,7 @@ class StagePage(QWidget):
             self._show_verdict(describe_error(e), "저장 실패", "danger")
             return None
         self._dirty = False
+        self._speed_removed = ()
         if self._new_plan:                # 이제부터는 이 파일을 불러온 것과 같다
             self._new_plan = False
             self.save_path.setText(rel)
@@ -822,16 +851,80 @@ class StagePage(QWidget):
             self._start_plan()
         prev = self.model.rows[-1] if self.model.rows else None
         test = prev.test if prev else self._first_test()
-        obj, gate = _defaults(test)
-        row = StageRow(stage_id=self.model.new_id(), test=test, cases=self.cases_for(test), material_keys=(),
-                       max_evaluations=suggested_evaluations(0),          # 재료 키를 넣으면 변수 수 × 10으로 따라감
-                       optimizer=ADAPTIVE_OPTIMIZER if self.adaptive_check.isChecked() else DEFAULT_OPTIMIZER,
-                       objective=obj, gate_profile=gate)
-        i = self.model.add(row)
+        i = self.model.add(self._new_row(test, self.cases_for(test)))
         self._aim_new_plan()
         self.rebuild_table()
         self.table.selectRow(i)
         self._mark_dirty()
+
+    def _new_row(self, test: str, cases: tuple[str, ...], keys: tuple[str, ...] = ()) -> StageRow:
+        """새 단계. 피팅 변수를 넣으면 시도 횟수가 변수 수 × 10으로 따라간다."""
+        obj, gate = _defaults(test)
+        return StageRow(stage_id=self.model.new_id(), test=test, cases=cases, material_keys=keys,
+                        max_evaluations=suggested_evaluations(len(keys)),
+                        optimizer=ADAPTIVE_OPTIMIZER if self.adaptive_check.isChecked() else DEFAULT_OPTIMIZER,
+                        objective=obj, gate_profile=gate)
+
+    # ---- 속도 고르기(한 속도 카드 / 속도 항까지, `application/speed_plan`)
+    def _speed_test(self) -> str:
+        """계획에 있는, 속도 항을 단계에서 켜고 끄는 시험. 없으면 ""."""
+        kinds = (TEST_KINDS.get(r.test) for r in self.model.rows)
+        return next((k.test_id for k in kinds if k is not None and k.rate_by_stage), "")
+
+    def refresh_speed(self) -> None:
+        """고르기 칸을 지금 프로젝트의 속도와 단계 표에 맞춘다(표가 두 방식과 다르면 "직접 고름")."""
+        test = self._speed_test()
+        self.speed_row.setVisible(bool(test))
+        self._table_hint.setHidden(bool(test))              # 1280×800 창에서도 단계 표에 두 단계가 다 보이게 자리를 바꾼다
+        if not test:
+            return
+        try:
+            m = self._app.project_service.load()
+        except Exception:  # noqa: BLE001 - 보조 표시: 프로젝트를 읽지 못하면 그대로 둔다
+            return
+        choices = speed_choices(m, test, self._source_of())
+        now = current_choice(self.model.rows, m, test, self._source_of())
+        combo = self.speed_combo
+        combo.clear()
+        for i, c in enumerate(choices):
+            combo.addItem(c.text, c)
+            combo.setItemData(i, c.reason, Qt.ToolTipRole)
+            combo.model().item(i).setEnabled(c.enabled)
+        combo.setCurrentIndex(-1 if now is None else choices.index(now))
+        self.speed_note.setText(OWN_SPEED_NOTE if now is None else RATES_NOTE if now.group is None else ONE_SPEED_NOTE)
+
+    def _speed_picked(self, i: int) -> None:
+        """고른 방식으로 단계 표를 바꾼다(저장 전). 계획에서 뺀 단계는 들고 있다가 속도 항까지를 다시 고르면 되돌린다."""
+        self.sync_from_table()
+        test, source_of = self._speed_test(), self._source_of()
+        choice: SpeedChoice = self.speed_combo.itemData(i)
+        try:
+            m = self._app.project_service.load()
+            if choice == current_choice(self.model.rows, m, test, source_of):
+                return
+            rows, self._speed_removed, note = choose_speed(self.model.rows, choice, m, test, self._speed_new_row,
+                                                           self._speed_removed, source_of)
+        except Exception as e:  # noqa: BLE001
+            self.refresh_speed()
+            self.message.setText(describe_error(e))
+            theme.set_tone(self.message, "danger")
+            return
+        self.model.rows = list(rows)
+        target = self.sync_package()
+        self.rebuild_table()
+        self._mark_dirty()
+        problems = self.message.text() if self.model.issues() else ""
+        self.message.setText(" · ".join(x for x in (note, target, problems) if x))
+
+    def _speed_new_row(self, test: str, cases: tuple[str, ...], role: str) -> StageRow:
+        """`choose_speed`가 넣는 단계: 피팅 변수는 이 속도 구분에서 케이스의 시편으로 정할 수 있는 시험 종류의 기본 변수."""
+        ps = self._app.project_service
+        m = ps.load()
+        spec_pkg = {s.specimen_id: s.package_id for s in m.specimens}
+        target = next(iter(spec_pkg_ids([c for c in m.cases if c.case_id in cases], spec_pkg)), None)
+        fit = self._tape_fit(test)
+        kinds = set(fit.coupon_kinds(cases).values()) if fit is not None else None
+        return self._new_row(test, cases, suggest_keys(test, seen_options(test, ps.fit_key_options(role, target)), kinds or None))
 
     def _current(self) -> int:
         return self.table.currentRow()
@@ -952,7 +1045,7 @@ class StagePage(QWidget):
                 if new != r.test and (r.objective, r.gate_profile) == _defaults(r.test):
                     r.objective, r.gate_profile = _defaults(new)
                 if new != r.test:                      # 시험을 바꾸면 그 시험의 케이스로 자동 채움
-                    r.cases = self.cases_for(new)
+                    r.cases = self.cases_for(new, r.lock_from)
                     it = t.item(i, C_CASES)
                     if it is not None:
                         was, self._loading = self._loading, True
@@ -1167,6 +1260,7 @@ class StagePage(QWidget):
         problems = self.model.issues()
         self.table.setToolTip("\n".join(f"행 {i + 1}: {m}" for i, m in problems))
         self.mark_lock_rows()
+        self.refresh_speed()
         if problems:
             self.message.setText("편집 중 문제: " + " / ".join(f"행 {i + 1} {m}" for i, m in problems[:3]))
             theme.set_tone(self.message, "warning")
