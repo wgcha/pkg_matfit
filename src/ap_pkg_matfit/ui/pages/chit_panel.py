@@ -122,22 +122,22 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self.recipe_combo.setToolTip("시험 레시피(시험 방법, 조건 1개) · 대상 PKG 중 확정한 PKG 수")
 
         # ---------------------------------------------------------- 시험기(칸은 `RigBox`)
-        self.rig_box = box = RigBox(app, say=self.say, run_task=self._run_rig_task, viewer=self._rig_viewer,
+        self.rig_box = rig = RigBox(app, say=self.say, run_task=self._run_rig_task, viewer=self._rig_viewer,
                                     snapshots=self._snapshots)
-        box.selected.connect(self._rig_selected)
-        box.saved.connect(self._status_changed)
-        box.imported.connect(self._rig_imported)
+        rig.selected.connect(self._rig_selected)
+        rig.saved.connect(self._status_changed)
+        rig.imported.connect(self._rig_imported)
         # 같은 이름의 별칭: 도움말 키(`ChitPanel.*`)와 밖에서 부르는 이름
-        self.rig_combo, self.rig_id_edit = box.rig_combo, box.rig_id_edit
-        self.import_btn, self.standin_btn = box.import_btn, box.standin_btn
-        self.standin_badge, self.mesh_badge = box.standin_badge, box.mesh_badge
-        self.part_table, self.rig_sub = box.part_table, box.rig_sub
-        self.axis_combo, self.mount_combo = box.axis_combo, box.mount_combo
-        self.center_spins, self.force_combo = box.center_spins, box.force_combo
-        self.issue_table, self.drop_table = box.issue_table, box.drop_table
-        self.import_rig, self.use_standin = box.import_rig, box.use_standin
-        self.select_rig, self.current_rig = box.select_rig, box.current_rig
-        self.set_role, self.role_combo = box.set_role, box.role_combo
+        self.rig_combo, self.rig_id_edit = rig.rig_combo, rig.rig_id_edit
+        self.import_btn, self.standin_btn = rig.import_btn, rig.standin_btn
+        self.standin_badge, self.mesh_badge = rig.standin_badge, rig.mesh_badge
+        self.part_table, self.rig_sub = rig.part_table, rig.rig_sub
+        self.axis_combo, self.mount_combo = rig.axis_combo, rig.mount_combo
+        self.center_spins, self.force_combo = rig.center_spins, rig.force_combo
+        self.issue_table, self.drop_table = rig.issue_table, rig.drop_table
+        self.import_rig, self.use_standin = rig.import_rig, rig.use_standin
+        self.select_rig, self.current_rig = rig.select_rig, rig.current_rig
+        self.set_role, self.role_combo = rig.set_role, rig.role_combo
 
         # ---------------------------------------------------------- 위치 조건: 하중 조건·방향·타점(조건 1개 = 방법 1개)
         self.load_combo = QComboBox()
@@ -287,7 +287,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self.applies.set_applies = self._set_applies
         self.matrix = ComboMatrix()
 
-        self.add_tab("rig", box)
+        self.add_tab("rig", self.rig_box)
         self.add_tab("conditions", cond_tab)
         self.add_tab("jig", spec_tab)
         self.add_tab("loads", load_tab)

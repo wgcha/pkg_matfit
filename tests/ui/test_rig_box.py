@@ -105,7 +105,7 @@ def test_two_tabs_on_the_same_rig_follow_each_other(qapp, tmp_path, pump):
     h.box.saved.connect(lambda: (chit.rig_box.reload(), chit.packages_changed()))
     chit.rig_box.saved.connect(h.box.reload)
     try:
-        assert chit.state_badge.state == "combo_done"
+        assert chit.tabs.widget(chit.tab_index("rig")) is chit.rig_box and chit.state_badge.state == "combo_done"
         rec = app.rigs.get(STANDIN_RIG_ID)
         a, b = [p for p, r in rec.config.roles if r == "fixed" and p != rec.config.interface.mount_pid][:2]
         assert h.box.set_role(a, "drop")
