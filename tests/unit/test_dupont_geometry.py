@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 from chit_q2_helpers import fixed_parts, rig
 
-from ap_pkg_matfit.domain.dupont_geometry import build_assembly, check, fall_room, spec_issues
+from ap_pkg_matfit.domain.dupont_geometry import build_assembly, check, fall_room, mount_issues, spec_issues
 from ap_pkg_matfit.domain.dupont_spec import default_spec
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.opening import Opening
@@ -101,6 +101,8 @@ def test_messages_name_the_numbers_and_the_field_to_change():
     ("jig_plate.material.rho", 0.0, None), ("jig_plate.offset_a_mm", float("nan"), None),
     ("jig_plate.opening", Opening("circle", None, 25.0, 25.0), "jig_plate.opening.diameter_mm"),
     ("specimen_offset_a_mm", 101.0, None), ("tip.length_mm", None, None), ("tip.initial_gap_mm", -0.01, None),
+    ("tip.initial_gap_mm", 1.1, None), ("mesh.tip_cap_size_mm", 0.01, None), ("mesh.tip_cap_angle_deg", 0.1, None),
+    ("mesh.tip_cap_angle_deg", 46.0, None), ("mesh.tip_front_size_mm", 1e-6, None),
     ("tip.cap_radius_mm", 9.0, None), ("tip.material", ImpactorSpec("custom", None, 0.3), "tip.material.e_mpa"),
     ("contacts.friction", 1.5, None), ("contacts.board", "glued", None), ("mesh.metal_size_mm", 0.01, None),
     ("mesh.tape_width_elements", 1, None), ("mesh.plate_layers", 2.5, None), ("mesh.tip_quadrant_divisions", 3, None)])
@@ -109,6 +111,34 @@ def test_values_out_of_range(path, value, at):
     spec = changed(SPEC, path, value)
     assert [(i.path, i.severity) for i in spec_issues(spec)] == [(f"spec.{at or path}", "error")]
     assert check(FRAME, spec) == spec_issues(spec)
+
+
+def test_tip_mesh_values_can_be_left_out():
+    mesh = replace(SPEC.mesh, tip_cap_size_mm=0.0, tip_cap_angle_deg=0.0, tip_front_size_mm=0.0)
+    assert spec_issues(replace(SPEC, mesh=mesh)) == ()
+    (issue,) = spec_issues(changed(SPEC, "mesh.tip_cap_angle_deg", 60.0))
+    assert "0.5 ~ 45° 사이로 넣으세요. 쓰지 않으려면 0을 넣으세요" in issue.message
+
+
+# 스테이지(메쉬가 있는 시험기로 본다): 중심에서 a -39.77 ~ 39.78, b -34.77 ~ 44.78 mm. 받침 바깥 변 = 중심 간격/2 + 5, 앞뒤 ±30
+@pytest.mark.parametrize(("path", "fine", "partly", "off"), [
+    ("offset_a_mm", 9.7, 9.9, 19.9), ("span_mm", 69.4, 69.7, 89.7), ("offset_b_mm", -4.7, -4.9, -64.9)])
+def test_supports_stand_on_the_stage(path, fine, partly, off):
+    stage = [replace(p, bbox_source="mesh") for p in fixed_parts(PARTS, CONFIG)]
+
+    def found(value, parts=stage):
+        return [(i.path, i.severity) for i in mount_issues(CONFIG, parts, changed(SPEC, f"supports.{path}", value))]
+
+    assert found(fine) == []
+    assert found(partly) == [(f"spec.supports.{path}", "warning")]
+    assert found(off) == [(f"spec.supports.{path}", "error")]
+    assert found(off, fixed_parts(PARTS, CONFIG)) == []                       # 요약본 시험기는 메쉬가 없어 보지 않는다
+
+
+def test_a_support_off_the_stage_is_not_assembled():
+    stage = [replace(p, bbox_source="mesh") for p in fixed_parts(PARTS, CONFIG)]
+    with pytest.raises(MatfitError, match="왼쪽·오른쪽 받침이 스테이지 윗면.* 밖에 있습니다"):
+        build_assembly(CONFIG, stage, FRAME, changed(SPEC, "supports.offset_a_mm", 99.0))
 
 
 def test_frame_errors_and_assembly_errors():

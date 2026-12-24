@@ -584,12 +584,15 @@ class RecipeCompiler:
                 for k, why in fit_key_conflicts(model, self._project.baseline, mode_of, st.material_keys,
                                                 probe).items():
                     bad(f"{path}.material_keys", f"{k}: {why} — 이 키를 탐색하면 실행에서 실패하거나 효과가 없다")
+            test_kind = TEST_KINDS.get(st.test)
             for k in st.material_keys:
                 mat, _, name = k.partition(".")
                 ref_rate = REFERENCE_RATES.get(name)
                 if ref_rate is not None and f"{mat}.{ref_rate}" not in base_keys:
                     bad(f"{path}.material_keys", f"{k}를 찾으려면 기준 변형률 속도 {mat}.{ref_rate}가 있어야 합니다 — "
                                                  "재료 값에 넣으세요")
+                if test_kind is not None and name in test_kind.unseen_keys:
+                    bad(f"{path}.material_keys", f"{k}: {test_kind.unseen_reason}")
             search = SearchSpace(tuple(st.material_keys), tuple(lower), tuple(upper), tuple(kunits),
                                  tuple(hard_lo), tuple(hard_hi), tuple(initial), tuple(logs), tuple(sources),
                                  tuple(kinds) if any(kinds) else (), tuple(limited) if any(limited) else (),

@@ -21,6 +21,7 @@ from .errors import ErrorCode, MatfitError
 DAMPING = 0.05                     # 휨 스프링 둘의 감쇠비
 STEP_PART = 0.1                    # 시간 간격 / 안정 한계(2/ω_max)
 STEPS_TO_BREAK = 30                # 팁 속도로 파단 벌어짐까지 가는 동안의 최소 스텝 수
+STEPS_TO_YIELD = 20                # 충돌부터 테이프가 최대 응력에 닿을 때까지의 최소 스텝 수
 MAX_STEPS = 200_000
 ENERGY_MARGIN = 1.5                # 충격 에너지 / 테이프를 다 떼는 에너지: 이보다 작으면 다 떨어지지 않을 수 있다
 
@@ -59,36 +60,42 @@ class ImpactCurve:
     rate: float | None             # 항복까지의 평균 변형률 속도 1/s(항복하지 않으면 None). 속도 항을 꺼도 알려 준다
     break_time: float | None       # 테이프가 다 떨어진 시각 s
     opening_ratio: float           # 가장 큰 벌어짐 / 파단 벌어짐(떨어지면 1)
-    tip_force_max: float           # 팁 접촉력의 최댓값 N
+    bend_force_max: float          # 창판을 휘게 하는 힘(휨 스프링, 크기)의 최댓값 N. 팁 접촉력은 창판의 관성만큼 이보다 크다
     steps: int
 
 
 class _Tape:
     """테이프의 이력: 항복할 때 속도를 굳히고, 그 뒤로는 가장 크게 벌어진 점까지의 할선으로 되돌아간다."""
-    __slots__ = ("law", "thickness", "rated", "spring", "since", "rate", "points", "widest", "break_time")
+    __slots__ = ("law", "thickness", "rated", "spring", "since", "last", "rate", "points", "widest", "break_time")
 
     def __init__(self, law: ModeLaw, thickness: float, rated: bool) -> None:
         self.law, self.thickness, self.rated = law, thickness, rated
         self.spring = law.modulus / thickness
-        self.since: float | None = None                       # 이번에 당기기 시작한 시각
+        self.since: float | None = 0.0                        # 이번에 당기기 시작한 시각(눌려 있으면 None)
+        self.last = 0.0                                       # 앞 스텝의 벌어짐
         self.rate: float | None = None
         self.points: tuple[float, float, float, float] | None = None
         self.widest = 0.0
         self.break_time: float | None = None
 
     def stress(self, gap: float, time: float, dt: float) -> float:
+        before, self.last = self.last, gap
         if gap <= 0:
-            if self.points is None:
+            if gap < 0:
                 self.since = None
             return self.spring * gap
         self.widest = max(self.widest, gap)
         if self.points is None:
+            # 당기기 시작한 시각과 항복한 시각은 스텝 사이를 직선으로 이어 구한다: 스텝 수가 적어도 속도가 맞게
             if self.since is None:
-                self.since = time - dt
-            rate = gap / (time - self.since) / self.thickness
-            used = rate if self.rated else None
-            if self.spring * gap < self.law.strength_at(used):
+                self.since = time - dt * gap / (gap - before)
+            top = self.law.strength_at(gap / (time - self.since) / self.thickness if self.rated else None)
+            if self.spring * gap < top:
                 return self.spring * gap
+            opened = top / self.spring
+            passed = dt * min((gap - opened) / (gap - before), 1.0) if gap > before else 0.0
+            rate = opened / (time - passed - self.since) / self.thickness
+            used = rate if self.rated else None
             why = self.law.issue(self.thickness, used)
             if why:
                 raise MatfitError(ErrorCode.NUMERICAL_FAILURE,
@@ -126,13 +133,16 @@ def _check(case: ImpactCase) -> None:
 
 
 def _time_step(case: ImpactCase, law: ModeLaw) -> float:
-    """안정 한계(스프링이 모두 붙은 처음 강성의 고유값)의 `STEP_PART`와 파단까지 `STEPS_TO_BREAK`스텝 가운데 짧은 쪽."""
+    """안정 한계(스프링이 모두 붙은 처음 강성의 고유값)의 `STEP_PART`, 파단까지 `STEPS_TO_BREAK`스텝, 항복까지 `STEPS_TO_YIELD`스텝
+    가운데 가장 짧은 것. 항복까지의 시간은 창판 휨 스프링이 팁 속도로 눌리며 가장자리를 미는 식 x = k·v·t³/(6·m)으로 어림한다."""
     springs = np.array([case.contact_stiffness, case.panel_stiffness, law.modulus / case.tape_mm * case.area_mm2,
                         case.plate_stiffness])
     k = np.diag(springs + np.concatenate(([0.0], springs[:3]))) - np.diag(springs[:3], 1) - np.diag(springs[:3], -1)
     s = 1.0 / np.sqrt([case.tip_t, case.center_t, case.edge_t, case.plate_t])
     fastest = math.sqrt(np.linalg.eigvalsh(k * s[:, None] * s)[-1])
-    return min(STEP_PART * 2.0 / fastest, law.points(case.tape_mm)[3] / (STEPS_TO_BREAK * case.velocity_mm_s))
+    _, first, _, broken = law.points(case.tape_mm)
+    to_yield = (6.0 * case.edge_t * first / (case.panel_stiffness * case.velocity_mm_s)) ** (1.0 / 3.0)
+    return min(STEP_PART * 2.0 / fastest, broken / (STEPS_TO_BREAK * case.velocity_mm_s), to_yield / STEPS_TO_YIELD)
 
 
 def _march(case: ImpactCase, law: ModeLaw, rated: bool, step: float
@@ -184,7 +194,7 @@ def simulate(case: ImpactCase, law: ModeLaw, *, rated: bool) -> ImpactCurve:
     curves = (np.linspace(0.0, case.end_time_s, count + 1), force[3], force[2], x[0], x[2], x[2] - x[3])
     for values in curves:
         values.flags.writeable = False
-    return ImpactCurve(*curves, tape.rate, tape.break_time, tape.ratio(), float(force[0].max()), count)
+    return ImpactCurve(*curves, tape.rate, tape.break_time, tape.ratio(), float(np.abs(force[1]).max()), count)
 
 
 __all__ = ["DAMPING", "ImpactCase", "ImpactCurve", "simulate"]

@@ -29,6 +29,7 @@ CHANGE = 0.05                      # 민감도를 볼 때 값에 주는 로그 �
 SAMPLES = 1201                     # 민감도를 견주는 시각 수
 BARELY_OPEN = 0.1                  # 떨어지지 않았고 벌어짐이 파단 벌어짐의 이 몫 아래면 파괴 에너지를 정하기 어렵다
 ONSET = 0.05                       # 시작점 = 측정한 최대 하중의 이 몫을 처음 넘는 때(목적함수의 정렬과 같다)
+FIRST_LOAD = 0.15                  # 부호는 하중의 크기가 가장 큰 값의 이 몫을 처음 넘는 때(첫 봉우리)로 본다
 MIN_POINTS = 10
 SCAN = 8                           # 출발값을 고를 때 계수 하나에 넣어 보는 값의 수
 TRY_BEST = 3                       # 끝까지 맞춰 보는 출발값 수(둘이면 드물게 다른 골에 빠진다)
@@ -117,7 +118,7 @@ def _level(case: ImpactCase, law: ModeLaw, curve: ImpactCurve, sense: ParamSense
     if sense.status == "correlated":
         return "no", (f"{name}: {_LABELS[sense.partner]} 값을 바꿀 때와 하중이 거의 같은 모양으로 변해(상관 {sense.correlation:.2f}) "
                       "따로 정하기 어렵습니다. 지그 판을 두껍게 하거나 받침 간격을 줄이세요")
-    need = (law.energy_inf if sense.name == "energy_inf" else law.energy) * case.area_mm2
+    need = law.energy_at(curve.rate if rated else None) * case.area_mm2
     if toughness and case.energy_mj < ENERGY_MARGIN * need:
         return "caution", (f"{name}: 충격 에너지({case.energy_mj:.4g} mJ)가 테이프를 다 떼는 데 드는 에너지({need:.4g} mJ)의 "
                            f"{ENERGY_MARGIN:g}배보다 작아 값이 부정확할 수 있습니다. 팁의 속도나 질량을 올리세요")
@@ -150,9 +151,10 @@ def _measured(time: np.ndarray, force: np.ndarray, span: float) -> tuple[np.ndar
         raise _invalid("측정 곡선에 숫자가 아닌 값이 있습니다")
     if not (np.diff(t) > 0).all():
         raise _invalid("시간은 점마다 늘어나야 합니다(같은 값이 있으면 빼고 넣으세요)")
-    if f.max() <= max(-f.min(), 0.0):
-        raise _invalid(f"하중이 누르는 쪽(+)보다 음수 쪽으로 더 큽니다({f.min():.4g} ~ {f.max():.4g} N). "
-                       "부호가 반대인지 확인하세요")
+    first = float(f[np.argmax(np.abs(f) >= FIRST_LOAD * np.abs(f).max())])      # 되튈 때의 음수 하중은 첫 봉우리보다 클 수 있다
+    if first <= 0:
+        raise _invalid(f"처음 걸리는 하중이 음수입니다({first:.4g} N, 전체 {f.min():.4g} ~ {f.max():.4g} N). 부호가 반대인지 "
+                       "확인하세요")
     t = t - _onset(t, f, ONSET * f.max())
     use = (t >= 0) & (t <= span)
     if use.sum() < MIN_POINTS:
@@ -172,11 +174,12 @@ def _onset(time: np.ndarray, force: np.ndarray, level: float) -> float | None:
 
 
 def _starts(case: ImpactCase, law: ModeLaw, peak: float, keys: Sequence[str]) -> list[np.ndarray]:
-    """넣어 볼 출발값(로그). 지금 넣어 둔 값이 아니라 정적 값과 측정값에서 정해 다시 눌러도 같은 답이 나온다."""
+    """넣어 볼 출발값(로그). 지금 넣어 둔 값이 아니라 정적 값과 측정값에서 정해 다시 눌러도 같은 답이 나온다. 속도가 오르면 파괴
+    에너지는 커지기도 줄기도 하고(정적의 0.05배까지 본다), 강도는 정적의 몇 배까지 커진다."""
     pull, supply = peak / case.area_mm2, case.energy_mj / case.area_mm2      # 테이프 넓이로 나눈 센서 힘과 충격 에너지
     ends = {"strength": (0.25 * pull, 1.5 * pull), "energy": (0.02 * supply, supply),
-            "strength_rate": (0.02 * law.strength, 0.5 * law.strength),
-            "energy_inf": (0.3 * law.energy, 8.0 * law.energy)}
+            "strength_rate": (0.02 * law.strength, 1.5 * law.strength),
+            "energy_inf": (0.05 * law.energy, 8.0 * law.energy)}
     return [np.log(p) for p in product(*(np.geomspace(*ends[k], SCAN) for k in keys))]
 
 

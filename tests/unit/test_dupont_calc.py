@@ -85,9 +85,14 @@ def test_tape_follows_the_law_and_unloads_to_the_origin(case, law, rated):
     assert np.allclose(stress[~pulled], law.modulus / case.tape_mm * gap[~pulled], rtol=1e-12)      # 눌리면 처음 강성
     top, first, _, _ = law.points(case.tape_mm, used)
     assert stress.max() == pytest.approx(top, rel=1e-2) and stress.max() <= top + 1e-9
-    at = int(np.argmax(gap >= first))                        # 항복한 점: 속도 = 당기기 시작한 때부터의 평균
-    since = np.nonzero(gap[:at] <= 0)[0][-1]
-    assert curve.rate == pytest.approx(gap[at] / (curve.time[at] - curve.time[since]) / case.tape_mm, rel=1e-9)
+    at = int(np.argmax(gap >= first))                        # 속도 = 당기기 시작한 때부터 항복한 때까지의 평균(스텝 사이는 직선)
+
+    def crossed(level: float, i: int) -> float:
+        return float(np.interp(level, gap[i:i + 2], curve.time[i:i + 2]))
+
+    pressed, end = np.nonzero(gap[:at] < 0)[0], crossed(first, at - 1)
+    begin = crossed(0.0, pressed[-1]) if pressed.size else 0.0      # 한 번도 눌리지 않으면 부딪힌 때부터
+    assert curve.rate == pytest.approx(first / (end - begin) / case.tape_mm, rel=5e-3)
 
 
 def test_below_the_reference_speed_nothing_changes():
@@ -111,6 +116,39 @@ def test_half_the_time_step_gives_the_same_peak(monkeypatch, case, law):
     finer = simulate(case, law, rated=True)
     assert finer.steps >= 2 * curve.steps - 1
     assert finer.force.max() == pytest.approx(curve.force.max(), rel=5e-3)
+
+
+def conditions(count: int, seed: int) -> list[tuple[ImpactCase, ModeLaw]]:
+    """계수를 넓게 바꾼 무작위 조건(강성 계수 / 최대 응력 0.1 ~ 1.7만). 고속에서 법칙이 성립하지 않는 값은 뺀다."""
+    rng, out = np.random.default_rng(seed), []
+
+    def spread(lo: float, hi: float) -> float:
+        return float(np.exp(rng.uniform(math.log(lo), math.log(hi))))
+
+    while len(out) < count:
+        top, energy = spread(0.3, 10.0), spread(0.05, 1.5)
+        law = ModeLaw(spread(1.0, 5000.0), top, energy, float(rng.choice([0.0, 0.3])), top * spread(0.03, 0.7), 2.0,
+                      energy * spread(0.05, 3.0), 2.0)
+        case = replace(CASE, tape_mm=spread(0.05, 0.4), velocity_mm_s=rng.uniform(800.0, 5000.0),
+                       tip_t=spread(1e-5, 2e-4))
+        if not any(law.issue(case.tape_mm, rate) for rate in (None, 1.0, 1e3, 1e5)):
+            out.append((case, law))
+    return out
+
+
+def test_the_first_hit_does_not_depend_on_the_time_step(monkeypatch):
+    """항복까지의 시간이 짧은(뻣뻣한) 테이프도: 첫 충돌의 최대 하중이 간격을 반으로 줄여도 0.5 % 안에서 같다."""
+    step, off = dupont_calc._time_step, []
+    for case, law in conditions(100, 0):
+        peaks = []
+        for part in (1.0, 0.5):
+            monkeypatch.setattr(dupont_calc, "_time_step", lambda c, m, part=part: part * step(c, m))
+            curve = simulate(case, law, rated=True)
+            pulled = int(np.argmax(curve.opening >= 0.5 * curve.opening.max()))
+            closed = np.nonzero(curve.opening[pulled:] < 0)[0]          # 창판이 되돌아와 판에 다시 부딪히는 때
+            peaks.append(curve.force[:pulled + closed[0] if closed.size else None].max())
+        off.append(abs(peaks[1] / peaks[0] - 1.0))
+    assert sum(v > 5e-3 for v in off) <= 1, sorted(off)[-5:]
 
 
 def test_springs_in_a_row_give_a_half_sine():

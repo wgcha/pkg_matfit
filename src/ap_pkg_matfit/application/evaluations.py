@@ -12,6 +12,7 @@ from ap_pkg_matfit.domain.curves import detect_failure
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import Geometry, PackageSpec, build_geometry
 from ap_pkg_matfit.domain.hashing import content_hash
+from ap_pkg_matfit.domain.labels import MESH_CHECK_KO, label
 from ap_pkg_matfit.domain.materials import MaterialState
 from ap_pkg_matfit.domain.mesh import MeshResult, MeshSpec, mesh_hexa
 from ap_pkg_matfit.domain.refs import WorkspaceRef
@@ -41,9 +42,11 @@ class BuiltModel:
 
 
 def mesh_invalid(mesh: MeshResult) -> MatfitError:
+    """통과하지 못한 메쉬 검사 → 오류. 글에는 검사의 한글 이름, `issues`의 path에는 검사 코드를 적는다."""
     bad = tuple(Issue(ErrorCode.MESH_INVALID, c.name, f"{c.detail} (한도 {c.limit})")
                 for c in mesh.checks if not c.passed)
-    return MatfitError(ErrorCode.MESH_INVALID, f"메쉬 검사 실패: {', '.join(i.path for i in bad)}", issues=bad)
+    return MatfitError(ErrorCode.MESH_INVALID, "메쉬 검사 실패: " + ", ".join(label(MESH_CHECK_KO, i.path) for i in bad),
+                       issues=bad)
 
 
 class ModelBuilder:
