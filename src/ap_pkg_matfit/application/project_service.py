@@ -21,7 +21,7 @@ from ap_pkg_matfit.domain.curves import (
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (
-    PackageSpec, is_tape, material_modes, package_test_issue, validate_package, validate_setup,
+    PackageSpec, is_tape, material_modes, package_test_issue, tape_material_of, validate_package, validate_setup,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.material_cards import (
@@ -32,7 +32,6 @@ from ap_pkg_matfit.domain.knowledge.catalog import BoundOrigin, MaterialFamily
 from ap_pkg_matfit.domain.search_bounds import KeyBounds, Limit, key_bounds
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec, ObservationSet, Specimen
-from ap_pkg_matfit.domain.tape_coupon import TapeCoupon
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 from ap_pkg_matfit.domain.tests import DT2MS_KEY, JigProfile, apply_jig_overrides, auto_end_time_s
 
@@ -177,12 +176,15 @@ def check_package_slot(old: PackageSpec | None, package: PackageSpec, *, allow_d
                        f"이하여야 한다({len(package.package_id)}자) — 시험 모델 이름 규칙", "package.package_id")
 
 
-def _coupon_card_issue(coupon: TapeCoupon, material: str, card_kind: str) -> str:
-    """테이프 시편 `coupon`의 재료 `material`에 그 종류(value|raw)의 카드를 쓸 수 없는 이유. 쓸 수 있거나 시편에 없는 재료면 "".
-    카드가 재료 모델을 정하므로 테이프는 점착 요소가 아니게 되고, 원본 카드 판은 E·밀도를 읽을 수 없다."""
-    if material == coupon.tape_material:
+def _coupon_card_issue(package: PackageSpec, material: str, card_kind: str) -> str:
+    """테이프 시편 `package`의 재료 `material`에 그 종류(value|raw)의 카드를 쓸 수 없는 이유. 쓸 수 있거나 시편에 없는 재료, 테이프
+    시편이 아닌 PKG면 "". 카드가 재료 모델을 정하므로 테이프는 점착 요소가 아니게 되고, 원본 카드 판은 E·밀도를 읽을 수 없다."""
+    tape = tape_material_of(package)
+    if tape is None:
+        return ""
+    if material == tape:
         return "테이프 재료에는 재료카드를 쓸 수 없습니다 — 값을 직접 넣으세요"
-    if material == coupon.arm_material and card_kind == "raw":
+    if card_kind == "raw" and any(la.material == material for la in package.layers):
         return "시편의 판에는 원본 카드를 쓸 수 없습니다 — 값 카드를 고르거나 값을 직접 넣으세요"
     return ""
 
@@ -853,11 +855,12 @@ class ProjectService:
         def fn(m: ProjectManifest) -> ProjectManifest:
             old = m.package(package.package_id)
             check_package_slot(old, package, allow_drop_blocks=allow_drop_blocks)
-            for lk in m.material_cards if package.tape is not None else ():
-                if _coupon_card_issue(package.tape, lk.material, lk.kind):
-                    field = "tape_material" if lk.material == package.tape.tape_material else "arm_material"
+            for lk in m.material_cards:
+                if _coupon_card_issue(package, lk.material, lk.kind):
+                    part, metal = ("tape", "arm") if package.frame is None else ("frame", "panel")
+                    field = "tape" if lk.material == tape_material_of(package) else metal
                     raise _invalid(f"재료 {lk.material}에 재료카드가 연결돼 있습니다 — 다른 재료 이름을 쓰세요",
-                                   f"package.tape.{field}")
+                                   f"package.{part}.{field}_material")
             if old is None:
                 return replace(m, packages=m.packages + (package,))
             return replace(m, packages=tuple(package if p.package_id == package.package_id else p
@@ -880,8 +883,9 @@ class ProjectService:
                 raise _invalid(f"시편 {package_id}를 쓰는 케이스가 있어 지울 수 없습니다: {', '.join(used)}", "package_id")
             methods = self._methods_for(pkg) if callable(self._methods_for) else ()
             if methods:
+                tab = "테이프 정적" if pkg.frame is None else "테이프 고속"
                 raise _invalid(f"시편 {package_id}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {', '.join(methods)}. "
-                               "테이프 정적 탭의 대상 시편에서 먼저 끄세요", "package_id")
+                               f"{tab} 탭의 대상 시편에서 먼저 끄세요", "package_id")
             return replace(m, packages=tuple(p for p in m.packages if p.package_id != package_id),
                            specimens=tuple(s for s in m.specimens if s.specimen_id not in linked))
         return self._mutate(fn)
@@ -1138,7 +1142,7 @@ class ProjectService:
                               f"{LIBRARY_DAMAGED}: 다시 가져오기 ({card_id}: 재료 모델에 없는 파라미터 {unknown})",
                               issues=(Issue(ErrorCode.INVALID_STATE, f"materials.{card_id}", LIBRARY_DAMAGED),))
         for p in m.packages:
-            why = _coupon_card_issue(p.tape, material, entry.kind) if p.tape is not None else ""
+            why = _coupon_card_issue(p, material, entry.kind)
             if why:
                 raise _invalid(why, "material")
         return entry, data, meta

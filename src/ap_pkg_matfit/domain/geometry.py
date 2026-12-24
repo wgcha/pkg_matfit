@@ -12,7 +12,7 @@ from .errors import ErrorCode, Issue, MatfitError
 from .hashing import OMIT_DEFAULT
 from .package_import import ImportedPackage, PackageKind, validate_imported_config
 from .tape_coupon import TapeCoupon, coupon_issues
-from .tape_frame import TapeFrame
+from .tape_frame import TapeFrame, validate_frame
 from .tests import JigProfile, TestSetup
 
 if TYPE_CHECKING:   # chit_spec이 이 모듈(PackageSpec)을 import하므로 순환을 피한다
@@ -131,22 +131,35 @@ def is_tape(pkg: PackageSpec) -> bool:
 IMPORTED_TESTS: tuple[str, ...] = ("impact.chit@1",)
 IMPORTED_UNSUPPORTED_MSG = ("가져온 패키지(kind=imported)는 impact.chit@1에서만 지원한다(v1). 굽힘·소형 충격은 "
                             "지지·압자 접촉면과 스팬 검사가 정의되지 않았다 — 적층 패키지를 쓰거나 CHIT 시험으로 비교하라")
-TAPE_TESTS: tuple[str, ...] = ("tape.static@1",)
+TAPE_TESTS: tuple[str, ...] = ("tape.static@1",)     # 등록된 테이프 시험. tape.impact@1은 등록할 때 더한다(단계 28 B5)
+FRAME_TESTS: tuple[str, ...] = ("tape.impact@1",)      # 테이프 시험 가운데 듀폰 프레임 시편을 쓰는 것
 TAPE_UNSUPPORTED_MSG = "테이프 시편은 이 시험에 쓸 수 없습니다 — PKG를 고르세요"
 TAPE_ONLY_MSG = "PKG는 이 시험에 쓸 수 없습니다 — 테이프 시편(DCB·ENF)을 고르세요"
+FRAME_UNSUPPORTED_MSG = "듀폰 프레임 시편은 '테이프 고속'에서 씁니다 — DCB·ENF 시편을 고르세요"
+FRAME_ONLY_MSG = "이 시험에는 듀폰 프레임 시편을 고르세요"
 MIXED_PLAN_MSG = ("PKG 시험과 테이프 시험은 한 계획에 함께 넣을 수 없습니다(계획 하나는 PKG나 시편 하나만 해석합니다) — "
                   "테이프 시험은 계획 파일을 따로 만드세요")
 
 
 def mixed_plan_text(test_ids: Iterable[str]) -> str:
     """한 계획의 시험들에 PKG 시험과 테이프 시험이 섞였으면 안내 글, 아니면 빈 글."""
-    return MIXED_PLAN_MSG if len({t in TAPE_TESTS for t in test_ids}) > 1 else ""
+    return MIXED_PLAN_MSG if len({_takes_tape(t) for t in test_ids}) > 1 else ""
+
+
+def _takes_tape(test_id: str) -> bool:
+    return test_id in TAPE_TESTS or test_id in FRAME_TESTS
 
 
 def package_test_issue(pkg: PackageSpec, test_id: str) -> Issue | None:
     """이 PKG·시편을 그 시험에 쓸 수 있으면 None, 없으면 이유(시험과 시편의 짝은 이 함수만 정한다)."""
-    if is_tape(pkg) != (test_id in TAPE_TESTS):
+    if test_id in FRAME_TESTS:
+        if is_tape(pkg) and pkg.frame is not None:
+            return None
+        msg = FRAME_ONLY_MSG
+    elif is_tape(pkg) != (test_id in TAPE_TESTS):
         msg = TAPE_UNSUPPORTED_MSG if is_tape(pkg) else TAPE_ONLY_MSG
+    elif is_tape(pkg) and pkg.frame is not None:
+        msg = FRAME_UNSUPPORTED_MSG
     elif is_imported(pkg) and test_id not in IMPORTED_TESTS:
         msg = IMPORTED_UNSUPPORTED_MSG
     else:
@@ -310,8 +323,9 @@ def validate_package(pkg: PackageSpec) -> tuple[Issue, ...]:
             bad("package.imported", "kind=layered에는 가져온 모델 정보가 없어야 한다")
     else:
         bad("package.kind", f"알 수 없는 패키지 종류: {pkg.kind!r}")
-    if pkg.tape is not None:
-        bad("package.tape", "PKG에는 테이프 시편 정보를 함께 둘 수 없습니다")
+    for name in ("tape", "frame"):
+        if getattr(pkg, name) is not None:
+            bad(f"package.{name}", "PKG에는 테이프 시편 정보를 함께 둘 수 없습니다")
     if blocks:
         if is_imported(pkg):
             bad("package.blocks", "가져온 패키지(kind=imported)에는 블록을 둘 수 없다")
@@ -324,7 +338,8 @@ def validate_package(pkg: PackageSpec) -> tuple[Issue, ...]:
 
 
 def _validate_tape(pkg: PackageSpec) -> tuple[Issue, ...]:
-    """테이프 시편의 오류(모두 INVALID_INPUT, 치수·재료 경로 `package.tape.<칸>`). 경고는 빼고 돌려준다."""
+    """테이프 시편의 오류(모두 INVALID_INPUT, 치수·재료 경로 `package.tape.<칸>` 또는 `package.frame.<칸>`). 경고는 빼고
+    돌려준다. DCB·ENF(`tape`)와 듀폰 프레임(`frame`) 가운데 정확히 하나가 있어야 한다."""
     issues: list[Issue] = []
 
     def bad(path: str, msg: str) -> None:
@@ -333,14 +348,23 @@ def _validate_tape(pkg: PackageSpec) -> tuple[Issue, ...]:
     if not isinstance(pkg.package_id, str) or not _COUPON_ID_RE.fullmatch(pkg.package_id):
         bad("package.package_id", f"시편 ID는 영문 소문자나 숫자로 시작하고 영문 소문자·숫자·_·-만 쓸 수 있습니다"
                                   f"(64자까지, 넣은 값 {pkg.package_id!r})")
-    if pkg.tape is None:
-        bad("package.tape", "테이프 시편의 치수와 재료가 없습니다")
-    else:
-        issues += [i for i in coupon_issues(pkg.tape, "package.tape") if i.severity == "error"]
-        for name in ("arm_material", "tape_material"):
-            material = getattr(pkg.tape, name)
+
+    def materials(specimen: object, base: str, names: tuple[str, str]) -> None:
+        for name in names:
+            material = getattr(specimen, name)
             if not isinstance(material, str) or not _MATERIAL_RE.fullmatch(material):
-                bad(f"package.tape.{name}", f"재료 이름에는 영문 소문자·숫자·_만 쓸 수 있습니다(넣은 값 {material!r})")
+                bad(f"{base}.{name}", f"재료 이름에는 영문 소문자·숫자·_만 쓸 수 있습니다(넣은 값 {material!r})")
+
+    if pkg.tape is not None and pkg.frame is not None:
+        bad("package.frame", "DCB·ENF 시편과 듀폰 프레임 시편을 한 ID에 함께 둘 수 없습니다 — 시편을 따로 만드세요")
+    elif pkg.tape is not None:
+        issues += [i for i in coupon_issues(pkg.tape, "package.tape") if i.severity == "error"]
+        materials(pkg.tape, "package.tape", ("arm_material", "tape_material"))
+    elif pkg.frame is not None:
+        issues += validate_frame(pkg.frame, "package.frame")
+        materials(pkg.frame, "package.frame", ("panel_material", "tape_material"))
+    else:
+        bad("package.tape", "테이프 시편의 치수와 재료가 없습니다")
     if pkg.imported is not None:
         bad("package.imported", "테이프 시편에는 가져온 모델을 함께 둘 수 없습니다")
     if pkg.blocks:

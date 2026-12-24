@@ -8,16 +8,22 @@ import math
 import pytest
 
 from ap_pkg_matfit.application._codec import decode
+from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode
 from ap_pkg_matfit.domain.geometry import (
-    Layer, PackageSpec, frame_package, is_tape, material_modes, package_height, tape_material_of, tape_package,
+    FRAME_ONLY_MSG, FRAME_UNSUPPORTED_MSG, IMPORTED_UNSUPPORTED_MSG, MIXED_PLAN_MSG, TAPE_ONLY_MSG,
+    TAPE_UNSUPPORTED_MSG, Layer, PackageSpec, frame_package, is_tape, material_modes, mixed_plan_text, package_height, package_test_issue,
+    tape_material_of, tape_package, validate_package,
 )
 from ap_pkg_matfit.domain.hashing import canonical_json
 from ap_pkg_matfit.domain.tape_coupon import default_coupon
 from ap_pkg_matfit.domain.tape_frame import FRAME_SIZES, TapeFrame, new_frame, validate_frame
+from ap_pkg_matfit.domain.test_kinds import TAPE_STATIC, TEST_KINDS
 
 FRAME = new_frame()
 PKG = PackageSpec("pkg_a", 14.0, 2.0, (Layer("die", 0.2, "die"), Layer("emc", 0.3, "emc")))
+IMPORTED = PackageSpec("pkg_i", 10.0, 10.0, (Layer("emc", 0.5, "emc"),), "imported")
+IMPACT = "tape.impact@1"
 
 
 def frame(**kw) -> TapeFrame:
@@ -63,7 +69,64 @@ def test_other_specimens_are_stored_without_the_new_field():
         assert "frame" not in json.loads(canonical_json(pkg))
 
 
+# ---------------------------------------------------------------- 해시
+
+def test_hash_follows_every_field_of_the_frame():
+    base = package_geometry_hash(frame_package("f", FRAME))
+    changed = [{name: 34.0} for name, *_ in FRAME_SIZES] + [{"tape_material": "psa_x"}, {"panel_material": "plate"}]
+    assert {k for c in changed for k in c} == {f.name for f in dataclasses.fields(TapeFrame)}       # 빠진 칸 없음
+    hashes = [package_geometry_hash(frame_package("f", frame(**c))) for c in changed]
+    assert len({base, *hashes}) == len(changed) + 1
+    assert package_geometry_hash(frame_package("other_id", frame(tape_a_mm=33))) == base            # 정수와 실수는 같다
+
+
+def test_coupon_hashes_did_not_move():
+    """값은 듀폰 프레임을 더하기 전 코드로 계산한 것이다(PKG는 `test_tape_coupon`)."""
+    assert [package_geometry_hash(tape_package("c", default_coupon(k))) for k in ("dcb", "enf")] == [
+        "147fa0749484cf9fe95a35bc521229ec6a81d3ad83135ff844cac5c1d74231ef",
+        "53f4ef8a51c0ec9d84ca25e8bc174f2c26a2e930d864b6a654615a73d782fe29"]
+
+
+# ---------------------------------------------------------------- 시험과 시편의 짝
+
+def test_which_tests_accept_which_specimen():
+    """모든 시험(등록 전인 고속 시험 포함) × 다섯 종류. None = 쓸 수 있다."""
+    dcb, enf, own = (*(tape_package(k, default_coupon(k)) for k in ("dcb", "enf")), frame_package("frame_a", FRAME))
+
+    def row(test_id: str) -> list[str | None]:
+        issues = [package_test_issue(p, test_id) for p in (PKG, IMPORTED, dcb, enf, own)]
+        assert {(i.code, i.path) for i in issues if i is not None} <= {(ErrorCode.INVALID_INPUT, "package.kind")}
+        return [None if i is None else i.message for i in issues]
+
+    assert row(IMPACT) == [FRAME_ONLY_MSG] * 4 + [None]
+    assert row(TAPE_STATIC.test_id) == [TAPE_ONLY_MSG, TAPE_ONLY_MSG, None, None, FRAME_UNSUPPORTED_MSG]
+    others = [t for t in TEST_KINDS.ids() if not t.startswith("tape.")]
+    assert len(others) >= 4
+    for test_id in others:
+        imported = None if test_id == "impact.chit@1" else IMPORTED_UNSUPPORTED_MSG
+        assert row(test_id) == [None, imported, *[TAPE_UNSUPPORTED_MSG] * 3]
+
+
+def test_the_two_tape_tests_share_a_plan_but_not_with_packages():
+    assert mixed_plan_text([TAPE_STATIC.test_id, IMPACT]) == ""
+    assert mixed_plan_text([IMPACT, "bending.3point@1"]) == MIXED_PLAN_MSG
+
+
 # ---------------------------------------------------------------- 검사
+
+def test_exactly_one_specimen_is_stored():
+    pkg = frame_package("frame_a", FRAME)
+    without = json.loads(canonical_json(pkg))
+    del without["frame"]                                                # 이 칸을 모르는 예전 프로그램이 읽은 모양
+    cases = [(pkg, []), (decode(PackageSpec, without), ["package.tape"]),
+             (dataclasses.replace(pkg, tape=default_coupon("dcb")), ["package.frame"]),
+             (dataclasses.replace(PKG, frame=FRAME), ["package.frame"]),
+             (frame_package("Frame 1", FRAME), ["package.package_id"]),
+             (frame_package("frame_a", frame(tape_material="PSA", panel_b_mm=32.0)),
+              ["package.frame.tape_b_mm", "package.frame.tape_material"])]
+    assert [[i.path for i in validate_package(p)] for p, _paths in cases] == [paths for _p, paths in cases]
+    assert "치수와 재료가 없습니다" in validate_package(cases[1][0])[0].message
+
 
 ERRORS = [
     *[(frame(**{name: v}), name, f"{lo:g} ~ {hi:g} mm") for name, _label, lo, hi in FRAME_SIZES

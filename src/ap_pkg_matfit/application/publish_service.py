@@ -11,7 +11,7 @@ from ap_pkg_matfit.domain.curves import (
     AxisKind, CurveBand, CurveSeries, FailureRule, MetricSummary, metric_summary,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import build_geometry
+from ap_pkg_matfit.domain.geometry import build_geometry, tape_material_of
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade
 from ap_pkg_matfit.domain.materials import LockedMaterialSet
@@ -45,8 +45,8 @@ def _card_context(plan: RunPlan, card_solver: str):  # noqa: ANN202
 
 
 def _given_tape_values(files: ProjectFiles, plan: RunPlan) -> tuple[tuple[str, float], ...]:
-    """테이프 정적 시험의 테이프 재료 `coh_*` 가운데 이 실행이 정하지도, 확정값으로 받지도 않은 입력값(키 정렬)."""
-    tapes = {r.package.tape.tape_material for r in plan.tape_recipes if r.package.tape is not None}
+    """테이프 시험의 테이프 재료 `coh_*` 가운데 이 실행이 정하지도, 확정값으로 받지도 않은 입력값(키 정렬)."""
+    tapes = {tape_material_of(r.package) for r in plan.link_snapshots().values()} - {None}
     found = {k for st in plan.stages if st.search is not None for k in st.search.keys}
     for src in (st.lock_source for st in plan.stages if tapes and st.lock_source is not None):
         if src.kind == "project":
