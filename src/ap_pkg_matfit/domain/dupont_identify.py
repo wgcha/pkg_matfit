@@ -15,7 +15,7 @@ from typing import Literal
 import numpy as np
 
 from .cohesive import ModeLaw
-from .dupont_calc import ImpactCase, ImpactCurve, simulate
+from .dupont_calc import ENERGY_MARGIN, ImpactCase, ImpactCurve, simulate
 from .errors import ErrorCode, MatfitError
 from .tape_identify import CORR_MAX, REFERENCE_ONLY, RMS_MIN, ParamSense
 
@@ -28,11 +28,10 @@ Level = Literal["yes", "caution", "no"]
 CHANGE = 0.05                      # 민감도를 볼 때 값에 주는 로그 변화
 SAMPLES = 1201                     # 민감도를 견주는 시각 수
 BARELY_OPEN = 0.1                  # 떨어지지 않았고 벌어짐이 파단 벌어짐의 이 몫 아래면 파괴 에너지를 정하기 어렵다
-ENERGY_MARGIN = 1.5                # 충격 에너지 / (파괴 에너지 × 넓이): 이보다 작으면 주의
 ONSET = 0.05                       # 시작점 = 측정한 최대 하중의 이 몫을 처음 넘는 때(목적함수의 정렬과 같다)
 MIN_POINTS = 10
 SCAN = 8                           # 출발값을 고를 때 계수 하나에 넣어 보는 값의 수
-TRY_BEST = 2                       # 끝까지 맞춰 보는 출발값 수
+TRY_BEST = 3                       # 끝까지 맞춰 보는 출발값 수(둘이면 드물게 다른 골에 빠진다)
 LOG_STEP, LOG_LIMIT = 0.03, 0.7    # 로그 공간의 차분 간격, 한 걸음 한도
 MAX_ROUNDS, MAX_DAMPING_TRIES = 12, 5
 STOP = 1e-4                        # 오차 제곱이 한 걸음에 이 비율보다 적게 줄면 멈춘다
@@ -250,5 +249,4 @@ def speed_levels(rates: Iterable[float | None]) -> int:
     return count
 
 
-__all__ = ["BARELY_OPEN", "ENERGY_MARGIN", "RATED", "STATIC", "ImpactEstimate", "ImpactJudgement", "estimate", "judge",
-           "speed_levels"]
+__all__ = ["BARELY_OPEN", "RATED", "STATIC", "ImpactEstimate", "ImpactJudgement", "estimate", "judge", "speed_levels"]

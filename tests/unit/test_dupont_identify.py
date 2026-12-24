@@ -110,6 +110,12 @@ def test_both_values_come_back_at_high_speed(law, seeds):
         assert ratios(found, law) == pytest.approx([1.0, 1.0], abs=0.2) and not found.reference_only
 
 
+def test_a_third_start_escapes_a_wrong_valley():
+    """출발값 둘이면 맞춤 오차 2 %에서 멈춰 고속 강도 기울기가 참값의 0.3배로 나오던 조건."""
+    law, case = ModeLaw(200.0, 7.0, 0.39, 0.0, 0.59, 2.0, 0.24, 2.0), hit(4000.0, 6.0, 2.0e-4)
+    assert ratios(estimate(case, law, *measured(case, law, 0), RATED), law) == pytest.approx([1.0, 1.0], abs=0.05)
+
+
 def test_only_the_strength_comes_back_when_the_tape_holds():
     """떨어지지 않은 시험: 파괴 에너지를 틀린 값(참값의 0.5 ~ 1.5배)에 고정해도 강도 기울기는 찾는다."""
     case = hit(2500.0)

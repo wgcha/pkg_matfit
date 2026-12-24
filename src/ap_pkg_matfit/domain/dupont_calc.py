@@ -22,6 +22,7 @@ DAMPING = 0.05                     # 휨 스프링 둘의 감쇠비
 STEP_PART = 0.1                    # 시간 간격 / 안정 한계(2/ω_max)
 STEPS_TO_BREAK = 30                # 팁 속도로 파단 벌어짐까지 가는 동안의 최소 스텝 수
 MAX_STEPS = 200_000
+ENERGY_MARGIN = 1.5                # 충격 에너지 / 테이프를 다 떼는 에너지: 이보다 작으면 다 떨어지지 않을 수 있다
 
 
 @dataclass(frozen=True, slots=True)
