@@ -36,7 +36,7 @@ from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC
 
 from .project_service import dataset_meta_path, load_observation
 from .recipe_combos import specimen_package
-from .speed_plan import SAME_SPEED, SpeedChoice, first_choice, saved_stages, speed_choices
+from .speed_plan import SpeedChoice, first_choice, same_speed, saved_stages, speed_choices
 from .tape_fit import (
     LABELS, PARAM_OF, SPREAD, TOO_FAR, CaseSenses, KeyNote, StartValue, TapeEstimate, case_curve, ready_cases,
 )
@@ -373,8 +373,8 @@ def _emptied(case: FrameCase) -> FrameCase:
 
 def _slowest(cases: Sequence[FrameCase]) -> Sequence[FrameCase]:
     """가장 느린 케이스와 속도가 같은(`SAME_SPEED`배 안) 케이스들."""
-    limit = SAME_SPEED * min((c.impact.velocity_mm_s for c in cases), default=0.0)
-    return [c for c in cases if c.impact.velocity_mm_s <= limit]
+    slowest = min((c.impact.velocity_mm_s for c in cases), default=0.0)
+    return [c for c in cases if same_speed(c.impact.velocity_mm_s, slowest)]
 
 
 def _found(cases: Iterable[FrameCase], stopped: Callable[[], bool]

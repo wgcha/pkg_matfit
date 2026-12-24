@@ -56,6 +56,11 @@ def test_what_can_be_chosen_and_the_first_choice(count, static, want):
     assert PB.fit_cases(project, FAST, lock_from="base.out") == ("f1", "f2", "f3")[:count]
 
 
+@pytest.mark.parametrize("slow,fast,count", [(3000.0, 3450.0, 1), (1000.0, 1150.0, 1), (700.0, 805.0, 1), (3000.0, 3451.0, 2)])
+def test_the_edge_of_a_group_has_no_rounding_error(slow, fast, count):
+    assert len(SP.speed_groups([_case("a", slow), _case("b", fast)], FAST)) == count
+
+
 def test_close_speeds_are_one_group():
     cases = [_case("c", 2350.0), _case("b", 2280.0), _case("a", 2000.0), _case("a_p50", 2000.0), _case("v", 5000.0, role="validation")]
     groups = SP.speed_groups(cases, FAST)

@@ -64,18 +64,34 @@ def fitting_cases(cases: Iterable[CaseSpec], test: str, source_of: SourceOf | No
                  and representative_tag(c.case_id, ids, source_of) is None)
 
 
-def speed_groups(cases: Iterable[CaseSpec], test: str, source_of: SourceOf | None = None) -> tuple[SpeedGroup, ...]:
-    """피팅 케이스를 하중의 속도로 묶은 것(느린 것부터). 속도가 없는 케이스는 뺀다."""
-    own = fitting_cases(cases, test, source_of)
-    speed = {c.case_id: dict(c.load).get("velocity", 0.0) for c in own}
+def same_speed(speed_mm_s: float, slowest_mm_s: float) -> bool:
+    """묶음에서 가장 느린 속도와 같은 속도로 보는가(3.45 m/s는 3 m/s와 같다: 곱셈의 소수 오차는 봐준다)."""
+    return speed_mm_s <= SAME_SPEED * slowest_mm_s * (1 + 1e-9)
+
+
+def _speed(case: CaseSpec) -> float:
+    return float(dict(case.load).get("velocity", 0.0))
+
+
+def _by_speed(cases: Iterable[CaseSpec]) -> list[list[CaseSpec]]:
+    """같은 속도끼리 묶은 케이스(느린 것부터). 속도가 없는 케이스는 뺀다."""
     found: list[list[CaseSpec]] = []
-    for c in sorted((c for c in own if speed[c.case_id] > 0), key=lambda c: speed[c.case_id]):
-        if found and speed[c.case_id] <= SAME_SPEED * speed[found[-1][0].case_id]:
+    for c in sorted((c for c in cases if _speed(c) > 0), key=_speed):
+        if found and same_speed(_speed(c), _speed(found[-1][0])):
             found[-1].append(c)
         else:
             found.append([c])
-    return tuple(SpeedGroup(float(f"{math.exp(sum(math.log(speed[c.case_id]) for c in g) / len(g)):.6g}"),
-                            tuple(c.case_id for c in g), any(c.dataset_id is not None for c in g)) for g in found)
+    return found
+
+
+def _group(cases: Sequence[CaseSpec]) -> SpeedGroup:
+    return SpeedGroup(float(f"{math.exp(sum(math.log(_speed(c)) for c in cases) / len(cases)):.6g}"),
+                      tuple(c.case_id for c in cases), any(c.dataset_id is not None for c in cases))
+
+
+def speed_groups(cases: Iterable[CaseSpec], test: str, source_of: SourceOf | None = None) -> tuple[SpeedGroup, ...]:
+    """피팅 케이스를 하중의 속도로 묶은 것(느린 것부터). 속도가 없는 케이스는 뺀다."""
+    return tuple(_group(g) for g in _by_speed(fitting_cases(cases, test, source_of)))
 
 
 def default_speed(groups: Sequence[SpeedGroup]) -> SpeedGroup | None:
@@ -265,5 +281,5 @@ def _names(rows: Sequence[StageRow], kind: TestKind) -> str:
 
 
 __all__ = ["NEED_SPEEDS", "OWN_SPEED_NOTE", "RATES", "SAME_SPEED", "SpeedChoice", "SpeedGroup", "choice_note", "choose_speed",
-           "current_choice", "default_speed", "first_choice", "fitting_cases", "saved_stages", "speed_choices", "speed_groups",
+           "current_choice", "default_speed", "first_choice", "fitting_cases", "same_speed", "saved_stages", "speed_choices", "speed_groups",
            "speeds_text"]
