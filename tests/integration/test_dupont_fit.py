@@ -186,7 +186,7 @@ def test_an_offset_is_told(tmp_path):
     app.recipe_links.confirm_combos(TAPE_IMPACT_LINK.kind, IMPACT_METHOD, (FRAME,))
     text = "팁이 시편 가운데에서 2 mm 벗어나 있어"
     assert all(text in c.remark for c in dupont_fit_for(app).judge(FAST))
-    assert sum(text in n for n in _estimate(app).notes) == 2
+    assert sum(text in n for n in _estimate(app).notes) == 1
 
 
 def test_reasons_when_there_is_nothing_to_estimate(grows):
@@ -206,20 +206,23 @@ def test_one_speed_level_is_warned():
     assert speed_text([570.0, 1700.0]) == speed_text([None]) == speed_text([]) == ""
 
 
-def test_the_plan_warns_until_a_second_speed_is_checked(tmp_path):
-    fx, app = make_two_step_project(tmp_path, GROWS)
+def test_a_check_case_of_another_speed_is_counted(tmp_path):
+    _fx, app = make_two_step_project(tmp_path, GROWS)
+    fit, ps, adv = dupont_fit_for(app), app.project_service, advisor_for(app)
 
-    def warned(**stage):
-        found = [i for i in app.run_service.validate_recipe(write_two_step(fx.root, **stage)) if "에서만 맞는 것이" in i.message]
-        return [(i.severity, i.path) for i in found]
-    assert warned() == []
-    assert warned(impact=("imp_3",)) == [("warning", "stages[1].cases")]
-    ps = app.project_service
+    def told():
+        return [n for n in adv.advise_plan("high", TAPE_IMPACT.test_id, ("imp_3",), RATE_KEYS, 60).notes if "에서만 맞는 것이" in n]
+    assert speed_note(fit.judge(FAST)) == "" and len(told()) == 1
     ps.update_case(replace(ps.load().case("imp_2"), role="validation"))
-    assert warned(impact=("imp_3",)) == [] and dupont_fit_for(app).checks() == ("imp_2",)
-    ps.update_baseline({}, clear=RATE_KEYS)                   # 시작값이 없다: 속도 대신 그것을 알린다
-    told = [i.message for i in app.run_service.validate_recipe(write_two_step(fx.root, impact=("imp_3",))) if "시작값" in i.message]
+    assert fit.checks() == ("imp_2",) and told() == []
+
+
+def test_a_plan_without_start_values_is_warned(tmp_path):
+    fx, app = make_two_step_project(tmp_path, GROWS, baseline=without(GROWS, *RATE_KEYS))
+    told = [i.message for i in app.run_service.validate_recipe(write_two_step(fx.root)) if "시작값" in i.message]
     assert len(told) == 2 and told[0].startswith("tape.coh_t1의 시작값이 비어 있어 모델 범위 전체에서 찾습니다")
+    app.project_service.set_search_bounds([("tape.coh_t1", 0.1, 1.0)])
+    assert len([i for i in app.run_service.validate_recipe(write_two_step(fx.root)) if "시작값" in i.message]) == 1
 
 
 # ---------------------------------------------------------------- [변수 추천]

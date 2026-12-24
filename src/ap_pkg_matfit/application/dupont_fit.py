@@ -200,15 +200,6 @@ def speed_note(found: Iterable[CaseSenses]) -> str:
     return speed_text(c.rate for c in found if not c.error)
 
 
-def tape_rate(case: CaseSpec, recipe: Any, values: Mapping[str, float]) -> float | None:
-    """이 재료 값에서 계산기가 낸 테이프 속도 1/s. 고속 값이 비어 있거나 항복하지 않거나 계산할 수 없으면 None."""
-    try:
-        law = _law(values, recipe.package.frame)
-        return _curve(_impact(case, recipe, values), law, True).rate if _has_rated(law) else None
-    except MatfitError:
-        return None
-
-
 # ---------------------------------------------------------------- 서비스
 
 class DupontFit:
@@ -425,4 +416,4 @@ def dupont_fit_for(app: Any) -> DupontFit | None:
 
 
 __all__ = ["BARELY", "EMPTY", "REFERENCE_RATE", "ROUGH", "DupontFit", "FrameCase", "dupont_fit_for", "empty_value_text", "is_rated",
-           "speed_note", "speed_text", "tape_rate"]
+           "speed_note", "speed_text"]

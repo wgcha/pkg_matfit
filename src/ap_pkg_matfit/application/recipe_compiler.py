@@ -738,17 +738,6 @@ class RecipeCompiler:
                     lock_output=None, lock_source=None, result_dir="results/validation",
                     wave=(waves[-1] + 1) if waves else 0))
 
-        checked = [c for s in stages if s.kind == "validate" for c in s.cases]
-        for s in stages:                               # 고속 값을 맞추는 테이프 단계: 테이프 속도가 한 수준뿐이면 알린다
-            link = link_for(s.test_id)
-            if s.kind != "fit" or s.lock_source is None or s.test_id not in FRAME_TESTS or link is None:
-                continue
-            snaps = link_snaps.get(link.kind, {})
-            rates = [dupont_fit.tape_rate(c, snaps[pair], self._project.baseline.as_dict())
-                     for c in (*s.cases, *checked) if c.test_id == s.test_id and (pair := link.linked(c)) in snaps]
-            if text := dupont_fit.speed_text(rates):
-                warn(f"stages[{s.index}].cases", f"단계 {s.stage_id}: {text}")
-
         if mode in ("model_only", "verify"):           # verify: 케이스마다 모델 행(관측·검증 행 없음, 단계 19)
             wanted = list(case_ids) if case_ids else list(dict.fromkeys(all_stage_cases))
             model_rows: list[StagePlan] = []
