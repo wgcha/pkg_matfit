@@ -65,7 +65,8 @@ _YIELD_NOTE = re.compile(r"케이스 (\S+): 판의 최대 응력이 약 (\d+) MP
 RUN_BLOCKED = ("검사 오류가 있어 실행하지 않았습니다. 아래 '검사'의 문제를 고친 뒤 다시 누르세요.",
                "선택 단계에 검사 오류가 있어 실행하지 않았습니다")          # [이 계획으로 실행], [선택 단계만 실행]
 SPLIT_HOW = "한 종류의 단계만 남기고 저장 경로를 새 이름으로 바꿔 저장하면 됩니다."      # PKG 시험과 테이프 시험을 나누는 방법
-ESTIMATE_FIRST = "시편 설계 탭의 [초기값 추정]으로 시작값을 먼저 넣으세요"      # 속도 항까지에서 찾을 값이 재료 표에 비어 있다
+# 속도 항까지에서 찾을 값이 재료 표에 비어 있다. [초기값 추정] 창은 저장된 계획의 방식으로 열린다
+ESTIMATE_FIRST = "저장한 뒤 시편 설계 탭의 [초기값 추정]으로 시작값을 넣으세요"
 ADAPTIVE_TIP = "첫 해석 결과로 범위 중심 옮김 · 최적값이 범위 끝이면 그쪽으로 범위 이동 · 충분히 맞으면 일찍 끝냄"
 
 
@@ -94,6 +95,7 @@ class StagePage(QWidget):
         self._saved_rel = ""                # 마지막으로 저장한 레시피 경로
         self._new_plan = False              # 이 화면에서 새로 만드는 계획(첫 저장 전): 저장 경로·ID·대상을 화면이 정한다
         self._speed_removed: tuple[StageRow, ...] = ()      # 속도 고르기가 계획에서 뺀 단계(다른 계획을 열거나 새로 시작할 때까지 되돌린다)
+        self._speed_message = ""            # 속도를 고를 때의 안내 글(저장하면 지운다)
 
         self.picker = RecipePicker(app.project_root)
         self.picker.setToolTip("계획 파일을 고르면 바로 불러옵니다.")
@@ -747,6 +749,8 @@ class StagePage(QWidget):
             self._show_verdict(describe_error(e), "저장 실패", "danger")
             return None
         self._dirty = False
+        if self.message.text() == self._speed_message:
+            self.message.setText("")      # 저장하기 전에 할 일을 알리던 글이다
         if self._new_plan:                # 이제부터는 이 파일을 불러온 것과 같다
             self._new_plan = False
             self.save_path.setText(rel)
@@ -912,8 +916,10 @@ class StagePage(QWidget):
         self._mark_dirty()
         problems = self.message.text() if self.model.issues() else ""
         have = {*m.baseline.as_dict(), *m.manual_bounds()}
-        empty = choice.group is None and self._tape_fit(test) is not None and any(k not in have for r in rows if r.test == test for k in r.material_keys)
-        self.message.setText(" · ".join(x for x in (note, target, ESTIMATE_FIRST if empty else "", problems) if x))
+        empty = choice.group is None and self._tape_fit(test) is not None \
+            and any(k not in have for r in rows if r.test == test for k in r.material_keys)
+        self._speed_message = " · ".join(x for x in (note, target, ESTIMATE_FIRST if empty else "", problems) if x)
+        self.message.setText(self._speed_message)
 
     def _speed_new_row(self, test: str, cases: tuple[str, ...], role: str) -> StageRow:
         """`choose_speed`가 넣는 단계: 피팅 변수는 이 속도 구분에서 케이스의 시편으로 정할 수 있는 시험 종류의 기본 변수."""

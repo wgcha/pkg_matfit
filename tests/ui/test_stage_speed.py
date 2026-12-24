@@ -102,6 +102,7 @@ def test_the_static_stage_comes_back_after_a_save(app, make_window):
     _pick(page, "한 속도 카드 · 3 m/s")
     assert "저장 전까지" not in page.message.text()
     assert page.save_and_validate(), page.result_label.text()
+    assert page.message.text() == ""                                                    # 저장하기 전의 안내는 지운다
     page.cases_changed()                                                                # 3번 탭의 저장: 같은 계획을 다시 읽는다
     _pick(page, "속도 항까지")
     assert page.model.to_recipe() == before and page.model.rows[0].max_evaluations == 120
@@ -182,7 +183,9 @@ def test_empty_start_values_point_to_the_estimate(app, make_window):
     _pick(page, "한 속도 카드 · 3 m/s")
     assert SP.ESTIMATE_FIRST not in page.message.text()                                 # 한 속도 카드가 찾는 값은 들어 있다
     _pick(page, "속도 항까지")
-    assert page.message.text().endswith(f" · {SP.ESTIMATE_FIRST}")
+    assert page.message.text().endswith(f" · {SP.ESTIMATE_FIRST}") and SP.ESTIMATE_FIRST.startswith("저장한 뒤 ")
+    page.save_and_validate()
+    assert page.message.text() == ""                                                    # 저장했으니 창이 이 방식으로 열린다
 
 
 def test_another_test_gets_the_same_row(app, make_window):
