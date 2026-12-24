@@ -241,6 +241,24 @@ def _baseline_out_of_limit(basis: KnowledgeBasis, values: Mapping[str, float], m
 
 
 class RecipeCompiler:
+    def __init__(self, registry: Registry, project: ProjectManifest, catalog: ProfileCatalog,
+                 files: ProjectFiles, link_services: Mapping[str, object] | None = None,
+                 card_reader: Callable[[str, str], tuple[CardEntry, str]] | None = None,
+                 knowledge: KnowledgeBasis | None = None) -> None:
+        # link_services: 시험 레시피 연결 종류 → 확정 서비스(예: "rig" → RigRecipeService). 있으면 연결 검사가
+        # 서비스 상태(예: 확정 뒤 시험기 설정 변경)도 오류로 본다(`RecipeLink.check_compile`).
+        # card_reader: (card_id, sha256) → (card.json, card.k). None이면 프로젝트 사본(`read_project_card`) — 가상검증
+        # 미리보기만 라이브러리 카드를 읽는다(단계 19 §3.3).
+        self._link_services = dict(link_services or {})
+        self._card_reader = card_reader
+        self._reg = registry
+        self._project = project
+        self._catalog = catalog
+        self._files = files
+        # 물리 타당성 근거(단계 22 K1): 분류된 재료의 카탈로그 한계가 탐색 절대 한계 기본값이 된다(사용자 한계가 이긴다)
+        self._knowledge = knowledge
+        self.warnings: tuple[Issue, ...] = ()       # 마지막 compile의 경고(오류 아님)
+
     def _targets(self, package: PackageSpec | None, recipe: RecipeSpec, case_ids: Sequence[str]) -> tuple[PackageSpec, ...]:
         """재료 이름·모드·단위를 모을 대상: 계획의 PKG, 테이프 시편이면 계획의 케이스가 연결된 같은 테이프의 확정 시편까지(금속
         이름은 시편마다 다를 수 있다). 읽을 수 없는 확정본은 연결 검사가 따로 알린다."""
@@ -266,24 +284,6 @@ class RecipeCompiler:
             if tape_material_of(own) == tape:
                 out.append(own)
         return tuple(out)
-
-    def __init__(self, registry: Registry, project: ProjectManifest, catalog: ProfileCatalog,
-                 files: ProjectFiles, link_services: Mapping[str, object] | None = None,
-                 card_reader: Callable[[str, str], tuple[CardEntry, str]] | None = None,
-                 knowledge: KnowledgeBasis | None = None) -> None:
-        # link_services: 시험 레시피 연결 종류 → 확정 서비스(예: "rig" → RigRecipeService). 있으면 연결 검사가
-        # 서비스 상태(예: 확정 뒤 시험기 설정 변경)도 오류로 본다(`RecipeLink.check_compile`).
-        # card_reader: (card_id, sha256) → (card.json, card.k). None이면 프로젝트 사본(`read_project_card`) — 가상검증
-        # 미리보기만 라이브러리 카드를 읽는다(단계 19 §3.3).
-        self._link_services = dict(link_services or {})
-        self._card_reader = card_reader
-        self._reg = registry
-        self._project = project
-        self._catalog = catalog
-        self._files = files
-        # 물리 타당성 근거(단계 22 K1): 분류된 재료의 카탈로그 한계가 탐색 절대 한계 기본값이 된다(사용자 한계가 이긴다)
-        self._knowledge = knowledge
-        self.warnings: tuple[Issue, ...] = ()       # 마지막 compile의 경고(오류 아님)
 
     def compile(self, recipe: RecipeSpec, profile: ExecutionProfile, *, recipe_sha256: str,
                 mode: Literal["recipe", "model_only", "verify"] = "recipe",
@@ -381,7 +381,8 @@ class RecipeCompiler:
                     bad(f"baseline.{i.path}", empty if empty and i.path not in base_keys else i.message, i.code)
 
         for metal in dict.fromkeys(p.frame.panel_material for p in targets if p.frame is not None):
-            if metal not in raw_names and not any(k.startswith(f"{metal}.") for k in base_keys):    # 값이 하나도 없는 재료는 위에서 넘어간다
+            # 값이 하나도 없는 재료는 위의 검사가 넘어간다
+            if metal not in raw_names and not any(k.startswith(f"{metal}.") for k in base_keys):
                 bad(f"baseline.{metal}", f"창판 재료 {metal}의 탄성계수·푸아송비·밀도 값이 없습니다 — 시편 설계 탭에서 넣으세요")
 
         def material_fields(rate: str) -> dict[str, dict[str, float]] | None:
