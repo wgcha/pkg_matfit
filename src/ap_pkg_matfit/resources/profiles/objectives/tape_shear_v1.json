@@ -4,8 +4,7 @@
     {"name": "peak_force", "weight": 1.0, "required_pct": 10.0, "challenge_pct": 5.0},
     {"name": "impulse", "weight": 1.0, "required_pct": 10.0, "challenge_pct": 5.0},
     {"name": "rise_time", "weight": 0.0, "required_pct": 10.0, "challenge_pct": 5.0},
-    {"name": "contact_time", "weight": 0.0, "required_pct": 10.0, "challenge_pct": 5.0},
-    {"name": "loading_slope", "weight": 0.0, "required_pct": 10.0, "challenge_pct": 5.0}
+    {"name": "contact_time", "weight": 0.0, "required_pct": 10.0, "challenge_pct": 5.0}
   ],
   "r2_weight": 0.5,
   "failure_weight": 0.0,

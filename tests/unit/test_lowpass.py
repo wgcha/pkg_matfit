@@ -61,7 +61,9 @@ def ringing(t, swing):
 
 
 def test_shear_profiles_are_the_normal_ones_with_the_filter():
-    assert replace(SHEAR, objective_id=NORMAL.objective_id, lowpass_hz=0.0) == NORMAL and SHEAR.lowpass_hz == 5000.0
+    """하중 기울기만 없다: 닿은 순간부터 시작하는 데이터에서는 거른 곡선의 첫 값이 이미 커서 구할 수 없다."""
+    kept = tuple(m for m in NORMAL.metrics if m.name != "loading_slope")
+    assert replace(SHEAR, objective_id=NORMAL.objective_id, lowpass_hz=0.0) == replace(NORMAL, metrics=kept) and SHEAR.lowpass_hz == 5000.0
     gates = [CATALOG.gate(f"tape_{k}_qualification_v1", "stop") for k in ("shear", "impact")]
     assert replace(gates[0], profile_id=gates[1].profile_id) == gates[1]
 
@@ -74,6 +76,13 @@ def test_a_different_ringing_of_the_same_tape_is_not_an_error_after_the_filter()
     assert raw.metrics[0].rel_error_pct > 20 and smooth.metrics[0].rel_error_pct < 5
     assert smooth.metrics[1].name == "impulse" and smooth.metrics[1].rel_error_pct < 5
     assert smooth.r2 > 0.99 > raw.r2 and smooth.time_shift_s == raw.time_shift_s       # 시작점은 거르기 전 곡선으로
+
+
+def test_data_that_start_at_the_contact_leave_no_metric_empty():
+    t = np.linspace(0.0, 9e-4, 901)
+    after = np.linspace(0.0, 1.2e-3, 2401)
+    ev = run(curve(t, ringing(t, 300.0)), curve(after, ringing(after, 300.0)), SHEAR)
+    assert [m.name for m in ev.metrics if m.rel_error_pct is None] == []
 
 
 def test_no_filter_is_left_out_of_the_file_and_the_hash():

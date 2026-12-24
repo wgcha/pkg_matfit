@@ -438,6 +438,7 @@ class ProjectService:
         self.last_profile_retargets: tuple[str, ...] = ()
         self._cards: MaterialCardLibrary | None = None   # 전역 재료카드 라이브러리(단계 18), bootstrap이 붙인다
         self._methods_for: object | None = None        # 시편 → 대상으로 켠 시험 레시피(시편 삭제 거절), bootstrap이 붙인다
+        self._method_tabs: object | None = None        # 시편 → 그 시험 레시피가 있는 탭의 이름
         self._method_friction: object | None = None    # 조건 케이스 마찰 → 방법(단계 18 D2), bootstrap이 붙인다
         self.last_friction_methods: tuple[str, ...] = ()     # 마지막 set_friction이 같은 값을 쓴 방법
         self.last_friction_warnings: tuple[Issue, ...] = ()  # 마지막 set_friction이 방법에 쓰지 못한 경고
@@ -972,7 +973,8 @@ class ProjectService:
                 raise _invalid(f"시편 {package_id}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {', '.join(methods)}. "
                                "압축 탭의 대상 시편에서 먼저 끄세요", "package_id")
             if methods:
-                tab = "테이프 정적" if pkg.frame is None else "테이프 고속"
+                tabs = self._method_tabs(pkg) if callable(self._method_tabs) else ()
+                tab = ", ".join(tabs) or ("테이프 정적" if pkg.frame is None else "테이프 고속")
                 raise _invalid(f"시편 {package_id}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {', '.join(methods)}. "
                                f"{tab} 탭의 대상 시편에서 먼저 끄세요", "package_id")
             return replace(m, packages=tuple(p for p in m.packages if p.package_id != package_id),
@@ -1070,9 +1072,9 @@ class ProjectService:
             self.last_friction_methods, self.last_friction_warnings = tuple(saved), tuple(warns)
         return out
 
-    def attach_methods_for(self, fn: object) -> None:
-        """(시편) → 그 시편을 대상으로 켠 시험 레시피 이름들: `delete_package`가 부른다."""
-        self._methods_for = fn
+    def attach_methods_for(self, fn: object, tabs: object | None = None) -> None:
+        """(시편) → 그 시편을 대상으로 켠 시험 레시피 이름들, `tabs` = 그 레시피가 있는 탭 이름들: `delete_package`가 부른다."""
+        self._methods_for, self._method_tabs = fn, tabs
 
     def attach_method_friction(self, fn: object) -> None:
         """(조건 케이스들, μs, μd, DC) → (저장한 방법 ID, 경고 Issue): `set_friction`이 방법 조건 케이스에 부른다."""

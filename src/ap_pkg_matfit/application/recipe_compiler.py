@@ -48,7 +48,7 @@ from .recipe_links import (
 )
 from .registry import Registry
 from .speed_plan import not_faster, speeds_text
-from .speed_scope import REFERENCE_RATES, FitStage, one_speed_kinds, unused_rates, used_speeds
+from .speed_scope import REFERENCE_RATES, FitStage, borrowed_rates, one_speed_kinds, unused_rates, used_speeds
 from .tape_recipes import TapeRecipe
 from .compression_recipes import CompressionRecipe
 
@@ -225,6 +225,22 @@ def _fit_stages(recipe: RecipeSpec) -> list[FitStage]:
     return [(st.test, st.lock_from, st.material_keys) for st in recipe.stages]
 
 
+def _no_reference_rate(key: str, rate: str, use: str = "찾으려면") -> str:
+    """속도 계수 `key`의 기준 속도 `rate`가 비어 있다는 글."""
+    return f"{key}를 {use} 기준 변형률 속도 {rate}가 있어야 합니다 — 재료 값에 넣으세요"
+
+
+def _fast_test_lock(stage: StageSpec, source: StageSpec) -> str:
+    """단계마다 속도 항을 켜고 끄는 시험(`TestKind.rate_by_stage`)이 그런 다른 시험의 확정값을 받으면 고칠 곳을 알리는 글, 아니면 "".
+    받으면 이 시험의 정적 값이 없는 채로 속도 항이 켜진다."""
+    kind, other = TEST_KINDS.get(stage.test), TEST_KINDS.get(source.test)
+    if kind is None or other is None or kind is other or not (kind.rate_by_stage and other.rate_by_stage):
+        return ""
+    static = next((f"{k.label} 단계나 " for k in TEST_KINDS.all() if k.family == kind.family and k.rate == "static"), "")
+    return (f"단계 {stage.id}({kind.label})가 다른 고속 시험의 단계 {source.id}({other.label})의 확정값을 받습니다 — '앞 단계 확정값 "
+            f"받기' 칸에서 {static}{kind.label} 시험의 저속 단계를 고르세요")
+
+
 def _static_rivals(recipe: RecipeSpec, stage: StageSpec) -> tuple[str, ...]:
     """확정값을 받지 않아 정적 값을 찾는 단계(`TestKind.rate_by_stage`)와 같은 값을 찾는 같은 계열의 정적 시험 단계."""
     kind = TEST_KINDS.get(stage.test)
@@ -332,8 +348,10 @@ class RecipeCompiler:
                          warn: Callable[[str, str], None]) -> ProjectManifest:
         """이 계획이 쓰는 속도 값으로 바꾼 프로젝트(계약 stage28-tape-impact §9.1, stage30-tape-shear §7). 같은 시험의 느린 단계가 넘긴
         정적 값에 속도 항을 더하는 단계가 있으면 기준 속도를 그 느린 단계의 속도로 바꾸고(그 단계보다 빠르지 않은 케이스는 알린다), 한
-        속도 시험이 있으면 재료 표에서 쓰지 않는 속도 값을 뺀다. 다른 계획은 그대로."""
-        base = self._project.baseline
+        속도 시험이 있으면 재료 표에서 쓰지 않는 속도 값을 뺀다. 바꾼 기준 속도를 대신 쓰던 다른 시험에는 재료 표의 값을 제자리에 옮겨
+        적는다. 다른 계획은 그대로."""
+        base, table, stages = self._project.baseline, self._project.baseline.as_dict(), _fit_stages(recipe)
+        kinds = {st.test for st in recipe.stages if (k := TEST_KINDS.get(st.test)) is not None and k.rate_by_stage}
         for st in recipe.stages:
             kind, link, out = TEST_KINDS.get(st.test), link_for(st.test), f"{st.id}.{dict(st.outputs).get('lock')}"
             rated = [(i, o) for i, o in enumerate(recipe.stages) if o.test == st.test and o.lock_from == out]
@@ -345,12 +363,27 @@ class RecipeCompiler:
             found = {} if link is None else link.base_rates(LinkEnv(self._files, self._reg, self._project, self._link_services), slow)
             old = base.as_dict()
             if changed := {k: v for k, v in found.items() if old.get(k) != v}:
-                table = ", ".join(dict.fromkeys(f"{old[k]:g}" for k in changed if k in old))
-                warn("baseline", f"기준 속도를 저속 단계의 {kind.rate_name} {', '.join(dict.fromkeys(f'{v:g}' for v in changed.values()))} /s로 "
-                                 "씁니다" + (f"(재료 표의 값 {table} /s 대신)" if table else ""))
+                before = ", ".join(dict.fromkeys(f"{old[k]:g}" for k in changed if k in old))
+                warn("baseline", (f"{kind.label}: " if len(kinds) > 1 else "") + f"기준 속도를 저속 단계의 {kind.rate_name} "
+                     f"{', '.join(dict.fromkeys(f'{v:g}' for v in changed.values()))} /s로 씁니다"
+                     + (f"(재료 표의 값 {before} /s 대신)" if before else ""))
                 base = base.merged(ParameterSet.of(changed))
-        if gone := unused_rates(_fit_stages(recipe), base.as_dict(), materials):
-            warn("baseline", f"한 속도 카드라서 재료 표의 속도 값({', '.join(dict.fromkeys(gone.values()))})은 쓰지 않습니다")
+        rates = base.as_dict()
+        for key, (own, lent) in borrowed_rates(stages, rates, materials).items():
+            if rates[lent] == table.get(lent):
+                continue
+            if lent in table:
+                base = base.merged(ParameterSet.of({own: table[lent]}))
+            elif searching := [i for i, st in enumerate(recipe.stages) if key in st.material_keys]:
+                for i in searching:
+                    bad(f"stages[{i}].material_keys", _no_reference_rate(key, own))
+            else:
+                bad(f"baseline.{own}", _no_reference_rate(key, own, "쓰려면"))
+        if gone := unused_rates(stages, base.as_dict(), materials):
+            if given := dict.fromkeys(text for k, text in gone.items() if k in table):
+                one = one_speed_kinds(stages)
+                why = f"{', '.join(k.label for k in one)} 시험은 속도 항 없이 맞추므로" if len(one) < len(kinds) else "한 속도 카드라서"
+                warn("baseline", f"{why} 재료 표의 속도 값({', '.join(given)})은 쓰지 않습니다")
             base = ParameterSet(tuple((k, v) for k, v in base.values if k not in gone))
         return self._project if base is self._project.baseline else replace(self._project, baseline=base)
 
@@ -640,6 +673,8 @@ class RecipeCompiler:
                         bad(f"{path}.lock_from", f"선행 단계의 outputs.lock이 아니다: {st.lock_from}")
                     else:
                         lock_keys = src[1]
+                        if mixed_rate := _fast_test_lock(st, recipe.stages[src[0]]):
+                            bad(f"{path}.lock_from", mixed_rate)
                     lock_source = LockSource("internal", st.lock_from, None)
                 for i in check_key_overlap(
                         LockedMaterialSet("", "", "", "", "", "", 0, "", (), lock_keys, ParameterSet(()), ""),
@@ -708,8 +743,7 @@ class RecipeCompiler:
                 mat, _, name = k.partition(".")
                 ref_rates = REFERENCE_RATES.get(name, ())
                 if ref_rates and not any(f"{mat}.{r}" in base_keys for r in ref_rates):
-                    bad(f"{path}.material_keys", f"{k}를 찾으려면 기준 변형률 속도 {mat}.{ref_rates[0]}가 있어야 합니다 — "
-                                                 "재료 값에 넣으세요")
+                    bad(f"{path}.material_keys", _no_reference_rate(k, f"{mat}.{ref_rates[0]}"))
                 elif ref_rates and st.test in FRAME_TESTS and k not in {*base_keys, *project.manual_bounds()}:
                     warn(f"{path}.material_keys", f"{k}의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — 시편 설계 탭의 "
                                                   "[초기값 추정]으로 먼저 넣으세요")
