@@ -182,7 +182,7 @@ def test_static_values_that_are_still_defaults_are_told_and_can_be_found(screen)
 
 
 def test_a_long_reason_is_shown_in_full(screen, pump):
-    s = screen(truth={**GROWS, "tape.coh_t1": 2.1})
+    s = screen(truth={**GROWS, "tape.coh_t1": 1.75})
 
     def look(dlg):
         assert s.cells(dlg, "tape.coh_t1")[C_FIT] == f"주의 — {BARELY}"

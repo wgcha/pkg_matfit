@@ -341,7 +341,7 @@ def _patched_specimen(pkg: PackageSpec, part: str, args: Mapping[str, Any]) -> t
     """지금 테이프 시편에 준 `part`("tape" | "frame") 칸만 덮은 시편과 실제로 바뀐 칸 경로."""
     others = ("length_mm", "width_mm", "layers", "blocks", *(k for k in _SPECIMENS if k != part))
     if any(args.get(k) not in (None, [], {}) for k in others):
-        raise invalid(part, f"{'듀폰 프레임' if part == 'frame' else 'DCB·ENF'} 시편은 {part} 칸으로 고칩니다")
+        raise invalid(part, f"{'듀폰 프레임' if part == 'frame' else '테이프'} 시편은 {part} 칸으로 고칩니다")
     (sizes, materials), now, given = _SPECIMENS[part], getattr(pkg, part), args.get(part) or {}
     upd: dict[str, Any] = {k: _positive(given, k, f"{part}.{k}") for k in sizes}
     upd.update({k: given.get(k) for k in materials})

@@ -108,7 +108,9 @@ class ReportPage(QWidget):
         self.demo_banner = demo_banner()
         self.stepper = Stepper(("검토", "승인", "내보내기"))
         self.kpi_cards = [KpiCard(m) for m in rd.FIVE_METRICS]
-        self.tape_cards = [KpiCard(m) for m in rd.TAPE_METRICS]     # 테이프 실행이면 다섯 카드 대신 보인다
+        self.tape_cards = [KpiCard(m) for m in rd.TAPE_METRICS]     # 테이프 정적 단계면 다섯 카드 대신 보인다
+        self.fast_cards = [KpiCard(m) for m in rd.FAST_METRICS]     # 테이프 고속 단계면 이 카드가 보인다
+        self._tape_rows: list | None = None
         self.tape_warning = QLabel("")          # 테이프 실행의 최적 후보 해석에 붙은 표시(운동 에너지 등)
         self.tape_warning.setWordWrap(True)
         theme.set_tone(self.tape_warning, "warning")
@@ -183,9 +185,9 @@ class ReportPage(QWidget):
         ll.addWidget(self.demo_banner)
         kpis = QHBoxLayout()
         kpis.setSpacing(10)
-        for k in (*self.kpi_cards, *self.tape_cards):
+        for k in (*self.kpi_cards, *self.tape_cards, *self.fast_cards):
             kpis.addWidget(k, 1)
-        for k in self.tape_cards:
+        for k in (*self.tape_cards, *self.fast_cards):
             k.setVisible(False)
         ll.addLayout(kpis)
         ll.addWidget(self.tape_warning)
@@ -223,7 +225,7 @@ class ReportPage(QWidget):
         self.reject_btn.clicked.connect(lambda: self.decide("rejected"))
         self.publish_btn.clicked.connect(self.publish)
         self.register_btn.clicked.connect(self.register_cards)
-        self.stage_combo.activated.connect(lambda _i: self._draw_overlay())
+        self.stage_combo.activated.connect(lambda _i: (self._show_tape_cards(), self._draw_overlay()))
         self.overlay.case_combo.activated.connect(lambda _i: self._draw_overlay())
         self.refresh_runs()
 
@@ -306,16 +308,14 @@ class ReportPage(QWidget):
             self._plan = None
         csv_text = _files.read_text(paths.metrics_csv) if paths.metrics_csv is not None else ""
         rows = parse_csv(csv_text) if csv_text else []
-        tape = rd.is_tape_run(self._plan)
+        tape = rd.is_tape_run(self._plan) or any(map(rd.is_fast_stage, (self._plan or {}).get("stages", [])))
         if tape:
-            rows = rd.tape_rows(rows)
+            rows = rd.tape_rows(rows, rd.best_ids(self._app.project_root, rid, self._plan))
         self._plot(rows, tape)
-        ks = {k.metric: k for k in (rd.tape_kpis(rows) if tape else rd.kpis(rows))}
+        self._tape_rows = rows if tape else None
+        ks = {} if tape else {k.metric: k for k in rd.kpis(rows)}
         for card in self.kpi_cards:
             card.setVisible(not tape)
-        for card in self.tape_cards:
-            card.setVisible(tape)
-        for card in self.tape_cards if tape else self.kpi_cards:
             card.set_kpi(ks.get(card.metric_key))
         self.tape_warning.setText(rd.tape_warnings(self._app.project_root, rid, self._plan, rows) if tape else "")
         self.tape_warning.setVisible(bool(self.tape_warning.text()))
@@ -326,8 +326,21 @@ class ReportPage(QWidget):
                 self.stage_combo.addItem(str(st.get("stage_id")))
         if cur:
             self.stage_combo.setCurrentText(cur)
+        self._show_tape_cards()
         self._draw_overlay()
         self._show_ranks()
+
+    def _show_tape_cards(self) -> None:
+        """테이프 실행의 지표 카드: 고른 단계가 정적이면 정적 지표, 고속이면 충격 지표."""
+        rows, stages = self._tape_rows, (self._plan or {}).get("stages", [])
+        impact = {str(st.get("stage_id")) for st in stages if rd.is_fast_stage(st)}
+        fast = rows is not None and self.stage_combo.currentText() in impact
+        for cards, on in ((self.tape_cards, rows is not None and not fast), (self.fast_cards, fast)):
+            ks = {k.metric: k for k in rd.tape_kpis([r for r in rows if (r.get("stage_id") in impact) == fast],
+                                                    [c.metric_key for c in cards])} if on else {}
+            for card in cards:
+                card.setVisible(on)
+                card.set_kpi(ks.get(card.metric_key))
 
     def _show_plausibility(self, rid: str | None) -> None:
         """승인 칸 위 요약 한 줄 + 사유 필수 표시(주의 이상)."""

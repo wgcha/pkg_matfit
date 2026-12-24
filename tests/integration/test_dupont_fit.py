@@ -120,7 +120,8 @@ def test_empty_values_are_told_not_guessed(grows):
     (GROWS, 0.1, 1.7), (GROWS, 0.2, 0.3), (GROWS, 0.2, 5.0),        # 0.7배는 2·3 m/s로 수직 강도에 닿지 않는다(아래 시험)
     (SHRINKS, 0.4, 0.5), (SHRINKS, 0.2, 0.3), (SHRINKS, 0.2, 5.0), (SHRINKS, 0.7, 0.3), (SHRINKS, 0.7, 5.0)])
 def test_the_estimate_finds_a_wide_range_of_tapes(tmp_path, base, t1, g_inf):
-    """고속 강도 기울기가 정적 강도의 0.2 ~ 0.7배, 고속 파괴 에너지가 정적의 0.3 ~ 5배여도 참값이 자동 탐색 범위 안에 든다."""
+    """고속 강도 기울기가 정적 강도의 0.2 ~ 0.7배, 고속 파괴 에너지가 정적의 0.3 ~ 5배여도 참값이 자동 탐색 범위 안에 든다.
+    강한 테이프의 고속 파괴 에너지가 아주 작으면(0.3배) 어림값은 맞아도 강도 기울기와 섞여 정하기 어렵다고 알린다."""
     truth = {**base, "tape.coh_t1": t1 * base["tape.coh_t0"], "tape.coh_g1c_inf": g_inf * base["tape.coh_g1c"]}
     _fx, app = make_two_step_project(tmp_path, truth, baseline=without(truth, *RATE_KEYS))
     est = _estimate(app)
@@ -128,17 +129,19 @@ def test_the_estimate_finds_a_wide_range_of_tapes(tmp_path, base, t1, g_inf):
     app.project_service.update_baseline({v.key: v.value for v in est.values})
     m, specs = app.project_service.load(), {s.name: s for s in PlasticErosion().parameters()}
     for key, value in _by_key(est).items():
-        assert value.can_fit and value.value == pytest.approx(truth[key], rel=0.25), key
+        assert value.value == pytest.approx(truth[key], rel=0.25), key
+        assert value.can_fit or (base is GROWS and g_inf == 0.3 and "따로 정하기 어렵습니다" in value.reason), key
         found = m.key_bounds(key, specs[key.partition(".")[2]])
         assert found.lower < truth[key] < found.upper
 
 
-def test_a_tape_that_never_yields_is_told(tmp_path):
-    truth = {**GROWS, "tape.coh_t1": 2.1}
+@pytest.mark.parametrize("slope,told", [(1.75, ("caution", BARELY)), (2.1, ("no", ""))])      # 겨우 닿음, 닿지 않음
+def test_a_tape_that_hardly_yields_is_told(tmp_path, slope, told):
+    truth = {**GROWS, "tape.coh_t1": slope}
     _fx, app = make_two_step_project(tmp_path, truth, baseline=without(truth, *RATE_KEYS))
     t1, g_inf = _estimate(app).values
-    assert (t1.level, t1.caution, t1.suggested) == ("caution", BARELY, False)       # 곡선을 맞춘 값은 하한일 뿐이다
-    assert (g_inf.level, g_inf.suggested) == ("no", False)
+    assert (t1.level, t1.caution) == told and "수직 강도에 닿지 않" in t1.caution + t1.reason   # 곡선을 맞춘 값은 하한일 뿐이다
+    assert g_inf.level == "no" and not t1.suggested and not g_inf.suggested
 
 
 def test_what_the_estimate_window_is_told(grows):

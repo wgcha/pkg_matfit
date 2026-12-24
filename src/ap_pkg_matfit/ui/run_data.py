@@ -20,7 +20,7 @@ from ap_pkg_matfit.domain.run_view import (  # noqa: F401 - 화면 모듈·시�
     AlignedCurve, Candidate, Observation, ParamRow, StageLive, align_for_display, as_float, best_of, best_so_far,
     candidates_of, case_of_job, curve_from_result, param_rows, plan_stage, stage_live_from,
 )
-from ap_pkg_matfit.domain.test_kinds import TAPE_STATIC, TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC, TEST_KINDS
 from ap_pkg_matfit.ui import _files
 
 FIVE_METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
@@ -29,6 +29,7 @@ METRIC_KO = {"stiffness": "강성", "max_load": "최대 하중", "failure_energy
              "peak_force": "최대 충격력", "peak_time": "최대 시각", "impulse": "충격량", "rise_time": "상승 시간",
              "contact_time": "접촉 시간", "loading_slope": "상승 기울기", ABSORBED_ENERGY: "흡수 에너지"}
 TAPE_METRICS = ("stiffness", "max_load", ABSORBED_ENERGY)      # 테이프 정적 시험이 평가하는 지표
+FAST_METRICS = ("peak_force", "impulse", "contact_time")       # 테이프 고속 단계의 지표 카드(그래프에는 모두 보인다)
 DEMO_TEXT = _labels.DEMO_TEXT
 
 
@@ -396,24 +397,40 @@ def kpis(rows: Sequence[Mapping[str, str]]) -> list[Kpi]:
     return out
 
 
-# ---------------------------------------------------------------- 테이프 정적 시험의 결과
+# ---------------------------------------------------------------- 테이프 시험의 결과
 
 def is_tape_run(plan: Mapping[str, Any] | None) -> bool:
     return any(st.get("kind") == "fit" and st.get("test_id") == TAPE_STATIC.test_id for st in (plan or {}).get("stages", []))
 
 
-def tape_rows(rows: Sequence[Mapping[str, str]]) -> list[Mapping[str, str]]:
-    """metrics.csv에서 단계별 최적 후보의 평가 지표 행. 리포트는 최적 후보에만 요약 행(verdict=summary)을 더하므로 그것으로 최적
-    후보를 찾고, 이 시험에 없는 파괴 지표의 요약 행은 뺀다."""
-    best = {(r.get("stage_id"), r.get("candidate_id")) for r in rows if r.get("verdict") == "summary"}
-    chosen = [r for r in rows if (r.get("stage_id"), r.get("candidate_id")) in best] or best_rows(rows)
-    return [r for r in chosen if r.get("verdict") != "summary"]
+def is_fast_stage(stage: Mapping[str, Any] | None) -> bool:
+    return (stage or {}).get("kind") == "fit" and (stage or {}).get("test_id") == TAPE_IMPACT.test_id
 
 
-def tape_kpis(rows: Sequence[Mapping[str, str]]) -> list[Kpi]:
-    """`tape_rows` → 지표 카드. DCB와 ENF는 하중 크기가 달라 평균하지 않고, 지표마다 오차가 가장 큰 케이스의 값을 보인다."""
+def tape_rows(rows: Sequence[Mapping[str, str]], best: Mapping[str, str] | None = None) -> list[Mapping[str, str]]:
+    """metrics.csv에서 단계별 최적 후보의 평가 지표 행. 리포트는 정적 단계의 최적 후보에 요약 행(verdict=summary)을 더하므로
+    그것으로 찾고, 요약 행이 없는 고속 단계는 단계 결과의 최적 후보(`best_ids`)를 쓴다. 요약 행 자체는 뺀다."""
+    pick = {str(k): str(v) for k, v in (best or {}).items()}
+    pick.update((str(r.get("stage_id")), str(r.get("candidate_id"))) for r in rows if r.get("verdict") == "summary")
+    chosen = [r for r in rows if pick.get(str(r.get("stage_id"))) == str(r.get("candidate_id"))]
+    left = [r for r in rows if str(r.get("stage_id")) not in pick]
+    return [r for r in (*chosen, *best_rows(left)) if r.get("verdict") != "summary"]
+
+
+def best_ids(root: Path, run_id: str, plan: Mapping[str, Any] | None) -> dict[str, str]:
+    """끝난 단계의 {단계: 최적 후보}(단계 결과 파일)."""
+    out = {}
+    for st in (plan or {}).get("stages", []):
+        d = _read_json(_files.run_path(root, run_id).joinpath(*str(st.get("result_dir", "")).split("/")) / "stage_result.json")
+        if st.get("kind") == "fit" and isinstance(d, dict) and d.get("best_candidate_id"):
+            out[str(st.get("stage_id"))] = str(d["best_candidate_id"])
+    return out
+
+
+def tape_kpis(rows: Sequence[Mapping[str, str]], metrics: Sequence[str] = TAPE_METRICS) -> list[Kpi]:
+    """`tape_rows` → 지표 카드. 시편·속도마다 하중 크기가 달라 평균하지 않고, 지표마다 오차가 가장 큰 케이스의 값을 보인다."""
     out = []
-    for m in TAPE_METRICS:
+    for m in metrics:
         ks = [Kpi(m, r.get("unit", ""), _f(r.get("observed")), _f(r.get("simulated")), abs(_f(r.get("rel_error_pct"))),
                   str(r.get("case_id", ""))) for r in rows if r.get("metric") == m]
         ks = [k for k in ks if np.isfinite(k.simulated)]
