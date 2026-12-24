@@ -126,6 +126,9 @@ class MethodFlow:
     def pick_fixes(self) -> None:
         """오른쪽에 보일 대상의 실패 목록을 채우기 바로 전. 대상에 따라 고칠 곳이 다른 시험은 여기서 `fixes`를 바꾼다."""
 
+    def save_blocked(self, error: MatfitError) -> None:
+        """[미리보기]·[시험 레시피 확정]에 앞선 저장이 값 오류로 막혔다(글은 상태 줄에 이미 있다). 고칠 칸을 알려 줄 수 있는 시험만."""
+
     def needs_design(self) -> bool:
         """단계 ②를 누르면 대상 탭 대신 시편 설계 탭으로 보낼 것인가(기본 = 저장 안 한 편집이 있다)."""
         return self._pkg_dirty()
@@ -146,6 +149,7 @@ class MethodFlow:
         self._statuses: tuple[Any, ...] = ()           # 이 연결 종류의 조합 표(combo_table)
         self._issues_by: tuple[Any, ...] = ()          # 지금 방법 method_issues
         self._cases: tuple[Any, ...] = ()
+        self._save_error: MatfitError | None = None    # 마지막 `flush`를 막은 값 오류
         self._flushed = ""                   # 마지막 `flush`가 먼저 저장한 편집([복사]·[새로 만들기]의 끝 글에 붙인다)
         self._packages: tuple[Any, ...] = ()
         self._previews: dict[tuple[str, str], cm.PackagePreview] = {}
@@ -406,6 +410,7 @@ class MethodFlow:
         화면 값을 두고 경고한 뒤 False."""
         done: list[str] = []
         self.clash_text = self._flushed = ""
+        self._save_error = None
         try:
             m = self.method()
             if m is not None and self.method_editor.dirty:
@@ -419,6 +424,7 @@ class MethodFlow:
                 done += self.loads.apply(self._app.project_service)
                 self._loads_touched = False
         except Exception as e:  # noqa: BLE001
+            self._save_error = e if isinstance(e, MatfitError) else None
             self.say(f"⚠ {why}: 편집을 저장하지 못해 화면 값을 그대로 둡니다 — {describe_error(e)}", "danger")
             return False
         if done:
@@ -661,6 +667,8 @@ class MethodFlow:
             self.say(f"{what}: {cm.josa(self.noun, '을/를')} 저장하지 못했습니다 — {describe_error(e)}", "danger")
             return False
         if not self.flush(what):
+            if self._save_error is not None:
+                self.save_blocked(self._save_error)
             return False
         note = self.clash_text
         if self._ctx.reload_project is not None:

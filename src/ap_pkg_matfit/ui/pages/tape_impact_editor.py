@@ -3,10 +3,11 @@
 
 칸 이름 = `DupontSpec`의 자리(`supports.span_mm`, `jig_plate.opening.diameter_mm`, `contacts.board`). 변수 도식
 (`TapeImpactDiagram`)과 고칠 칸 찾기가 같은 이름을 쓴다. 값 검사(`dupont_geometry`)의 글은 고칠 묶음 아래에 바로 보인다:
-`set_frame`으로 시편을 알려 주면 시편과 만나는 곳까지 본다. 검사에 걸려도 다른 칸을 바꾸지 않는다. 저장은 패널이 한다.
+`set_frame`으로 시편과 시험기를 알려 주면 시편·스테이지와 만나는 곳까지 본다. 검사에 걸려도 다른 칸을 바꾸지 않는다. 저장은 패널이 한다.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -16,9 +17,10 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QComboBox, QFormLayout, QGroupB
 
 from ap_pkg_matfit.domain.chit_geometry import DEFAULT_ELASTIC
 from ap_pkg_matfit.domain.dupont_geometry import (MESH_COUNT_RANGE, MESH_SIZE_RANGE_MM, TIP_GAP_RANGE_MM, check,
-                                                  spec_issues)
+                                                  mount_issues, spec_issues)
 from ap_pkg_matfit.domain.dupont_spec import STEEL, DupontSpec, TapeImpactMethod, default_spec
 from ap_pkg_matfit.domain.opening import OFFSET_RANGE_MM, SIZE_RANGE_MM
+from ap_pkg_matfit.domain.rig import RigConfig, RigPart
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.domain.tape_frame import TapeFrame
 from ap_pkg_matfit.ui import theme
@@ -73,6 +75,7 @@ class TapeImpactEditor(QWidget):
         super().__init__(parent)
         self._method: TapeImpactMethod | None = None
         self._frame: tuple[str, TapeFrame] | None = None    # (시편 이름, 시편). 검사에만 쓴다
+        self._rig: tuple[RigConfig, Sequence[RigPart]] | None = None     # (시험기 설정, 파트). 검사에만 쓴다
         self._loading = False
         self._dirty = False
         self._shown: dict[str, Any] = {}                    # 채운 뒤 칸에 보인 값(손대지 않음 판정)
@@ -168,9 +171,10 @@ class TapeImpactEditor(QWidget):
         self.setEnabled(method is not None)
         self._refresh()
 
-    def set_frame(self, name: str, frame: TapeFrame | None) -> None:
-        """값 검사에 함께 볼 시편(None = 시편 없이 볼 수 있는 것만 검사한다)."""
-        self._frame = None if frame is None else (name, frame)
+    def set_frame(self, name: str, frame: TapeFrame | None,
+                  rig: tuple[RigConfig, Sequence[RigPart]] | None = None) -> None:
+        """값 검사에 함께 볼 시편과 시험기(None = 그것 없이 볼 수 있는 것만 검사한다)."""
+        self._frame, self._rig = None if frame is None else (name, frame), rig
         self._refresh()
 
     def method(self) -> TapeImpactMethod | None:
@@ -249,7 +253,10 @@ class TapeImpactEditor(QWidget):
 
     def _refresh(self) -> None:
         """묶음마다 검사 글(마찰은 `FrictionBox`가 자기 칸 아래에 보인다). 시편의 값이 틀린 것은 '시편' 묶음에 보인다."""
-        issues = spec_issues(self.spec()) if self._frame is None else check(self._frame[1], self.spec())
+        spec = self.spec()
+        issues = spec_issues(spec) if self._frame is None else check(self._frame[1], spec)
+        if self._rig is not None and not any(i.severity == "error" for i in spec_issues(spec)):
+            issues = (*issues, *mount_issues(*self._rig, spec))
         found: dict[str, list[tuple[bool, str]]] = {part: [] for part in self.messages}
         for i in issues:
             part = _part_of(str(i.path))

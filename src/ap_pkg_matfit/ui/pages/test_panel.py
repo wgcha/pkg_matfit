@@ -751,16 +751,17 @@ class CellCombo(ElideCombo):
 class FitTable(theme.Table):
     """테마 표 + 열 폭 상한(`caps` = {열: 최대 폭}): 칸 위젯(콤보) 열이 왼쪽 카드 폭(1280 창)을 넘겨 가로 스크롤이 생기지
     않게 한다. 긴 글은 콤보 목록·툴팁으로 본다. 나머지는 테마 표와 같은 내용 맞춤(마지막 열 stretch). 칸 위젯은 칸 전체·
-    작은 여백(`CELL_QSS`)."""
+    작은 여백(`CELL_QSS`). `grow` 열은 마지막 열이 제 글을 다 보이고도 남는 폭만큼 상한을 넘겨 넓힌다."""
     caps: dict[int, int] = {}
+    grow: int | None = None
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.setItemDelegate(_CellDelegate(self))
         self.setStyleSheet(CELL_QSS)
 
-    def set_caps(self, caps: dict[int, int]) -> None:
-        self.caps = dict(caps)
+    def set_caps(self, caps: dict[int, int], grow: int | None = None) -> None:
+        self.caps, self.grow = dict(caps), grow
         self._fit_columns()
 
     def _schedule_fit(self, *_args: object) -> None:
@@ -776,6 +777,13 @@ class FitTable(theme.Table):
             self.resizeColumnToContents(c)
             w = min(max(hh.sectionSize(c) + 12, 72), 360)
             hh.resizeSection(c, min(w, self.caps.get(c, w)))
+        if self.grow is not None and self.grow < n - 1:      # 남는 폭은 이름이 잘린 열에 준다(글 폭까지만)
+            g = self.grow
+            spare = (self.viewport().width() - sum(hh.sectionSize(c) for c in range(n - 1))
+                     - max(self.sizeHintForColumn(n - 1), hh.sectionSizeHint(n - 1)))
+            want = min(max(self.sizeHintForColumn(g), hh.sectionSizeHint(g)) + 12, 360)
+            if spare > 0 and want > hh.sectionSize(g):
+                hh.resizeSection(g, min(want, hh.sectionSize(g) + spare))
         if n and self.caps:          # 늘린 마지막 열이 기본 폭(100)에 걸려 가로 스크롤이 생기지 않게 남은 폭으로
             rest = self.viewport().width() - sum(hh.sectionSize(c) for c in range(n - 1))
             short = hh.sectionSizeHint(n - 1) - rest

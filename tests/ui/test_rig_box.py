@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -79,6 +80,19 @@ def test_import_role_and_mount_are_saved_without_a_panel(qapp, tmp_path, pump):
     h.events.clear()
     assert not box.set_role(pid, "nope")
     assert h.said[-1][1] == "danger" and "saved" not in h.events and box.role_combo(pid).currentData() == "drop"
+
+
+def test_untouched_mount_center_keeps_its_digits(qapp, tmp_path, pump):
+    """칸은 소수 셋째 자리까지만 보이지만, 고치지 않은 칸은 보인 값으로 바꾸지 않는다."""
+    app = make_chit_project(tmp_path, datasets=False).app()
+    itf = app.rigs.get(STANDIN_RIG_ID).config.interface
+    exact = (1.23456, -0.98765, itf.mount_center[2])
+    app.rigs.set_interface(STANDIN_RIG_ID, replace(itf, mount_center=exact))
+    box = _host(app).box
+    box.reload()
+    box.center_spins[1].setValue(2.5)
+    assert box.flush_interface()
+    assert app.rigs.get(STANDIN_RIG_ID).config.interface.mount_center == (exact[0], 2.5, exact[2])
 
 
 def test_drop_report_comes_from_the_tabs_snapshots(qapp, tmp_path):

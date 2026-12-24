@@ -129,6 +129,22 @@ class SpecimenFlow(MethodFlow):
         elif path.startswith(self.specimen_paths):
             self.fixes["__error__"] = ("pkg", None, text)
 
+    def save_blocked(self, error: MatfitError) -> None:
+        """저장을 막은 지그·시험기 값도 미리보기 실패처럼 실패 목록과 [고칠 칸으로]에 보인다(고치면 `_drop_fixed_failures`가 내린다)."""
+        method, pkgs = self._current_method(), {p.package_id: p for p in self._packages}
+        path, text = (str(error.issues[0].path), error.issues[0].message) if error.issues else ("", "")
+        targets = [p for p in method.applies_to if p in pkgs] if method is not None else []
+        if not targets or not path.startswith((self.form_paths, "rig.")):
+            return
+        for pid in targets:
+            key, failed = (method.method_id, pid), cm.ConditionPreview("", (), text)
+            self._bad_values[key] = path, text
+            self._models[key] = [ModelEntry(pid, "", failed)]
+            self._previews[key] = cm.PackagePreview(pid, (failed,), cm.change_key(method, pkgs[pid]))
+        self._fill_applies()
+        self.show_package(self._shown_pkg if self._shown_pkg in targets else targets[0])
+        self.refresh_steps()
+
     def focus_field(self, tab: str, key: str | None, entry: ModelEntry) -> None:
         w = self.method_editor.focus_key(key or "")
         if w is not None:

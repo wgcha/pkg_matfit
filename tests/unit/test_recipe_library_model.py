@@ -170,6 +170,8 @@ def test_rig_setting_changes_use_the_same_names():
     assert rm.rig_apply_text(m).startswith("시험기 chit_standin 설정을 레시피 값으로 맞춥니다(")
     assert rm.replace_rig(()) == "지금 시험기 설정 바꾸기"
     assert rm.replace_rig(("a--p", "b--p")) == "지금 시험기 설정 바꾸기 — PKG별 시험 모델 2개 다시 확정"
+    assert [rm.affected_subject(a, {"dcb"}) for a in ((), ("a--p",), ("a--dcb",), ("a--p", "b--dcb"))] == ["PKG", "PKG", "시편", "PKG·시편"]
+    assert rm.replace_rig(("a--dcb",), "시편").endswith("시편별 시험 모델 1개 다시 확정")
 
 
 # ---------------------------------------------------------------- 불러오기 창 글

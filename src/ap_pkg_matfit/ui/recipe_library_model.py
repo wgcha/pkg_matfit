@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import html
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -424,6 +424,13 @@ def combo_text(combo: str) -> str:
     return " × ".join(pair) if pair is not None else combo
 
 
+def affected_subject(affected: Sequence[str], specimens: Collection[str]) -> str:
+    """재확정이 필요해지는 조합의 대상 이름. 소형충격과 테이프 고속은 시험기를 함께 쓰므로 지금 창의 시험과 다를 수 있다.
+    `specimens` = "시편"으로 부르는 대상 ID. 둘이 섞였으면 "PKG·시편"."""
+    names = {"시편" if (split_combo(c) or ("", ""))[1] in specimens else "PKG" for c in affected}
+    return "·".join(sorted(names)) or "PKG"
+
+
 def affected_text(affected: Sequence[str], subject: str = "PKG") -> str:
     """재확정이 필요해지는 조합 한 줄(없으면 "")."""
     if not affected:
@@ -439,10 +446,10 @@ def shared_text(methods: Sequence[str]) -> str:
 ADD_RIG = "새 시험기로 추가"
 
 
-def replace_rig(affected: Sequence[str]) -> str:
-    """[지금 시험기 설정 바꾸기] 고르기 글(다시 확정해야 하는 PKG별 시험 모델 수)."""
+def replace_rig(affected: Sequence[str], subject: str = "PKG") -> str:
+    """[지금 시험기 설정 바꾸기] 고르기 글(다시 확정해야 하는 대상별 시험 모델 수)."""
     n = len(affected)
-    return "지금 시험기 설정 바꾸기" + (f" — PKG별 시험 모델 {n}개 다시 확정" if n else "")
+    return "지금 시험기 설정 바꾸기" + (f" — {subject}별 시험 모델 {n}개 다시 확정" if n else "")
 
 
 def rig_diff_text(match: Any, limit: int = 2) -> str:
