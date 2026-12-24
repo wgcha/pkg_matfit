@@ -479,6 +479,49 @@ sources:
     url: https://pmc.ncbi.nlm.nih.gov/articles/PMC10082164/
     quote: 'Table 2, OCA Yeoh C10: 15,021 / 22,532 / 33,797 Pa (low / medium / high modulus)'
     note: 초기 E = 6·C10 = 0.09~0.20 MPa(비압축 Yeoh)
+  tesa_electronics_2024:
+    kind: datasheet_range
+    title: tesa Electronics assortment 2024 (product overview)
+    year: 2024
+    url: https://www.tesa.com/en/files/download/48683,40,electronics-assortment-2024.pdf
+    note: '100 µm PET 기재 양면 테이프 계열 대표값(요약): DuPont xy/z 1.1/0.7 J(61210), 0.7/0.3 J(61865), 0.5/0.2 J(4982·61365),
+      0.7/0.2 J(66934). 시험법·온도는 적혀 있지 않음'
+  tesa_us20220056313:
+    kind: datasheet_range
+    title: tesa SE (2022) US 2022/0056313 A1 Adhesive tape with polyurethane carrier
+    year: 2022
+    url: https://patents.google.com/patent/US20220056313A1/en
+    note: '표 5(요약, 330 µm 발포 PSA, 23 °C 50% RH, 접착 면적 248 mm²): DuPont z PU 기재 1.02~1.30 J·PET 기재 1.10 J,
+      낙하탑(5 kg, 10 cm) 박리 일 PU 1.28~1.82 J·PET 1.49 J. DuPont = 150 g 추를 5 cm부터 5 cm씩 높여 떨어뜨림'
+  dalbe2014_peel:
+    kind: paper
+    title: Dalbe et al. (2014) Strong dynamical effects during stick-slip adhesive peeling. Soft Matter (arXiv 1311.3423)
+    year: 2014
+    url: https://arxiv.org/abs/1311.3423
+    note: '3M Scotch 600 90° 박리(요약, 23 °C): 0.1 m/s 아래 G = 137·V^0.146 J/m²(V in m/s), 그 위는 stick-slip으로 감소,
+      2.5~19 m/s는 18~33 J/m²(저자 추론)'
+  villey2015_peel:
+    kind: paper
+    title: Villey et al. (2015) Rate-dependent elastic hysteresis during the peeling of pressure sensitive adhesives.
+      Soft Matter (arXiv 1505.05399)
+    year: 2015
+    url: https://arxiv.org/abs/1505.05399
+    note: 'PET 38 µm + 아크릴 PSA 20 µm 박리(요약, 23 °C): 정상 영역 Γ 10 → 100 J/m², stick-slip 영역은 속도가 오르면 감소'
+  hayashida2015_psa_impact:
+    kind: paper
+    title: Hayashida et al. (2015) Impact strength of joints bonded with high-strength pressure-sensitive adhesive.
+      Int. J. Adhesion and Adhesives 56
+    year: 2015
+    url: https://www.sciencedirect.com/science/article/abs/pii/S0143749614001808
+    note: '초록(요약): 맞대기 강도는 하중 속도와 함께 오르고, DCB 임계 파괴 에너지는 고속에서 줄어든다. 본문 수치는 확인하지 못함'
+  chambers2025_psa_impact:
+    kind: paper
+    title: Chambers et al. (2025) Experimental studies of impact resistance of pressure-sensitive adhesives. Experimental
+      Mechanics
+    year: 2025
+    url: https://d-nb.info/1368127231/34
+    note: '낙하탑(요약): Scotch Mounting 동적 파단 인장 1.18 MPa·전단 0.70 MPa(정적 전단 0.2 MPa). 인용한 아크릴 폼 자료:
+      파단 응력 0.2 → 1.1 MPa(0.07 → 1883 /s)'
   rule_soft_incompressible:
     kind: rule
     title: '규칙: 연질(E < 100 MPa) 고분자는 거의 비압축, ν ≥ 0.45'
@@ -491,3 +534,8 @@ sources:
     kind: rule
     title: '규칙: 등방 고체 푸아송비 ν < 0.5'
     note: 규칙 상한 0.5를 모델 하드 범위 상한 0.49로 자른다
+  rule_model_bounds:
+    kind: rule
+    title: '규칙: 추정 항목의 한계 = 재료 모델 입력 범위'
+    note: 직접 잰 값이 없어 typical·range를 문헌에서 어림한 항목(estimate)은 그 추정을 물리 한계로 쓰지 않는다. 물리 타당성 판정 근거와
+      탐색 절대 한계 기본값에서 빠진다(단계 22 계약 §3.10)

@@ -9,9 +9,9 @@ from ap_pkg_matfit.domain.knowledge.catalog import plain_note
 from ap_pkg_matfit.infrastructure.files import knowledge_files as KF
 from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
 
-# main(커밋 63fbfbd) 기본 참고값표의 지문. 용어 교체로는 바뀌면 안 된다(계획 해시·판정 기록에 들어간다).
-# main에서 catalog.yaml이 바뀌면 이 값도 그 커밋 값으로 바꾼다.
-BUILTIN_FINGERPRINT = "67ece415abed09d7a0a30705640948ce977c38765e93e548ac98e8a785035b3a"
+# 기본 참고값표의 지문. 용어 교체로는 바뀌면 안 된다(계획 해시·판정 기록에 들어간다).
+# main에서 catalog.yaml이 바뀌면 이 값도 그 커밋 값으로 바꾼다(2026-12-24: 기재 양면테이프 추정 항목, 단계 22 §3.10).
+BUILTIN_FINGERPRINT = "80f44938acca8ab82c32b9b7fd403405a11b3ca783c3559c9f2035421a5c17d5"
 
 
 def _catalog(tmp_path):

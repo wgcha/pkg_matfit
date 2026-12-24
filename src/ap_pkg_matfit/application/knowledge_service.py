@@ -537,7 +537,8 @@ class KnowledgeService:
                            f"않았습니다 — 파일은 그대로 둡니다. 파일을 고친 뒤 다시 저장하세요: {why}")
 
     def default_limits(self, families: Mapping[str, str]) -> dict[str, CatalogLimit]:
-        """재료 → family 지정에서 탐색 절대 한계 기본값(키 → 카탈로그 limit). 비 항목·없는 family는 뺀다."""
+        """재료 → family 지정에서 탐색 절대 한계 기본값(키 → 카탈로그 limit). 비 항목·추정 항목·없는 family는 뺀다
+        (추정 항목의 limit은 재료 모델 입력 범위일 뿐 카탈로그 한계가 아니다 — 단계 22 §3.10)."""
         cat = self.catalog()
         out: dict[str, CatalogLimit] = {}
         for mat, fid in families.items():
@@ -545,7 +546,7 @@ class KnowledgeService:
             if fam is None:
                 continue
             for p in fam.params:
-                if p.ratio_to:
+                if p.ratio_to or p.estimate:
                     continue
                 out[f"{mat}.{p.name}"] = CatalogLimit(p.limit[0], p.limit[1], p.limit_layer, p.limit_src or p.src,
                                                       fid, (str(p.limit_basis[0]), str(p.limit_basis[1])))
