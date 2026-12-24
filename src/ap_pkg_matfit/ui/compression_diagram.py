@@ -22,7 +22,7 @@ TOP_ROOM = (28.0, 92.0)                  # 위에서 본 면의 (위·아래 치
 MIN_PX = 14.0                            # 가장 짧은 치수의 최소 크기[px](치수선과 화살촉이 들어가게)
 
 DESCRIPTIONS: Mapping[str, str] = {
-    "shape": "시편 모양: 원기둥·직육면체·원뿔대(위·아래 지름이 다름) 중 하나입니다. 모양을 바꾸면 그 모양의 치수 칸만 보입니다.",
+    "shape": "시편 모양: 원기둥·직육면체·원뿔대 중 하나입니다. 모양을 바꾸면 그 모양의 치수 칸만 보입니다.",
     "height_mm": "높이: 아랫면(아래 평판에 닿는 면)에서 윗면(위 평판에 닿는 면)까지, 누르는 방향의 길이입니다.",
     "diameter_mm": "지름: 원기둥 단면의 지름입니다.",
     "top_diameter_mm": "윗면 지름: 위 평판에 닿는 면의 지름입니다. 아랫면보다 커도 됩니다.",
@@ -53,8 +53,8 @@ class CompressionDiagram(VariableDiagram):
         return DESCRIPTIONS.get(key, "")
 
     def value_text(self, key: str) -> str:
-        if key == "shape":
-            return SHAPE_LABELS.get(self.shape, self.shape)
+        if key == "shape":                                   # 그림 아래 설명 칸은 두 줄: 짧은 이름만
+            return SHAPE_LABELS.get(self.shape, self.shape).split("(")[0]
         text = super().value_text(key)
         return f"{text} mm" if text and key.endswith("_mm") else text
 
@@ -180,7 +180,8 @@ class CompressionDiagram(VariableDiagram):
             self._outline(p, on)
             p.setBrush(BODY_COLOR)
             p.drawEllipse(c, bp / 2, bp / 2)
-            self._across(p, r, c.x() - bp / 2, c.x() + bp / 2, c.y(), "diameter_mm", "지름", above=True)
+            # 지름 치수는 원 아래(글이 원·치수선과 겹치지 않게, 직육면체·원뿔대와 같은 자리)
+            self._across(p, r, c.x() - bp / 2, c.x() + bp / 2, c.y() + bp / 2 + 8, "diameter_mm", "지름", above=False)
             return
         # 원뿔대: 위에서는 윗면(옅은 색)이 보이고, 아랫면이 더 넓으면 그 둘레에 옆면이 보인다. 아랫면이 좁으면 가려져 점선
         if bp > tp:
