@@ -91,6 +91,7 @@ from ap_pkg_matfit.plugins.optimizers.adaptive_lhs import AdaptiveLhs3Factory
 from ap_pkg_matfit.plugins.optimizers.lhs_search import LhsSearchFactory
 from ap_pkg_matfit.plugins.test_types.chit_impact import ChitImpact
 from ap_pkg_matfit.plugins.test_types.compact_impact import CompactImpact
+from ap_pkg_matfit.plugins.test_types.compression_impact import CompressionImpact
 from ap_pkg_matfit.plugins.test_types.compression_static import CompressionStatic
 from ap_pkg_matfit.plugins.test_types.four_point import FourPointBending
 from ap_pkg_matfit.plugins.test_types.tape_static import TapeStatic
@@ -175,8 +176,9 @@ def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, c
     for t in (ThreePointBending(), FourPointBending(), CompactImpact(), ChitImpact(), TapeStatic()):
         _register_test(reg, t)
     reg.register("material", PlasticErosion.model_ref, PlasticErosion())
-    if TEST_KINDS.get(CompressionStatic.test_ref) is not None:   # 설명서가 켜졌을 때만(단계 29 C3 전에는 시험 고정 장치)
-        _register_test(reg, CompressionStatic())
+    for t in (CompressionStatic(), CompressionImpact()):
+        if TEST_KINDS.get(t.test_ref) is not None:   # 설명서가 켜졌을 때만(단계 29 C3 전에는 시험 고정 장치)
+            _register_test(reg, t)
     reg.register("optimizer", LhsSearchFactory.optimizer_ref, LhsSearchFactory())
     reg.register("optimizer", AdaptiveLhsFactory.optimizer_ref, AdaptiveLhsFactory())
     reg.register("optimizer", AdaptiveLhs2Factory.optimizer_ref, AdaptiveLhs2Factory())

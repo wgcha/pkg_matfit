@@ -12,7 +12,7 @@ LSDYNA = "ap_pkg_matfit.infrastructure.solvers.lsdyna"
 CORE = tuple(f"{DOMAIN}.compression_{m}" for m in ("spec", "mesh", "case"))
 INFRA = (f"{LSDYNA}.compression_deck",)
 RECIPES = f"{APP}.compression_recipes"
-PLUGIN = "ap_pkg_matfit.plugins.test_types.compression_static"
+PLUGINS = tuple(f"ap_pkg_matfit.plugins.test_types.compression_{m}" for m in ("static", "impact"))
 
 
 def _imported(module: str) -> set[str]:
@@ -24,7 +24,7 @@ def _imported(module: str) -> set[str]:
 def test_all_compression_modules_are_checked():
     """빈 목록을 검사해 통과하는 일이 없게: 파일이 실제로 있고, 새 `compression_*` 파일도 목록에 들어 있다."""
     have = {_module(p) for p in PKG.rglob("*.py")}
-    assert {*CORE, *INFRA, RECIPES, PLUGIN} <= have
+    assert {*CORE, *INFRA, RECIPES, *PLUGINS} <= have
     assert {m for m in have if m.startswith(f"{DOMAIN}.compression_")} == set(CORE)
 
 
@@ -42,8 +42,9 @@ def test_specimen_values_need_only_errors_and_friction():
     # 메쉬는 CHIT 팁의 O-그리드를 쓴다(T3가 rig_blocks로 옮겨도 chit_mesh에서 다시 내보낸다, §4.2)
     assert _imported(f"{DOMAIN}.compression_mesh") == {f"{DOMAIN}.{m}" for m in (
         "chit_mesh", "compression_spec", "errors", "mesh")}
+    # 하중 계획의 방식 칸(C1b)은 기본값이면 저장·해시에서 빠진다(OMIT_DEFAULT)
     assert _imported(f"{DOMAIN}.compression_case") == {f"{DOMAIN}.{m}" for m in (
-        "compression_spec", "errors", "hardening")}
+        "compression_spec", "errors", "hardening", "hashing")}
 
 
 def test_deck_writer_does_not_import_the_bending_deck_or_mock():
@@ -56,18 +57,18 @@ def test_deck_writer_does_not_import_the_bending_deck_or_mock():
 
 def test_compression_code_does_not_know_the_tape_test():
     tape = (f"{DOMAIN}.tape_", f"{APP}.tape_recipes", f"{LSDYNA}.tape_deck", "ap_pkg_matfit.plugins.test_types.tape_")
-    v = _violations(lambda m: m in (*CORE, *INFRA, RECIPES, PLUGIN), lambda m, n: n.startswith(tape))
+    v = _violations(lambda m: m in (*CORE, *INFRA, RECIPES, *PLUGINS), lambda m, n: n.startswith(tape))
     assert not v, v
 
 
 def test_only_numpy_and_the_standard_library():
     allowed = {*sys.stdlib_module_names, "numpy", "ap_pkg_matfit"}
-    v = _violations(lambda m: m in (*CORE, *INFRA, RECIPES, PLUGIN), lambda m, n: n.split(".")[0] not in allowed)
+    v = _violations(lambda m: m in (*CORE, *INFRA, RECIPES, *PLUGINS), lambda m, n: n.split(".")[0] not in allowed)
     assert not v, v
 
 
 def test_screens_do_not_use_compression_yet():
     """C1은 화면에 압축을 보이지 않는다(C3에서 연결)."""
     v = _violations(lambda m: m.startswith(("ap_pkg_matfit.ui", "ap_pkg_matfit.agent")),
-                    lambda m, n: any(_hits(n, b) for b in (*CORE, *INFRA, RECIPES, PLUGIN)))
+                    lambda m, n: any(_hits(n, b) for b in (*CORE, *INFRA, RECIPES, *PLUGINS)))
     assert not v, v

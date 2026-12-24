@@ -160,7 +160,7 @@ def package_test_issue(pkg: PackageSpec, test_id: str) -> Issue | None:
     return Issue(ErrorCode.INVALID_INPUT, "package.kind", msg)
 
 
-COMPRESSION_TESTS: tuple[str, ...] = ("compression.static@1",)
+COMPRESSION_TESTS: tuple[str, ...] = ("compression.static@1", "compression.impact@1")
 COMPRESSION_UNSUPPORTED_MSG = "압축 시편은 압축 시험에서만 씁니다 — PKG를 고르세요"
 COMPRESSION_ONLY_MSG = "이 시험에는 압축 시편이나 가져온 상세 모델을 고르세요"
 MIXED_SPECIMEN_MSG = ("압축 시편과 PKG는 한 계획에 함께 넣을 수 없습니다(계획 하나는 PKG나 시편 하나만 해석합니다) — "
