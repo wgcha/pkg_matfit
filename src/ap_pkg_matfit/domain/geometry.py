@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Iterable, Literal
 
+from .compression_spec import CompressionAssembly, CompressionSpecimen, cleaned, footprint, specimen_errors
 from .curves import FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
 from .hashing import OMIT_DEFAULT
@@ -64,7 +65,9 @@ class PackageSpec:
     1개인 '재료 슬롯'(두께 합 = 패키지 높이), length/width = 배치 회전 뒤 장착면 투영 bbox(파생값).
     `blocks`(단계 16)가 있으면 다단 블록 PKG: `blocks[0]` = PKG 외곽(length/width), `layers`는 블록 순서로 평탄화.
     `kind="tape"`: 테이프 시편(단계 27 T2-1) — `tape`가 원본이고 length/width·`layers`(판·테이프·판)는 거기서 늘 다시
-    만드는 파생값이다. 만들 때는 `tape_package`만 쓴다."""
+    만드는 파생값이다. 만들 때는 `tape_package`만 쓴다.
+    `kind="compression"`: 압축 시편(단계 29 C1) — `compression`이 원본이고 length/width(외곽)·`layers`(시편 한 층)는
+    파생값이다. 만들 때는 `compression_package`만 쓴다."""
     package_id: str
     length_mm: float
     width_mm: float
@@ -73,8 +76,17 @@ class PackageSpec:
     imported: ImportedPackage | None = None
     blocks: tuple[Block, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
     tape: TapeCoupon | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    compression: CompressionSpecimen | None = field(default=None, metadata={OMIT_DEFAULT: True})
 
     def __post_init__(self) -> None:
+        if is_compression(self) and self.compression is not None:
+            sp = self.compression
+            length, width = footprint(sp)
+            derived = (("length_mm", length), ("width_mm", width),
+                       ("layers", (Layer("specimen", sp.height_mm, sp.material, material_model="plastic"),)))
+            for name, value in derived:
+                object.__setattr__(self, name, value)
+            return
         c = self.tape
         if not is_tape(self) or c is None:
             return
@@ -90,6 +102,11 @@ def tape_package(package_id: str, coupon: TapeCoupon) -> PackageSpec:
     return PackageSpec(package_id, coupon.length_mm, coupon.width_mm, (), "tape", tape=coupon)
 
 
+def compression_package(package_id: str, spec: CompressionSpecimen) -> PackageSpec:
+    """압축 시편을 프로젝트에 저장하는 모양으로 싼다(정수 → 실수, 모양이 쓰지 않는 칸은 기본값)."""
+    return PackageSpec(package_id, 0.0, 0.0, (), "compression", compression=cleaned(spec))
+
+
 def is_layered(pkg: PackageSpec) -> bool:
     """적층 PKG(블록 PKG 포함)인가."""
     return pkg.kind == "layered"
@@ -103,6 +120,16 @@ def is_imported(pkg: PackageSpec) -> bool:
 def is_tape(pkg: PackageSpec) -> bool:
     """테이프 시편인가."""
     return pkg.kind == "tape"
+
+
+def is_compression(pkg: PackageSpec) -> bool:
+    """압축 시편인가(CHIT 하중 종류 "compression"과 다르다 — 시편 종류는 늘 이 함수로 묻는다)."""
+    return pkg.kind == "compression"
+
+
+def is_specimen(pkg: PackageSpec) -> bool:
+    """PKG가 아닌 시편(테이프 시편·압축 시편)인가."""
+    return is_tape(pkg) or is_compression(pkg)
 
 
 IMPORTED_TESTS: tuple[str, ...] = ("impact.chit@1",)
@@ -126,9 +153,23 @@ def package_test_issue(pkg: PackageSpec, test_id: str) -> Issue | None:
         msg = TAPE_UNSUPPORTED_MSG if is_tape(pkg) else TAPE_ONLY_MSG
     elif is_imported(pkg) and test_id not in IMPORTED_TESTS:
         msg = IMPORTED_UNSUPPORTED_MSG
+    elif is_compression(pkg) != (test_id in COMPRESSION_TESTS) and not is_imported(pkg):
+        msg = COMPRESSION_UNSUPPORTED_MSG if is_compression(pkg) else COMPRESSION_ONLY_MSG
     else:
         return None
     return Issue(ErrorCode.INVALID_INPUT, "package.kind", msg)
+
+
+COMPRESSION_TESTS: tuple[str, ...] = ("compression.static@1",)
+COMPRESSION_UNSUPPORTED_MSG = "압축 시편은 압축 시험에서만 씁니다 — PKG를 고르세요"
+COMPRESSION_ONLY_MSG = "이 시험에는 압축 시편이나 가져온 상세 모델을 고르세요"
+MIXED_SPECIMEN_MSG = ("압축 시편과 PKG는 한 계획에 함께 넣을 수 없습니다(계획 하나는 PKG나 시편 하나만 해석합니다) — "
+                      "압축 시험은 계획 파일을 따로 만드세요")
+
+
+def mixed_package_text(pkgs: Iterable[PackageSpec]) -> str:
+    """한 계획의 대상에 압축 시편과 PKG(가져온 PKG 포함)가 섞였으면 안내 글, 아니면 빈 글."""
+    return MIXED_SPECIMEN_MSG if len({is_compression(p) for p in pkgs if not is_tape(p)}) > 1 else ""
 
 
 def package_height(pkg: PackageSpec) -> float:
@@ -238,6 +279,7 @@ class Geometry:
     # 다단 블록(단계 16). 있으면 layers·layer_z는 블록 1(바닥 블록)의 층·경계이고 나머지 블록은 여기로만 본다
     blocks: tuple[BlockGeom, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
     tape: TapeAssembly | None = field(default=None, metadata={OMIT_DEFAULT: True})   # tape.static@1 조립 형상
+    compression: CompressionAssembly | None = field(default=None, metadata={OMIT_DEFAULT: True})  # 압축 조립 형상
 
 
 def _pos(x: object) -> bool:
@@ -248,6 +290,8 @@ def validate_package(pkg: PackageSpec) -> tuple[Issue, ...]:
     """패키지 자체 검사(모두 INVALID_INPUT): 길이·폭 양수, 1 ≤ 층 수 ≤ MAX_LAYERS, 층 이름 중복,
     두께 양수, 재료 키 형식, 재료 모드 값. 같은 재료의 모드 일치는 `material_modes`가 검사한다.
     테이프 시편은 시편 검사만 하고, 저장을 막지 않는 경고는 `tape_coupon.coupon_issues`로 따로 읽는다."""
+    if is_compression(pkg):
+        return _validate_compression(pkg)
     if is_tape(pkg):
         return _validate_tape(pkg)
     issues: list[Issue] = []
@@ -288,6 +332,8 @@ def validate_package(pkg: PackageSpec) -> tuple[Issue, ...]:
         bad("package.kind", f"알 수 없는 패키지 종류: {pkg.kind!r}")
     if pkg.tape is not None:
         bad("package.tape", "PKG에는 테이프 시편 정보를 함께 둘 수 없습니다")
+    if pkg.compression is not None:
+        bad("package.compression", "PKG에는 압축 시편 정보를 함께 둘 수 없습니다")
     if blocks:
         if is_imported(pkg):
             bad("package.blocks", "가져온 패키지(kind=imported)에는 블록을 둘 수 없다")
@@ -321,6 +367,29 @@ def _validate_tape(pkg: PackageSpec) -> tuple[Issue, ...]:
         bad("package.imported", "테이프 시편에는 가져온 모델을 함께 둘 수 없습니다")
     if pkg.blocks:
         bad("package.blocks", "테이프 시편에는 블록을 둘 수 없습니다")
+    return tuple(issues)
+
+
+def _validate_compression(pkg: PackageSpec) -> tuple[Issue, ...]:
+    """압축 시편의 오류(모두 INVALID_INPUT, 경로 `package.compression.<칸>`). 경고는 `specimen_warnings`로 따로 읽는다."""
+    issues: list[Issue] = []
+
+    def bad(path: str, msg: str) -> None:
+        issues.append(Issue(ErrorCode.INVALID_INPUT, path, msg))
+
+    if not isinstance(pkg.package_id, str) or not _COUPON_ID_RE.fullmatch(pkg.package_id):
+        bad("package.package_id", f"시편 ID는 영문 소문자나 숫자로 시작하고 영문 소문자·숫자·_·-만 쓸 수 있습니다"
+                                  f"(64자까지, 넣은 값 {pkg.package_id!r})")
+    if pkg.compression is None:
+        bad("package.compression", "압축 시편의 모양·치수와 재료가 없습니다")
+    else:
+        issues += specimen_errors(pkg.compression, "package.compression")
+    if pkg.imported is not None:
+        bad("package.imported", "압축 시편에는 가져온 모델을 함께 둘 수 없습니다")
+    if pkg.blocks:
+        bad("package.blocks", "압축 시편에는 블록을 둘 수 없습니다")
+    if pkg.tape is not None:
+        bad("package.tape", "압축 시편에는 테이프 시편 정보를 함께 둘 수 없습니다")
     return tuple(issues)
 
 
@@ -656,7 +725,8 @@ def _build_block_geometry(pkg: PackageSpec, setup: TestSetup) -> Geometry:
 
 def build_geometry(pkg: PackageSpec, setup: TestSetup) -> Geometry:
     if not is_layered(pkg):
-        msg = TAPE_UNSUPPORTED_MSG if is_tape(pkg) else IMPORTED_UNSUPPORTED_MSG
+        msg = COMPRESSION_UNSUPPORTED_MSG if is_compression(pkg) else (
+            TAPE_UNSUPPORTED_MSG if is_tape(pkg) else IMPORTED_UNSUPPORTED_MSG)
         raise MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, "package.kind", msg),))
     issues = _validate(pkg, setup)
     if issues:

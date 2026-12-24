@@ -202,6 +202,19 @@ CHIT_IMPACT = TestKind(
     recipe_link="rig", mass_scaling=True,             # Time step = 시험기 .k *CONTROL_TIMESTEP의 DT2MS 칸을 덮어씀
 )
 
+# 압축 정적(단계 29 C1). 아직 BUILTIN_TEST_KINDS에 넣지 않는다(화면에 보이게 하는 일은 C3의 마지막 커밋) — 시험은 등록·해제
+# 고정 장치로 돌린다. 하중 `mass`(위 평판 질량 t)는 기본값이 없다: 비우면 위 평판은 강 밀도다.
+COMPRESSION_STATIC = TestKind(
+    test_id="compression.static@1", label="압축", model_tab="compression", model_tab_label="압축",
+    jig_kind="compression_platen", default_jig="jig.compression.std@1", x_axis="displacement", rate="static",
+    load_defaults=(("end_time", 0.03), ("velocity", 100.0)), end_time=end_time_by_displacement,
+    curve_label="압축 F–δ", fit_keys=_STATIC_KEYS,
+    objective="compression_curve_v1", gate_profile="compression_qualification_v1", role_metric="max_load",
+    input_panel="compression", recipe_link="compression", mass_scaling=True,
+    data_note="하중은 아래 평판(로드셀) 값, 변위는 위 평판이 내려온 거리입니다. 장비가 휜 양이 섞이면 처음 기울기(탄성계수)가 "
+              "작게 나옵니다",
+)
+
 # 테이프 정적(단계 27c). 종료 시간은 연결 어댑터가 시편·지그의 진동 주기로 정한다(`RecipeLink.auto_load`): `end_time` 식은
 # 필수 칸이라 채울 뿐이다.
 TAPE_STATIC = TestKind(
