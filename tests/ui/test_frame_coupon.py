@@ -75,10 +75,10 @@ def test_three_kinds(make_window, project):
     ce.tape_thickness_spin.setValue(0.3)
     assert mp.save_package(), mp.pkg_message.text()
     assert not mt.extra_check.isChecked()
-    # 프레임은 DCB의 재료 이름만 물려받고, 칸은 자기 것만 보인다
+    # 프레임은 DCB의 테이프 재료 이름만 물려받고, 칸은 자기 것만 보인다
     ce.kind_buttons["dupont"].click()
     ce.new_btn.click()
-    assert _frames(app) == {"dupont": new_frame("tape_x", "plate_x")}
+    assert _frames(app) == {"dupont": new_frame("tape_x", "panel")}
     assert ce.tape_a_spin.isVisibleTo(ce) and not ce.length_spin.isVisibleTo(ce) and mt.extra_check.isChecked()
     # 바꾸기를 취소하면 고친 값이 남고, 버리면 저장본으로 돌아간다
     ce.panel_a_spin.setValue(40.0)
@@ -91,7 +91,7 @@ def test_three_kinds(make_window, project):
     assert ce.select_kind("dcb") and ce.coupon_id == "dcb" and ce.tape_thickness_spin.value() == 0.3
     assert ce.length_spin.isVisibleTo(ce) and not ce.tape_a_spin.isVisibleTo(ce)
     assert not mt.extra_check.isChecked() and _shown(mt) == {"rho", "nu", "static_e", *COH_REQUIRED}
-    assert ce.select_kind("dupont") and ce.coupon() is not None and ce.package().frame == new_frame("tape_x", "plate_x")
+    assert ce.select_kind("dupont") and ce.coupon() is not None and ce.package().frame == new_frame("tape_x", "panel")
     # 체크 칸은 DCB·ENF와 프레임을 따로 기억한다
     mt.extra_check.setChecked(False)
     assert ce.select_kind("enf") and not mt.extra_check.isChecked()
@@ -102,13 +102,13 @@ def test_three_kinds(make_window, project):
     assert ce.delete_coupon() and set(_frames(app)) == {"dupont"} and ce.coupon_id == "dupont"
 
 
-def test_frame_first_then_dcb_takes_only_names(make_window, project):
+def test_frame_first_then_dcb_takes_only_the_tape_name(make_window, project):
     app = project.app()
     app.project_service.update_package(frame_package("frame_a", replace(new_frame(), tape_thickness_mm=0.7)))
     _mp, ce, _mt = _open(make_window, app)
     ce.kind_buttons["dcb"].click()
     ce.new_btn.click()
-    assert ce.package().tape == replace(default_coupon("dcb"), tape_material="tape", arm_material="panel")
+    assert ce.package().tape == replace(default_coupon("dcb"), tape_material="tape", arm_material="arm")
 
 
 @pytest.mark.parametrize("changes, words", [

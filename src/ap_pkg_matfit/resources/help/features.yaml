@@ -445,7 +445,7 @@ tabs:
     - id: CouponEditor.new_btn
       title: 새로 만들기
       hide_own: true
-      text: 고른 종류의 시편을 만들어 바로 저장합니다. 폭·두께·재료 이름은 마지막으로 연 시편을 이어받습니다. 듀폰 프레임은 재료 이름만 이어받습니다.
+      text: 고른 종류의 시편을 만들어 바로 저장합니다. 폭·두께·재료 이름은 마지막으로 연 시편을 이어받습니다. 듀폰 프레임과 DCB·ENF 사이에서는 테이프 재료 이름만 이어받습니다.
       ex: DCB 시편을 만든 뒤 같은 테이프로 ENF 시편을 만들 때
     - id: CouponEditor.copy_btn
       title: 시편 복사
@@ -475,7 +475,7 @@ tabs:
       ex: 3 mm
     - id: CouponEditor.arm_material_edit
       title: 판 재료 이름
-      text: 판의 재료 이름입니다. 아래 재료 물성 표의 줄 이름이 됩니다. PKG와 같은 이름을 쓰면 값도 함께 씁니다.
+      text: 판의 재료 이름입니다. 아래 재료 물성 표의 줄 이름이 됩니다. PKG나 다른 시편과 같은 이름을 쓰면 값도 함께 씁니다(함께 쓰는 곳은 칸 아래에 보입니다).
       ex: arm
     - id: CouponEditor.tape_thickness_spin
       title: 테이프 두께
@@ -511,7 +511,7 @@ tabs:
       ex: 3 mm
     - id: CouponEditor.panel_material_edit
       title: 창판 재료 이름
-      text: 창판의 재료 이름입니다. 아래 재료 물성 표의 줄 이름이 됩니다. PKG와 같은 이름을 쓰면 값도 함께 씁니다.
+      text: 창판의 재료 이름입니다. 아래 재료 물성 표의 줄 이름이 됩니다. PKG나 다른 시편과 같은 이름을 쓰면 값도 함께 씁니다(함께 쓰는 곳은 칸 아래에 보입니다).
       ex: panel
   - title: 재료 물성
     items:

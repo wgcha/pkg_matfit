@@ -381,12 +381,19 @@ class CouponEditor(QWidget):
         self.warnings = tuple(i for i in coupon_issues(pkg.tape) if i.severity == "warning") if (
             pkg is not None and pkg.tape is not None) else ()
         for key, lab in self.shared_labels.items():
-            users = self._users.get(self.fields[key].text().strip(), ()) if pkg is not None and key in self.fields else ()
-            lab.setText(f"PKG {', '.join(users)}도 이 재료를 씁니다." if users else "")
+            users = self._shared_with(self.fields[key].text().strip()) if pkg is not None and key in self.fields else ""
+            lab.setText(f"{users}도 이 재료를 씁니다." if users else "")
             lab.setVisible(bool(users))
         self._sync_note()
         self.checked.emit()
         return pkg is not None and not self.errors
+
+    def _shared_with(self, material: str) -> str:
+        """그 재료를 함께 쓰는 PKG와 다른 시편("PKG pkg_a, 시편 dcb, enf", 없으면 "")."""
+        coupons = [i for i, c in self._coupons.items()
+                   if c is not None and i != self.coupon_id and material in (c.tape_material, c.arm_material)]
+        return ", ".join(f"{what} {', '.join(ids)}" for what, ids in (
+            ("PKG", self._users.get(material, ())), ("시편", coupons)) if ids)
 
     def _sync_note(self) -> None:
         text, tone = self._info
@@ -462,18 +469,21 @@ class CouponEditor(QWidget):
         return coupon_id
 
     def _made(self, taken: set[str]) -> TapeCoupon | Frame:
-        """지금 종류의 새 시편. taken = 재료카드가 연결된 재료 이름(물려받을 시편이 없을 때 피한다)."""
+        """지금 종류의 새 시편. taken = 재료카드가 연결된 재료 이름(새로 짓는 이름이 피한다). 듀폰 창판과 DCB·ENF 판은 서로 다른
+        금속이라 이름을 물려받지 않는다: 한쪽의 E를 고치면 다른 쪽도 말없이 바뀐다."""
         seen = [c for c in (self._coupons.get(self._last), *self._coupons.values()) if c is not None]
-        names = (seen[0].tape_material, seen[0].arm_material) if seen else (None, None)
+        tape = seen[0].tape_material if seen else None
+        taken = taken | {c.arm_material for c in seen if isinstance(c, Frame) != self.is_frame}
         if self.is_frame:
-            return Frame(*astuple(new_frame(*names, taken)))
+            return Frame(*astuple(new_frame(tape, None, taken)))
         like = next((c for c in seen if isinstance(c, TapeCoupon)), None)
-        coupon = new_coupon(self.kind, like, taken)
-        return coupon if like is not None or not seen else replace(coupon, tape_material=names[0], arm_material=names[1])
+        if like is not None or tape is None:
+            return new_coupon(self.kind, like, taken)
+        return replace(new_coupon(self.kind, None, taken | {tape}), tape_material=tape)
 
     def new_coupon(self) -> str | None:
         """[새로 만들기]: 그 종류의 처음 치수로 만들어 저장한다. 폭·두께·재료 이름은 마지막으로 연 시편을 이어받는다(듀폰 프레임과
-        DCB·ENF 사이에서는 재료 이름만)."""
+        DCB·ENF 사이에서는 테이프 재료 이름만)."""
         try:
             m = self._app.project_service.load()
         except Exception as e:  # noqa: BLE001

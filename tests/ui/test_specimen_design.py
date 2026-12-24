@@ -7,7 +7,8 @@ from dataclasses import replace
 import pytest
 
 from ap_pkg_matfit.domain.errors import MatfitError
-from ap_pkg_matfit.domain.geometry import is_tape
+from ap_pkg_matfit.domain.geometry import is_tape, tape_package
+from ap_pkg_matfit.domain.tape_coupon import default_coupon
 
 
 def _empty(project):
@@ -63,3 +64,27 @@ def test_empty_id_is_refused_on_every_way_in(project):
     for bad in ("", "  "):
         with pytest.raises(MatfitError, match="PKG ID가 비어 있습니다"):
             ps.update_package(replace(pkg, package_id=bad))
+
+
+# ------------------------------------------------------------------------------ 테이프 시편
+def _tape_side(make_window, app, *coupons: str):
+    """DCB·ENF 시편을 저장하고 테이프 쪽을 연 (모델 페이지, 시편 편집기)."""
+    for kind in coupons:
+        app.project_service.update_package(tape_package(f"{kind}_demo", default_coupon(kind)))
+    mp = make_window(app).pages["model"]
+    assert mp.show_side("tape")
+    return mp, mp.coupon_editor
+
+
+def test_frame_panel_is_not_the_coupon_arm(make_window, project):
+    """새 듀폰 프레임은 테이프 이름만 물려받는다. 재료를 다른 시편과 함께 쓰면 이름 칸 아래에 알린다."""
+    app = project.app()
+    mp, ce = _tape_side(make_window, app, "dcb", "enf")
+    assert ce.shared_labels["arm_material"].text() == "시편 enf_demo도 이 재료를 씁니다."
+    ce.kind_buttons["dupont"].click()
+    ce.new_btn.click()
+    assert (ce.tape_material_edit.text(), ce.panel_material_edit.text()) == ("tape", "panel")
+    assert ce.shared_labels["tape_material"].text() == "시편 dcb_demo, enf_demo도 이 재료를 씁니다."
+    assert not ce.shared_labels["panel_material"].isVisibleTo(ce)
+    ce.panel_material_edit.setText("arm")
+    assert ce.check_now() and ce.shared_labels["panel_material"].text() == "시편 dcb_demo, enf_demo도 이 재료를 씁니다."
