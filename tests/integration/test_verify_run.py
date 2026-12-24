@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -764,6 +765,10 @@ MAIN_PLAN_HASHES = {
 }
 
 
+# 동결 해시에는 시험용 합성 데이터(Mock 충격 곡선, sin·exp)의 내용 해시인 dataset_id가 들어간다. 그 곡선의 끝자리가
+# Windows numpy에서는 달라(12-24 CI에서 계획 구성요소를 비교해 dataset_id만 다름을 확인) Windows에서는 같은 해시가 나올 수 없다.
+# 코드 변경을 잡는 시험이므로 Linux CI에서 돈다.
+@pytest.mark.skipif(sys.platform == "win32", reason="합성 충격 곡선의 부동소수 끝자리가 Windows numpy에서 달라 dataset_id가 다름")
 def test_optimization_plan_hashes_unchanged(tmp_path, monkeypatch):
     monkeypatch.setattr("ap_pkg_matfit.application.recipe_compiler.APP_BUILD", "0.1.0")   # 해시를 잰 때의 버전
     out = {}

@@ -349,7 +349,7 @@ def test_path_case_folds_under_windows_normcase(tmp_path, monkeypatch):
     assert dict(e.value.detail)["reason"] == "INPUT_DIR"
     projects = tmp_path / "Projects"
     projects.mkdir()
-    (tmp_path / "projects").mkdir()
+    (tmp_path / "projects").mkdir(exist_ok=True)          # 대소문자를 구별하지 않는 NTFS에서는 이미 있는 폴더
     assert P.check_project_parent(str(tmp_path / "projects"), _load({"project_dirs": [str(projects)]}), [], []).ok
 
 

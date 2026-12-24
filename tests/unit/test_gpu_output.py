@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 
 import numpy as np
 import pytest
@@ -157,7 +158,8 @@ def test_gpu_command_placeholders_and_args():
                                                                              "--out", "{out}"),
                          gpu_device="cuda:1", gpu_precision="fp64")
     cmd = _command(p, "main.k", "/w/job")
-    assert cmd[3:6] == ["main.k", "--out", "/w/job/gpu"] and cmd[-3:] == ["--device", "cuda:1", "--fp64"]
+    # {out}은 실행 PC의 경로 규칙으로 잇는다(Windows: '/w/job\\gpu')
+    assert cmd[3:6] == ["main.k", "--out", os.path.join("/w/job", "gpu")] and cmd[-3:] == ["--device", "cuda:1", "--fp64"]
     manual = ExecutionProfile("g", "lsdyna@1", solver_mode="gpu", solver_command=("x.bat", "{input}", "--fp64"),
                               gpu_precision="fp64")
     assert _command(manual, "main.k", "/w") == ["x.bat", "main.k", "--fp64"]   # 직접 넣은 인자는 겹쳐 붙이지 않음

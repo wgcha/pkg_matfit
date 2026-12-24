@@ -460,8 +460,11 @@ def test_errors_do_not_show_absolute_paths(world, monkeypatch, caplog, tmp_path,
         assert methods["comp_front"] is None
     texts.append(out["results"][0]["message"])
     assert all("PermissionError" in t and where in t for t in texts), texts
-    assert str(tmp_path) not in json.dumps([data, out["results"]], ensure_ascii=False)
-    assert str(tmp_path) in caplog.text
+    # 경로는 그대로, 예외 글(repr)·JSON에서는 역슬래시가 두 번 쓰인다(Windows)
+    forms = {str(tmp_path), repr(str(tmp_path))[1:-1], json.dumps(str(tmp_path))[1:-1]}
+    shown = json.dumps([data, out["results"]], ensure_ascii=False)
+    assert not any(f in shown for f in forms)
+    assert any(f in caplog.text for f in forms)
 
 
 def test_load_refusals_write_nothing(world):
