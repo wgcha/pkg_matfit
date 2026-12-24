@@ -8,7 +8,7 @@ from chit_q2_helpers import fixed_parts, rig
 
 from ap_pkg_matfit.domain import dupont_geometry
 from ap_pkg_matfit.domain.dupont_shear_geometry import (
-    build_assembly, check, fall_room, mount_issues, spec_issues, standout,
+    build_assembly, check, fall_room, mount_issues, spec_issues, standout, travel_room,
 )
 from ap_pkg_matfit.domain.dupont_shear_spec import ShearAssembly, default_shear_spec
 from ap_pkg_matfit.domain.dupont_spec import default_spec
@@ -79,6 +79,8 @@ EDGES = [
     ("겹칩니다", "supports.span_mm", 15.1, 15.0, "error"),
     ("폭 방향 요소", "mesh.tape_width_elements", 4, 3, "warning"),
     ("만 개를 넘습니다", "mesh.metal_size_mm", 0.2, 0.1, "error"),
+    ("너무 가파릅니다", "tip.cap_radius_mm", 10.2, 10.0, "error"),
+    ("mm만 붙습니다", "mesh.support_size_mm", 7.0, 9.3, "warning"),
 ]
 
 
@@ -104,13 +106,54 @@ def test_values_this_test_does_not_take(path, value):
     assert check(FRAME, changed(SPEC, path, value)) == (issue,)
 
 
-@pytest.mark.parametrize("cap", [10.0, 50.0, 200.0])
+@pytest.mark.parametrize("cap", [10.5, 50.0, 200.0])
 def test_a_rounded_tip_is_a_normal_input(cap):
     """끝 R은 팁의 다른 치수와 같은 입력값이다: 경고가 없고, 팁의 끝점이 창판 윗변에서 처음 틈만큼 위에 온다."""
     spec = changed(SPEC, "tip.cap_radius_mm", cap)
     assert check(FRAME, spec) == ()
     tip = build_assembly(CONFIG, FIXED, FRAME, spec).tip
     assert (tip.apex_n, tip.center_b, tip.cap_radius) == (pytest.approx(50.01), 0.0, cap)
+
+
+def test_too_little_of_the_plate_is_tied():
+    """받침이 높이 방향으로 요소 하나면 스테이지에 묶인 줄뿐이라 지그 판을 붙일 곳이 없다."""
+    found = {size: [i for i in check(FRAME, changed(SPEC, "mesh.support_size_mm", size)) if "mm만 붙습니다" in i.message]
+             for size in (18.0, 37.0)}
+    assert [i.severity for i in (*found[18.0], *found[37.0])] == ["warning", "error"]
+    assert found[37.0][0].message == ("지그 판과 받침이 맞닿는 높이 34.5 mm 가운데 약 0 mm만 붙습니다. 받침의 첫 요소 줄(37 mm)에 걸친 곳은 붙이지 "
+                                      "않으니 받침 요소 크기를 줄이거나 판을 올리세요")
+
+
+def test_a_support_in_the_way_of_the_tip():
+    """창판 윗변까지 올라온 받침이 위에서 볼 때 팁과 겹치면 막는다. 말한 간격으로 벌리면 풀린다."""
+    tall = changed(changed(SPEC, "supports.thickness_mm", 60.0), "jig_plate.offset_b_mm", -5.0)
+    (issue,) = [i for i in check(FRAME, changed(tall, "supports.span_mm", 30.0)) if i.severity == "error"]
+    assert issue.path == "spec.supports.span_mm"
+    assert issue.message == ("받침 윗변(높이 60 mm)이 창판 윗변(높이 54 mm)보다 낮지 않아 팁이 받침을 때립니다. 받침 중심 간격을 35 mm 이상으로 "
+                             "벌리거나 받침을 낮추세요")
+    assert not [i for i in check(FRAME, changed(tall, "supports.span_mm", 35.0)) if i.severity == "error"]
+    aside = changed(tall, "tip.offset_a_mm", -2.0)
+    assert [any("받침을 때립니다" in i.message for i in check(FRAME, changed(aside, "supports.span_mm", span)))
+            for span in (38.9, 39.0)] == [True, False]
+    thin = changed(changed(tall, "supports.span_mm", 30.0), "tip.diameter_mm", 13.0)        # 받침 앞면 b = −6.6보다 앞에 있다
+    assert not [i for i in check(FRAME, thin) if i.severity == "error"]
+
+
+def test_the_room_below_the_tip_ends_at_the_first_part_in_its_way():
+    assert travel_room(FRAME, SPEC) == (10.5, "지그")
+    tall = changed(SPEC, "supports.thickness_mm", 52.0)
+    assert travel_room(FRAME, tall) == (10.5, "지그") and travel_room(FRAME, changed(tall, "supports.span_mm", 30.0)) == (5.5, "받침")
+
+
+@pytest.mark.parametrize(("path", "value", "name"), [
+    ("jig_plate.offset_b_mm", 101.0, "지그 판 높이 위치"), ("jig_plate.opening.offset_b_mm", 101.0, "구멍 높이 위치"),
+    ("specimen_offset_b_mm", 101.0, "시편을 붙이는 높이 위치"), ("specimen_offset_b_mm", 7.1, "시편을 붙이는 높이 위치"),
+    ("supports.offset_b_mm", 101.0, "받침 앞뒤 위치"), ("supports.offset_b_mm", 1.0, "받침 앞뒤 위치"),
+    ("tip.offset_b_mm", 1.0, "팁 앞뒤 위치")])
+def test_upright_directions_have_one_name(path, value, name):
+    """세운 판에서는 자료형의 b를 화면의 방향으로 부른다."""
+    texts = [i.message for i in check(FRAME, changed(SPEC, path, value))]
+    assert any(name in t for t in texts) and not any("위치 b" in t for t in texts)
 
 
 def test_the_support_stays_on_the_stage():

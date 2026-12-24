@@ -5,20 +5,23 @@
 """
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
 
 from .chit_geometry import _mount_part, assembly_origin
 from .chit_spec import TipPart
 from .dupont_geometry import (
     MIN_SEAT_MM, _errors, _Found, _on_stage, _rim_issues, _seat_over, _seat_reach, _size_issues, _stage_box, _strip_issues,
-    _supports_apart, _tape_gap_issues, _tape_on_plate, _value_issues,
+    _supports_apart, _tape_gap_issues, _tape_on_plate, _tip_issues, _value_issues,
 )
 from .dupont_shear_spec import ShearAssembly
 from .dupont_spec import Box, DupontSpec
+from .dupont_stack import GAP_TOL_MM, support_first_row
 from .errors import ErrorCode, Issue, MatfitError
 from .rig import RigConfig, RigPart
 from .tape_frame import TapeFrame, validate_frame
 
+TIED_SHARE = 0.8                # 메쉬에서 붙는 높이가 판과 받침이 맞닿는 높이의 이 몫보다 작으면 알린다
 _TOL = 1e-9
 _SUPPORT_SIZES = (("thickness_mm", "받침 높이"), ("width_mm", "받침 폭"), ("length_mm", "받침 깊이"),
                   ("span_mm", "받침 중심 간격"))
@@ -58,9 +61,25 @@ def _shear_layout(spec: DupontSpec) -> list[Issue]:
     if min(high, s.thickness_mm) - max(low, 0.0) < MIN_SEAT_MM - _TOL:
         out.bad("jig_plate.offset_b_mm", f"지그 판(높이 {low:.6g} ~ {high:.6g} mm)이 받침(높이 {s.thickness_mm:.6g} mm)에 "
                                          f"{MIN_SEAT_MM:g} mm 이상 닿지 않습니다. 판을 내리거나 받침을 높이세요")
+    else:
+        _tied_height(out, spec)
     _seat_over(out, over)
+    _tip_issues(out, spec)
     _strip_issues(out, spec)
     return out.items
+
+
+def _tied_height(out: _Found, spec: DupontSpec) -> None:
+    """메쉬에서 받침에 붙는 지그 판의 높이. 받침의 첫 요소 줄에 걸친 판의 요소는 붙이지 않는다(`dupont_stack._specimen`)."""
+    low, high = _plate_height(spec)
+    row, top = support_first_row(spec), min(high, float(spec.supports.thickness_mm))
+    if low >= row - _TOL:
+        return
+    held, touching = top - row - float(spec.mesh.metal_size_mm), top - max(low, 0.0)
+    if held < TIED_SHARE * touching - _TOL:
+        text = (f"지그 판과 받침이 맞닿는 높이 {touching:.4g} mm 가운데 약 {max(held, 0.0):.4g} mm만 붙습니다. 받침의 첫 요소 줄({row:.4g} mm)에 "
+                "걸친 곳은 붙이지 않으니 받침 요소 크기를 줄이거나 판을 올리세요")
+        (out.bad if held < MIN_SEAT_MM - _TOL else out.warn)("mesh.support_size_mm", text)
 
 
 def _plate_height(spec: DupontSpec) -> tuple[float, float]:
@@ -73,7 +92,14 @@ def _plate_height(spec: DupontSpec) -> tuple[float, float]:
 def spec_issues(spec: DupontSpec) -> tuple[Issue, ...]:
     """시편 없이 볼 수 있는 시험 조건의 오류·경고(경로 `spec.<칸>`). 치수 사이의 관계는 값이 모두 맞을 때만 본다."""
     values = _shear_values(spec)
-    return tuple(values if _errors(values) else values + _shear_layout(spec))
+    return _named(values if _errors(values) else values + _shear_layout(spec))
+
+
+def _named(issues: Sequence[Issue]) -> tuple[Issue, ...]:
+    """노멀과 함께 쓰는 검사의 "위치 b"를 이 시험의 방향으로 부른다: 지그 판·구멍·시편은 높이, 받침과 팁은 앞뒤."""
+    depth = ("spec.supports.offset_b_mm", "spec.tip.offset_b_mm")
+    return tuple(dataclasses.replace(i, message=i.message.replace("위치 b", "앞뒤 위치" if i.path in depth else "높이 위치"))
+                 for i in issues)
 
 
 # ---------------------------------------------------------------- 시편 + 시험 조건
@@ -89,6 +115,25 @@ def standout(frame: TapeFrame, spec: DupontSpec) -> float:
     return _panel_height(frame, spec)[1] - _plate_height(spec)[1]
 
 
+def _support_overlap(frame: TapeFrame, spec: DupontSpec) -> float:
+    """위에서 볼 때 팁과 받침이 겹친 깊이 mm(0 이하 = 받침이 팁의 길 밖에 있다). 메쉬의 겹침 검사처럼 팁의 외곽 상자로 본다."""
+    s, r = spec.supports, float(spec.tip.diameter_mm) / 2.0
+    front = _support_front(frame, spec)
+    along = min(r, front) - max(-r, front - float(s.length_mm))
+    away = abs(float(spec.jig_plate.offset_a_mm) + float(spec.specimen_offset_a_mm) + float(spec.tip.offset_a_mm))
+    inner, outer = (s.span_mm - s.width_mm) / 2.0, (s.span_mm + s.width_mm) / 2.0
+    return min(along, min(outer, away + r) - max(inner, away - r))
+
+
+def travel_room(frame: TapeFrame, spec: DupontSpec) -> tuple[float, str]:
+    """(창판 윗변에 닿은 팁이 지그에 닿을 때까지 내려가는 거리 mm, 먼저 닿는 부품): 지그 판, 또는 팁의 길에 있는 더 높은 받침."""
+    top, plate = _panel_height(frame, spec)[1], _plate_height(spec)[1]
+    support = float(spec.supports.thickness_mm)
+    if support > plate and _support_overlap(frame, spec) > GAP_TOL_MM:
+        return top - support, "받침"
+    return top - plate, "지그"
+
+
 def fall_room(frame: TapeFrame, spec: DupontSpec) -> float:
     """창판 아랫변에서 스테이지까지의 거리 mm."""
     return _panel_height(frame, spec)[0]
@@ -98,8 +143,8 @@ def check(frame: TapeFrame, spec: DupontSpec) -> tuple[Issue, ...]:
     """시편, 시험 조건, 둘이 만날 때의 오류·경고. 치수 사이의 관계는 시편과 조건의 값이 모두 맞을 때만 본다."""
     own, values = validate_frame(frame), _shear_values(spec)
     if _errors(own) or _errors(values):
-        return (*own, *values)
-    return (*own, *values, *_shear_layout(spec), *_shear_joint(frame, spec))
+        return (*own, *_named(values))
+    return (*own, *_named([*values, *_shear_layout(spec), *_shear_joint(frame, spec)]))
 
 
 def _shear_joint(frame: TapeFrame, spec: DupontSpec) -> list[Issue]:
@@ -110,6 +155,12 @@ def _shear_joint(frame: TapeFrame, spec: DupontSpec) -> list[Issue]:
     if above <= _TOL:
         where = f"지그 판보다 {-above:.4g} mm 낮아" if above < -_TOL else "지그 판과 높이가 같아"
         out.bad("specimen_offset_b_mm", f"창판이 {where} 팁이 지그를 때립니다. 시편이나 창판을 올리세요")
+    clear, first = travel_room(frame, spec)
+    if clear <= _TOL and first == "받침":
+        s, moved = spec.supports, spec.jig_plate.offset_a_mm + spec.specimen_offset_a_mm + t.offset_a_mm
+        out.bad("supports.span_mm", f"받침 윗변(높이 {s.thickness_mm:.6g} mm)이 창판 윗변(높이 {_panel_height(frame, spec)[1]:.6g} mm)보다 "
+                                    f"낮지 않아 팁이 받침을 때립니다. 받침 중심 간격을 {s.width_mm + t.diameter_mm + 2.0 * abs(moved):.6g} mm 이상으로 "
+                                    "벌리거나 받침을 낮추세요")
     if room <= _TOL:
         low = f"스테이지보다 {-room:.4g} mm 아래입니다" if room < -_TOL else "스테이지에 닿은 채 시작합니다"
         out.bad("supports.thickness_mm", f"창판 아랫변이 {low}. 받침을 높이거나 시편을 올리세요")
@@ -196,4 +247,4 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], frame: TapeF
                     float(t.length_mm), None if t.cap_radius_mm is None else float(t.cap_radius_mm)))
 
 
-__all__ = ["build_assembly", "check", "fall_room", "mount_issues", "spec_issues", "standout"]
+__all__ = ["build_assembly", "check", "fall_room", "mount_issues", "spec_issues", "standout", "travel_room"]

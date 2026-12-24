@@ -179,6 +179,30 @@ def test_a_support_behind_the_hole_is_tied_there_too():
     assert d.min() == pytest.approx(7.5, abs=1e-6)
 
 
+@pytest.mark.parametrize("hole", [SPEC.jig_plate.opening, Opening("rect", size_a_mm=15.0, size_b_mm=12.0, offset_b_mm=6.5)])
+@pytest.mark.parametrize(("offset", "support_size", "least"), [(2.5, 2.0, 34.5), (0.0, 2.0, 33.5), (2.5, 7.0, 28.0), (0.0, 18.0, 17.0)])
+def test_the_plate_is_not_tied_to_the_row_on_the_stage(hole, offset, support_size, least):
+    """받침의 첫 요소 줄은 스테이지에 묶인 절점을 쓴다. 지그 판 뒷면의 절점이 그 줄에 붙으면 붙임이 이어진다."""
+    b = Built(replace(SPEC, jig_plate=replace(SPEC.jig_plate, opening=hole, offset_b_mm=offset),
+                      mesh=replace(SPEC.mesh, support_size_mm=support_size)))
+    front = b.xyz[b.face["support_front"]]
+    held_down = np.isin(b.face["support_front"], b.face["support_bottom"]).any(axis=1)
+    row = front[held_down][..., 0].max()
+    seat = b.xyz[b.face["plate_seat"]]
+    assert b.mesh.ok and seat[..., 0].min() >= row - 1e-9
+    assert -b.area("plate_seat")[2] >= 2.0 * 12.5 * least and seat[..., 0].max() >= 37.0 - 1e-9
+    if offset == 2.5 and support_size == 2.0:
+        assert seat[..., 0].min() == pytest.approx(2.5)                                           # 첫 줄 위의 판은 다 붙는다
+
+
+def test_the_ring_behind_a_low_hole_is_not_tied_to_that_row_either():
+    low = replace(SPEC, supports=replace(SPEC.supports, span_mm=33.0, width_mm=20.0), jig_plate=replace(
+        SPEC.jig_plate, offset_b_mm=0.0, opening=Opening("circle", 15.0, offset_b_mm=-6.5)), specimen_offset_b_mm=-6.5,
+        mesh=replace(SPEC.mesh, support_size_mm=7.0))
+    b = Built(low, replace(FRAME, panel_b_mm=60.0, panel_shift_b_mm=18.4))
+    assert b.xyz[b.face["plate_seat"]][..., 0].min() >= 37.0 / 6.0 - 1e-9
+
+
 def test_a_thin_element_says_where_it_is():
     b = Built(frame=replace(FRAME, panel_shift_b_mm=5.97))                                          # 창판과 테이프 아랫변이 0.03 mm
     (bad,) = [c for c in b.mesh.checks if not c.passed]

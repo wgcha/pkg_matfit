@@ -12,6 +12,7 @@ from .cohesive import CohesiveLaw, ModeLaw
 from .dupont_calc import ENERGY_MARGIN
 from .dupont_identify import Reading
 from .dupont_shear_calc import ShearCase, simulate
+from .dupont_shear_geometry import travel_room
 from .dupont_shear_spec import ShearAssembly
 from .dupont_spec import DupontSpec
 from .errors import ErrorCode, Issue
@@ -89,10 +90,10 @@ def load_issues(asm: ShearAssembly, panel: ArmElastic, law: CohesiveLaw, *, velo
                 end_time_s: float, rated: bool) -> tuple[Issue, ...]:
     """하중과 재료가 정해져야 볼 수 있는 경고. `velocity` mm/s, `rated` = 속도 항을 켜는 단계. 빠른 계산을 하지 못하면 MatfitError."""
     out = []
-    rise, travel = asm.panel[1][0] - asm.plate[1][0], velocity * end_time_s
+    (rise, first), travel = travel_room(asm.frame, asm.spec), velocity * end_time_s
     if travel >= rise:
         until = _round(rise / velocity * (1.0 - 1e-6), math.floor)
-        out.append(_warn("load.end_time", f"끝 시간까지 팁이 최대 {travel:.3g} mm 내려가 {rise:.3g} mm 아래의 지그에 닿을 수 있습니다 — "
+        out.append(_warn("load.end_time", f"끝 시간까지 팁이 최대 {travel:.3g} mm 내려가 {rise:.3g} mm 아래의 {first}에 닿을 수 있습니다 — "
                                           f"끝 시간을 {until:g} s 이하로 줄이세요"))
     case = case_of(asm.frame, asm.spec, panel, law.mode1, velocity, mass_t, end_time_s)
     curve, mode = simulate(case, law.mode2, rated=rated), law.mode2

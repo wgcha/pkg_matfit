@@ -14,7 +14,7 @@ from typing import Literal
 import numpy as np
 
 from .chit_spec import IdPlan
-from .dupont_spec import Box, DupontAssembly
+from .dupont_spec import Box, DupontAssembly, DupontSpec
 from .mesh import (
     _AR_REL_TOL,
     _EDGES,
@@ -124,6 +124,11 @@ def _over(quads: np.ndarray, boxes: Sequence[Box]) -> np.ndarray:
                   axis=0)
 
 
+def support_first_row(spec: DupontSpec) -> float:
+    """받침 첫 요소 줄의 윗변 높이. 이 아래의 받침 면에는 스테이지에 묶인 밑면의 절점이 끼어 있다."""
+    return float(_axis(0.0, float(spec.supports.thickness_mm), spec.mesh.support_size_mm)[1])
+
+
 def _tape_pairs(asm: DupontAssembly, xs: np.ndarray, ys: np.ndarray, lower: np.ndarray, upper: np.ndarray) -> list[int]:
     """테이프 네 띠의 가운데(−a, +a, −b, +b 순)마다 (창판 절점, 지그 판 절점)."""
     (a0, a1), (b0, b1) = _span(asm.tape_outer, 1), _span(asm.tape_outer, 2)
@@ -178,6 +183,9 @@ def _specimen(asm: DupontAssembly, seat_side: str
                                  StackLayer("jig_plate", tuple(plate_n), plate, ("tape",))])
     elements = {name: stack.elements[stack.layer_of == k] for k, name in enumerate(stack.grids)}
     seat = _touching(xs, ys, asm.supports[0]) | _touching(xs, ys, asm.supports[1])
+    # 세운 판에서 받침의 첫 요소 줄에 걸친 면은 뺀다: 스테이지에 묶인 절점이 낀 면에 또 붙이면 붙임이 두 번 이어진다
+    lowest = support_first_row(asm.spec) - _TOL if seat_side == "top" else -math.inf
+    seat &= ys[:-1] >= lowest
     faces = {"plate_seat": stack.face("jig_plate", seat_side, seat), "plate_bottom": stack.face("jig_plate", "bottom"),
              "panel_top": stack.face("panel", "top")}
     nodes = stack.nodes
@@ -188,7 +196,8 @@ def _specimen(asm: DupontAssembly, seat_side: str
         elements["jig_plate"] = np.concatenate([elements["jig_plate"], ring.elements])
         faces["plate_bottom"] = np.concatenate([faces["plate_bottom"], ring.bottom])
         back = ring.bottom if seat_side == "bottom" else ring.top
-        faces["plate_seat"] = np.concatenate([faces["plate_seat"], back[_over(nodes[back, :2], asm.supports)]])
+        held = _over(nodes[back, :2], asm.supports) & (nodes[back, 1].min(axis=1) >= lowest)
+        faces["plate_seat"] = np.concatenate([faces["plate_seat"], back[held]])
     pairs = _tape_pairs(asm, xs, ys, stack.grids["panel"][-1], stack.grids["jig_plate"][0])
     canon = nodes[:, [2, 0, 1]]
     faces["panel_edge"] = _face(canon, elements["panel"], _FAR, 2, _span(asm.panel, 2)[1])
@@ -386,4 +395,4 @@ def _rig_check(mesh: MeshResult, rig_parts: Sequence[RigPart]) -> CheckResult:
 
 __all__ = ["MID_FIXTURE_OFFSET", "N_CONTACTS", "N_SETS", "PARTS", "SET_PANEL_TOP", "SET_PLATE_BOTTOM",
            "SET_PLATE_SEAT", "SET_RIG_MOUNT", "SET_SENSOR_PARTS", "SET_SUPPORT_BOTTOM", "SET_SUPPORT_TOP",
-           "SET_TAPE_PAIRS", "SET_TIP_FRONT", "SET_TIP_HISTORY", "JigPose", "id_counts", "stack_mesh"]
+           "SET_TAPE_PAIRS", "SET_TIP_FRONT", "SET_TIP_HISTORY", "JigPose", "id_counts", "stack_mesh", "support_first_row"]

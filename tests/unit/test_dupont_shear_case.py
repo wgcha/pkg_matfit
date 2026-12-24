@@ -140,10 +140,9 @@ def test_a_wrong_ringing_of_the_jig_does_not_move_the_values():
 
 # ---------------------------------------------------------------- 하중 경고
 
-def warnings(*, velocity=2000.0, mass_t=2.0e-4, end_time_s=1.0e-3, rated=False, frame=FRAME) -> dict[str, str]:
-    """경고의 (칸, 글). 배치는 이 검사가 보는 칸만: 창판 윗변이 지그 판 윗변보다 10.5 mm 높다."""
-    asm = SimpleNamespace(frame=frame, spec=SPEC, plate=((2.5, -30.0, -6.6), (39.5, 30.0, -1.6)),
-                          panel=((15.0, -17.5, -1.5), (50.0, 17.5, 1.5)))
+def warnings(*, velocity=2000.0, mass_t=2.0e-4, end_time_s=1.0e-3, rated=False, frame=FRAME, spec=SPEC) -> dict[str, str]:
+    """경고의 (칸, 글). 처음 배치는 창판 윗변이 지그 판 윗변보다 10.5 mm 높다."""
+    asm = SimpleNamespace(frame=frame, spec=spec)
     found = load_issues(asm, PANEL, EXAMPLE, velocity=velocity, mass_t=mass_t, end_time_s=end_time_s, rated=rated)
     assert all(i.severity == "warning" for i in found)
     return {i.path: i.message for i in found}
@@ -157,6 +156,17 @@ def test_the_tip_may_reach_the_jig():
     assert warnings(velocity=3000.0, end_time_s=3.4e-3) == {}
     text = warnings(velocity=3000.0, end_time_s=4.0e-3)["load.end_time"]
     assert "최대 12 mm 내려가 10.5 mm 아래의 지그에 닿을 수 있습니다" in text and "0.0034 s 이하로 줄이세요" in text
+
+
+def test_the_tip_may_reach_a_tall_support_first():
+    """받침 윗변 52, 창판 윗변 57.5: 팁의 길에 있는 받침은 5.5 mm 아래, 옆으로 비킨 받침이면 지그 판이 10.5 mm 아래다."""
+    def text(span: float, end_time_s: float):
+        spec = replace(SPEC, supports=replace(SPEC.supports, thickness_mm=52.0, span_mm=span))
+        return warnings(velocity=3000.0, end_time_s=end_time_s, spec=spec).get("load.end_time")
+
+    told = text(30.0, 2.5e-3)
+    assert "최대 7.5 mm 내려가 5.5 mm 아래의 받침에 닿을 수 있습니다" in told and "0.0018 s 이하로 줄이세요" in told
+    assert text(30.0, 1.8e-3) is None and text(50.0, 2.5e-3) is None
 
 
 def test_a_weak_or_short_hit_is_told():

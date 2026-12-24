@@ -13,6 +13,7 @@ from .chit_mesh import MAX_ELEMENTS
 from .chit_spec import ElasticSpec, SupportSpec, TipPart
 from .dupont_mesh import element_estimate
 from .dupont_spec import Box, DupontAssembly, DupontSpec
+from .dupont_tip import tip_faults
 from .errors import ErrorCode, Issue, MatfitError
 from .friction import friction_issues
 from .opening import OFFSET_RANGE_MM, OPENING_SIZES, SIZE_RANGE_MM, Opening, circle_gap, edge_gap, opening_issues
@@ -182,6 +183,12 @@ def _rim_issues(out: _Found, spec: DupontSpec) -> None:
                                      "구멍을 줄이거나 옮기거나 판을 키우세요")
 
 
+def _tip_issues(out: _Found, spec: DupontSpec) -> None:
+    """이 지름·길이·끝 R로 팁의 메쉬가 되는가."""
+    for path, text in tip_faults(spec.tip, spec.mesh):
+        out.bad(path, text)
+
+
 def _strip_issues(out: _Found, spec: DupontSpec) -> None:
     """테이프 폭 방향 요소 수."""
     if spec.mesh.tape_width_elements < MIN_TAPE_ELEMENTS:
@@ -205,6 +212,7 @@ def _layout_issues(spec: DupontSpec) -> list[Issue]:
     elif gap < NARROW_TIP_GAP_MM - _TOL:
         out.warn("tip.diameter_mm", f"팁과 구멍 가장자리 사이가 {gap:.4g} mm뿐이라 실제 시험에서 닿을 수 있습니다 — "
                                     f"{NARROW_TIP_GAP_MM:g} mm 이상으로 하세요")
+    _tip_issues(out, spec)
     _strip_issues(out, spec)
     return out.items
 
