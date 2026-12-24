@@ -12,7 +12,9 @@ from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.dupont_spec import TapeImpactRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues
-from ap_pkg_matfit.domain.geometry import BLOCK_BEND_TESTS_MSG, PackageSpec, mixed_plan_text, package_test_issue
+from ap_pkg_matfit.domain.geometry import (
+    BLOCK_BEND_TESTS_MSG, PackageSpec, mixed_plan_text, package_test_issue, tape_material_of,
+)
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade, check
@@ -252,6 +254,32 @@ def _baseline_out_of_limit(basis: KnowledgeBasis, values: Mapping[str, float], m
 
 
 class RecipeCompiler:
+    def _targets(self, package: PackageSpec | None, recipe: RecipeSpec, case_ids: Sequence[str]) -> tuple[PackageSpec, ...]:
+        """재료 이름·모드·단위를 모을 대상: 계획의 PKG, 테이프 시편이면 계획의 케이스가 연결된 같은 테이프의 확정 시편까지(금속
+        이름은 시편마다 다를 수 있다). 읽을 수 없는 확정본은 연결 검사가 따로 알린다."""
+        if package is None:
+            return ()
+        tape = tape_material_of(package)
+        if tape is None:
+            return (package,)
+        want = {cid for st in recipe.stages for cid in st.cases} | set(case_ids)
+        tests = {st.test for st in recipe.stages}
+        sets = set(recipe.validation.comparison_sets) if recipe.validation is not None else set()
+        out = [package]
+        for c in self._project.cases:
+            link = link_for(c)
+            pair = link.linked(c) if link is not None and link.by_materials else None
+            if pair is None or not (c.case_id in want or c.comparison_group in sets
+                                    or (c.role == "validation" and c.test_id in tests)):
+                continue
+            try:
+                own: PackageSpec = link.load(self._files, *pair).package       # type: ignore[union-attr]
+            except MatfitError:
+                continue
+            if tape_material_of(own) == tape:
+                out.append(own)
+        return tuple(out)
+
     def __init__(self, registry: Registry, project: ProjectManifest, catalog: ProfileCatalog,
                  files: ProjectFiles, link_services: Mapping[str, object] | None = None,
                  card_reader: Callable[[str, str], tuple[CardEntry, str]] | None = None,
@@ -312,18 +340,19 @@ class RecipeCompiler:
         if package is None:
             bad("project_inputs.package", f"알 수 없는 패키지: {pi.package}")
         mesh = lookup(lambda: self._catalog.mesh(pi.mesh), "project_inputs.mesh")
-        materials = sorted({la.material for la in package.layers}) if package else []
+        targets = self._targets(package, recipe, case_ids)
+        materials = sorted({la.material for p in targets for la in p.layers})
         specs = {s.name: s for s in model.parameters()} if model else {}
         basis = _restrict(self._knowledge, materials)
         origin_of = self._project.origins()
-        modes: tuple[tuple[str, str], ...] = ()
-        if package is not None:
+        mode_of: dict[str, str] = {}
+        for p in targets:
             try:
-                modes = tuple(effective_material_modes(package, self._project.material_cards))
+                mode_of.update(effective_material_modes(p, self._project.material_cards))
             except MatfitError as e:
                 for i in e.issues or (Issue(e.code, "package", e.message),):
                     bad(i.path, i.message, i.code)
-        mode_of = dict(modes)
+        modes = tuple(sorted(mode_of.items()))
         base_keys = set(self._project.baseline.as_dict())
         # 그 모드가 쓰는 파라미터(점착 요소 `coh_*`는 cohesive 재료에만)와 기준값에 있는 키: `coh_*`가 없는 예전 계획의
         # 단위 표·해시 불변
@@ -361,8 +390,8 @@ class RecipeCompiler:
                 model.resolve(self._project.baseline, modes)
             except MatfitError as e:
                 for i in e.issues or (Issue(e.code, "baseline", e.message),):
-                    empty = _empty_text(package, i.path) if package is not None and i.path not in base_keys else None
-                    bad(f"baseline.{i.path}", empty or i.message, i.code)
+                    empty = next(filter(None, (_empty_text(p, i.path) for p in targets)), None)
+                    bad(f"baseline.{i.path}", empty if empty and i.path not in base_keys else i.message, i.code)
 
         def material_fields(rate: str) -> dict[str, dict[str, float]] | None:
             """기준값으로 푼 재료 필드. 풀 수 없으면 None(빠진 값은 위에서 알렸다)."""
@@ -399,7 +428,10 @@ class RecipeCompiler:
                     and not (link is not None and link.builds_model) and combo is None:
                 warn(path, f"케이스 {c.case_id}의 시편 {c.specimen_id}는 패키지 {spec_pkg} — 계획 파일의 패키지 "
                            f"{package.package_id}로 해석한다(그 PKG 시험이 맞는지 확인하세요)")
-            unfit = package_test_issue(package, c.test_id) if package is not None else None
+            # 테이프 시편은 한 계획에 여럿일 수 있다(정적 DCB + 고속 프레임): 시험에 맞는지는 케이스의 시편으로 본다
+            own = self._project.package(spec_pkg) if package is not None and tape_material_of(package) and spec_pkg else None
+            judged = own if own is not None and tape_material_of(own) else package
+            unfit = package_test_issue(judged, c.test_id) if judged is not None else None
             if unfit is not None:
                 bad(unfit.path, f"케이스 {c.case_id}({c.test_id}): {unfit.message}")
             if package is not None and package.blocks and (link is None or link.kind not in BLOCK_LINK_KINDS):

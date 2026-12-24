@@ -45,7 +45,9 @@ PARAM_OF: Mapping[str, Mapping[str, str]] = {
 # 재료 표 머리글과 같은 이름(시험이 확인한다)
 LABELS: Mapping[str, str] = {
     "coh_e": "수직 강성", "coh_t0": "수직 강도", "coh_g1c": "파괴에너지 I", "coh_fg1": "평탄 비율 I",
-    "coh_g": "전단 강성", "coh_s0": "전단 강도", "coh_g2c": "파괴에너지 II", "coh_fg2": "평탄 비율 II"}
+    "coh_g": "전단 강성", "coh_s0": "전단 강도", "coh_g2c": "파괴에너지 II", "coh_fg2": "평탄 비율 II",
+    "coh_t1": "고속 강도 기울기", "coh_edot_t": "강도 기준 속도", "coh_g1c_inf": "고속 파괴에너지 I",
+    "coh_edot_g1": "파괴에너지 기준 속도"}
 _DOMAIN_WORDS = {"modulus": "강성 계수", "strength": "최대 응력", "energy": "파괴 에너지", "fg": "평탄 구간 비율 fg"}
 _KIND_OF_KEY = {PARAM_OF[kind][name]: kind for kind in PARAM_OF for name in ("strength", "energy")}
 _ONE_AT_A_TIME = Lock()                # 닫았다 바로 다시 연 창이 앞 창이 하던 계산을 기다려 그 결과를 쓴다
