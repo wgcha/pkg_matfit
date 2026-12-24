@@ -276,7 +276,8 @@ def _extra_value_keys(lock: LockedMaterialSet) -> list[str]:
 
 def check_key_overlap(lock: LockedMaterialSet, dynamic_keys: Sequence[str]) -> tuple[Issue, ...]:
     return tuple(
-        Issue(ErrorCode.KEY_OVERLAP, k, f"확정된 정적 변수와 탐색 변수 겹침: {k}")
+        Issue(ErrorCode.KEY_OVERLAP, k, f"{k}: 앞 단계에서 이미 확정한 값이라 다시 찾을 수 없습니다 — 이 단계에서 찾을 변수에서 빼세요(값을 바꾸려면 "
+                                        "확정한 단계를 다시 돌리세요)")
         for k in sorted(set(lock.keys) & set(dynamic_keys))
     )
 

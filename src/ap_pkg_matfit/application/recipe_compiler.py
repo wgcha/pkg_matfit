@@ -55,6 +55,13 @@ BLOCK_LINK_KINDS: tuple[str, ...] = ("bend", "rig")
 ROLE_SET_PREFIX = "role."
 # 테이프의 속도 계수 → 함께 있어야 하는 기준 변형률 속도(없으면 후보마다 재료를 만들지 못한다)
 REFERENCE_RATES = {"coh_t1": "coh_edot_t", "coh_g1c_inf": "coh_edot_g1"}
+# 이 단계에서 찾을 수 없는 변수의 종류(`ParameterSpec.role`) → 까닭과 고칠 법. 단계는 확정값을 받으면 dynamic, 아니면 static만 찾는다
+_WRONG_ROLE = {
+    "static": "정적 시험으로 정하는 값이라 앞 단계의 확정값을 받는 이 단계에서는 찾을 수 없습니다 — 찾을 변수에서 빼고, 필요하면 앞의 "
+              "정적 단계에서 찾으세요",
+    "dynamic": "빠른 시험으로 정하는 값이라 앞 단계의 확정값을 받지 않는 이 단계에서는 찾을 수 없습니다 — 찾을 변수에서 빼거나, 이 단계가 "
+               "앞 정적 단계의 확정값을 받게 하세요",
+    "fixed": "피팅하지 않고 넣어 주는 값입니다 — 찾을 변수에서 빼고 재료 값에 직접 넣으세요"}
 # 역할 기반 검증의 비교 지표는 시험 종류별(TestKind.role_metric: 굽힘 최대 하중, 충격 최대 힘). 높을수록 우세, 동률 허용 3 %.
 
 
@@ -404,7 +411,9 @@ class RecipeCompiler:
 
         def check_case(c: CaseSpec, path: str, test_ref: str | None, rate: str | None = None) -> None:
             if test_ref is not None and c.test_id != test_ref:
-                bad(path, f"케이스 시험 {c.test_id} != 단계 시험 {test_ref}")
+                is_, want = (k.label if (k := TEST_KINDS.get(t)) is not None else t for t in (c.test_id, test_ref))
+                bad(path, f"케이스 {c.case_id}는 {is_} 시험인데 이 단계는 {want} 시험입니다 — 이 케이스를 단계에서 빼거나 단계의 "
+                          "시험을 바꾸세요")
             if c.test_id not in reg.refs("test"):
                 bad(path, f"등록되지 않은 시험: {c.test_id}", ErrorCode.NOT_FOUND)
                 return
@@ -580,7 +589,7 @@ class RecipeCompiler:
                 if spec is None:
                     continue
                 if k not in lock_keys and spec.role != want_role:
-                    bad(f"{path}.material_keys", f"{k} role {spec.role} != 단계 role {want_role}")
+                    bad(f"{path}.material_keys", f"{k}: {_WRONG_ROLE[spec.role]}")
                 kb = self._project.key_bounds(k, spec, basis.limit_for(k) if basis is not None else None)
                 entry = basis.entry(k) if basis is not None else None
                 for msg in check_bounds(k, spec, kb, ", ".join(entry.limit_src) if entry is not None else ""):

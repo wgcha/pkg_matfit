@@ -91,6 +91,23 @@ def test_role_mismatch(proj):
     _fails(proj, lambda d: d["stages"][0]["material_keys"].append("emc.unknown"))
 
 
+def test_mismatches_say_what_is_wrong_and_how_to_fix_it(proj):
+    """시험이 다른 케이스, 단계에 맞지 않는 변수, 이미 확정한 변수: 내부 이름(시험 ID·role) 없이 고칠 법까지 적는다."""
+    def text(mutate, code=ErrorCode.INVALID_INPUT) -> str:  # noqa: ANN001
+        return " / ".join(i.message for i in _fails(proj, mutate, code).issues)
+    case = text(lambda d: d["stages"][0]["cases"].append("impact_a_30"))
+    assert "케이스 impact_a_30는 소형 충격 시험인데 이 단계는 3점 굽힘 시험입니다" in case and "빼거나" in case
+    fast = text(lambda d: d["stages"][0]["material_keys"].append("emc.dynamic_e"))
+    assert "emc.dynamic_e: 빠른 시험으로 정하는 값" in fast and "확정값을 받게 하세요" in fast
+    static = text(lambda d: d["stages"][1]["material_keys"].append("emc.sigma_y"))
+    assert "emc.sigma_y: 정적 시험으로 정하는 값" in static and "정적 단계에서 찾으세요" in static
+    fixed = text(lambda d: d["stages"][0]["material_keys"].append("emc.nu"))
+    assert "emc.nu: 피팅하지 않고 넣어 주는 값" in fixed
+    locked = text(lambda d: d["stages"][1]["material_keys"].append("die.static_e"), ErrorCode.KEY_OVERLAP)
+    assert "die.static_e: 앞 단계에서 이미 확정한 값" in locked and "빼세요" in locked
+    assert not [w for w in ("role", "!=", "@1") if w in " ".join((case, fast, static, fixed, locked))]
+
+
 def test_synthetic_rejected_for_non_synthetic_profile(proj, tmp_path):
     _, compiler, catalog = proj
     prof = dataclasses.replace(catalog.execution("mock_test"), synthetic_allowed=False)
