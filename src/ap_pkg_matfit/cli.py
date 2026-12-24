@@ -40,7 +40,7 @@ from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import to_jsonable
 from ap_pkg_matfit.domain.labels import APPROVAL_KO, MESSAGE_KO, REPORT_STATUS_KO, RUN_STATUS_KO, error_text, label
-from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
+from ap_pkg_matfit.domain.knowledge.catalog import ESTIMATE_NOTE, LAYER_KO
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, ROOM_TEMPERATURE_KO, summary_text, verdict_lines
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.scatter import ScatterSpec
@@ -765,6 +765,11 @@ def _cmd_knowledge_families(args: argparse.Namespace, out: _Out) -> int:
         for prm in fam.params:
             unit = f" (÷ {prm.ratio_to})" if prm.ratio_to else ""
             basis = "/".join(dict.fromkeys(prm.limit_basis))
+            if prm.estimate:
+                # 추정 항목(단계 22 §3.10): 한계는 모델 입력 범위일 뿐이라 물리 한계로 보이지 않게
+                lines.append(f"  {prm.name}{unit}: 대표 {prm.typical:g} · 범위 {prm.range[0]:g}~{prm.range[1]:g} "
+                             f"({ESTIMATE_NOTE} — 물리 한계 없음, 판정 안 함, 출처 {', '.join(prm.src)})")
+                continue
             lines.append(f"  {prm.name}{unit}: 대표 {prm.typical:g} · 범위 {prm.range[0]:g}~{prm.range[1]:g} · 한계 "
                          f"{prm.limit[0]:g}~{prm.limit[1]:g} ({LAYER_KO.get(prm.limit_layer, prm.limit_layer)}, "
                          f"{basis}, 출처 {', '.join(prm.limit_src or prm.src)})"

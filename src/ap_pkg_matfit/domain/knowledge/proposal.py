@@ -30,7 +30,7 @@ from ..cohesive import COH_REQUIRED, COHESIVE, uses_param
 from ..materials import ParameterSpec
 from ..search_bounds import (Limit, auto_rule_text, key_bounds, legacy_log, limit_conflict, limit_text, merge_limit,
                              model_lower, norm_limit)
-from .catalog import HARDENING_PARAMS, LAYER_KO, Catalog, Family, ParamEntry
+from .catalog import ESTIMATE_NOTE, HARDENING_PARAMS, LAYER_KO, LAYERS, Catalog, Family, ParamEntry
 from .matching import CONFIDENCES, NAME_KIND_KO, Classification, FamilyCandidate, classify, evidence_text
 from .plausibility import AT_LIMIT_FRACTION, position
 
@@ -437,6 +437,11 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
             notes.append(f"{p}: 제안 값이 유효 한계 끝이라 한계에 닿음으로 판정될 수 있습니다")
     order = list(specs)
     vals = tuple(sorted(values.values(), key=lambda v: order.index(v.param) if v.param in order else 99))
+    est = [v.param for v in vals if v.origin in LAYERS and (e := family.param(v.param)) is not None and e.estimate]
+    if est:
+        # 추정 항목(단계 22 §3.10): 값이 어디서 왔는지 사람·에이전트가 같은 말로 보게
+        notes.append(f"{ESTIMATE_NOTE}: {', '.join(est)} — 직접 잰 값이 없어 문헌에서 어림한 출발점입니다(물리 한계가 아니고 "
+                     "물리 타당성 판정도 하지 않음). 시험으로 맞추세요")
     return _Values(vals, tuple(bounds), clears, mode_hint, hardening, tuple(notes),
                    tuple(sorted(held, key=lambda q: order.index(q) if q in order else 99)))
 

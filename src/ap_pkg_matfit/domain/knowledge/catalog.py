@@ -93,6 +93,9 @@ class ParamEntry:
     limit_layer: str = "builtin"          # limit이 온 층
     limit_src: tuple[str, ...] = ()       # limit의 출처(기본 = src)
     limit_reason: str = ""                # 로컬 층이 limit을 바꾼 이유
+    # 추정 항목(§3.10): 직접 잰 값이 없어 typical·range를 문헌에서 어림했다(신뢰도 낮음). limit은 재료 모델 입력 범위
+    # 그대로라 물리 한계가 아니고, 물리 타당성 판정 근거(`basis_from`)·탐색 절대 한계 기본값에 쓰지 않는다
+    estimate: bool = field(default=False, metadata={OMIT_DEFAULT: True})
 
     def basis_text(self) -> str:
         lo, hi = self.limit_basis
@@ -536,8 +539,25 @@ def _check_soft(params: Iterable[ParamEntry], specs: Mapping[str, ParameterSpec]
                 f"종류에서만 되고, 그 재료 종류는 nu limit 하한이 {SOFT_NU_MIN:g} 이상이어야 한다")
 
 
-_PARAM_KEYS = ("typical", "range", "limit", "limit_basis", "src", "fix", "ratio_to", "note")
-_OVERRIDE_KEYS = _PARAM_KEYS + ("reason",)
+_PARAM_KEYS = ("typical", "range", "limit", "limit_basis", "src", "fix", "ratio_to", "note", "estimate")
+# 덮어쓰기는 추정 표시를 직접 바꾸지 않는다: range나 limit을 주면 그 층 값이 되어 추정 표시가 풀린다(§3.10)
+_OVERRIDE_KEYS = tuple(k for k in _PARAM_KEYS if k != "estimate") + ("reason",)
+ESTIMATE_NOTE = "추정, 신뢰도 낮음"       # 추정 항목 메모의 머리(§3.10) — 에이전트 상세가 메모를 160자에서 자르므로 맨 앞
+
+
+def _check_estimate(name: str, lim: Pair, basis: tuple[str, str], ratio: bool, spec: ParameterSpec | None,
+                    note: str, what: str, bad: _Bad) -> None:
+    """§3.10: 추정 항목은 추정을 물리 한계로 쓰지 않는다 — limit = 재료 모델 입력 범위, 근거 rule, 메모 머리 = 추정 표시."""
+    if ratio or spec is None:
+        bad(f"{what}: 추정 항목(estimate)은 비(ratio_to)가 아닌 모델 파라미터여야 한다")
+        return
+    if lim != (float(spec.floor), float(spec.upper)):
+        bad(f"{what}: 추정 항목의 limit은 재료 모델 입력 범위 [{spec.floor:g}, {spec.upper:g}]여야 한다(추정값을 물리 한계로 "
+            "쓰지 않음)")
+    if basis != ("rule", "rule"):
+        bad(f"{what}: 추정 항목의 limit_basis는 rule이어야 한다(한계 = 재료 모델 입력 범위 규칙)")
+    if not note.startswith(ESTIMATE_NOTE):
+        bad(f"{what}: 추정 항목의 메모는 '{ESTIMATE_NOTE}'로 시작해야 한다")
 
 
 def _parse_param(name: str, d: Any, layer: str, specs: Mapping[str, ParameterSpec], what: str,
@@ -568,12 +588,18 @@ def _parse_param(name: str, d: Any, layer: str, specs: Mapping[str, ParameterSpe
     note = _text(d.get("note"), f"{what}.note", bad)
     if basis is not None and "rule" in basis and not note.strip():
         bad(f"{what}: limit_basis rule에는 근거 규칙 설명(note)이 필요하다")
+    estimate = d.get("estimate", False)
+    if not isinstance(estimate, bool):
+        bad(f"{what}: estimate는 true|false: {_show(estimate)}")
     if len(bad.issues) > before or typical is None or rng is None or lim is None or basis is None:
         return None
     _check_values(name, typical, rng, lim, bool(ratio_to), specs.get(name), what, bad)
+    if estimate:
+        _check_estimate(name, lim, basis, bool(ratio_to), specs.get(name), note, what, bad)
     if len(bad.issues) > before:
         return None
-    return ParamEntry(name, typical, rng, lim, basis, src, str(fix), str(ratio_to), note, layer, layer, src, "")
+    return ParamEntry(name, typical, rng, lim, basis, src, str(fix), str(ratio_to), note, layer, layer, src, "",
+                      bool(estimate))
 
 
 def _parse_relation(d: Any, layer: str, specs: Mapping[str, ParameterSpec], what: str,
@@ -988,6 +1014,8 @@ def _apply_override(fam: Family, ov: FamilyOverride, layer: str, specs: Mapping[
         if po.typical is not None or po.range is not None:
             new = replace(new, typical=po.typical if po.typical is not None else new.typical,
                           range=po.range if po.range is not None else new.range, src=po.src, layer=layer)
+        if po.range is not None or po.limit is not None:
+            new = replace(new, estimate=False)      # 그 층이 범위·한계를 정했다: 아래 층의 추정 표시를 잇지 않는다(§3.10)
         if po.limit is not None:
             # 로컬 층 한계는 그 층의 출처·이유로 보고한다(근거를 따로 안 주면 출처 기반 — 아래 층의 "규칙"을 잇지 않음)
             new = replace(new, limit=po.limit, limit_layer=layer, limit_src=po.src, limit_reason=po.reason.strip(),
@@ -1221,8 +1249,8 @@ def basis_from(catalog: Catalog, families: Iterable[MaterialFamily],
         assert fam is not None
         labels[fam.family_id] = fam.label_ko
         for p in fam.params:
-            if specs is not None and p.name not in specs:
-                continue
+            if (specs is not None and p.name not in specs) or p.estimate:
+                continue                    # 추정 항목은 판정 근거가 아니다(§3.10 — 그 키는 항목이 없는 키처럼 판정 안 함)
             entries.append(BasisEntry(f"{mf.material}.{p.name}", fam.family_id, p.typical, p.range, p.limit,
                                       p.ratio_to, p.limit_layer, p.limit_src or p.src, p.limit_reason,
                                       (str(p.limit_basis[0]), str(p.limit_basis[1]))))
