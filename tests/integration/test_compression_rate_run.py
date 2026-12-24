@@ -172,7 +172,7 @@ def test_rate_rows_show_when_values_exist(env):
 
 def test_rate_keys_need_a_lock_and_their_pair(env):
     err = compile_error(env, rate_stage(lock_from=None))                   # 확정값 없는 단계 = 정적 role(기존 역할 검사)
-    assert any("al.cs_c role dynamic != 단계 role static" in i.message for i in err.issues)
+    assert any(i.message.startswith("al.cs_c: 빠른 시험으로 정하는 값") for i in err.issues), err.issues
     env.ps.update_baseline({}, clear=["al.cs_p"])                          # 기준값에 C만: 어느 계획이든 그 키 탓
     err = compile_error(env, FLOW_B)
     assert any(i.path == "baseline.al.cs_c" and i.message == RATE_PAIR_MSG for i in err.issues), err.issues

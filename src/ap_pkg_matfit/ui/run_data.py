@@ -13,15 +13,15 @@ from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
 
+from ap_pkg_matfit.application import estimate_check
 from ap_pkg_matfit.domain import labels as _labels
 from ap_pkg_matfit.domain.curves import ABSORBED_ENERGY
 from ap_pkg_matfit.domain.energy_check import FLAG_NOTES
-from ap_pkg_matfit.domain.geometry import TAPE_TESTS
 from ap_pkg_matfit.domain.run_view import (  # noqa: F401 - 화면 모듈·시험이 이 이름들을 run_data에서 import한다
     AlignedCurve, Candidate, Observation, ParamRow, StageLive, align_for_display, as_float, best_of, best_so_far,
     candidates_of, case_of_job, curve_from_result, param_rows, plan_stage, stage_live_from,
 )
-from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC, TEST_KINDS
 from ap_pkg_matfit.ui import _files
 
 FIVE_METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
@@ -30,6 +30,7 @@ METRIC_KO = {"stiffness": "강성", "max_load": "최대 하중", "failure_energy
              "peak_force": "최대 충격력", "peak_time": "최대 시각", "impulse": "충격량", "rise_time": "상승 시간",
              "contact_time": "접촉 시간", "loading_slope": "상승 기울기", ABSORBED_ENERGY: "흡수 에너지"}
 TAPE_METRICS = ("stiffness", "max_load", ABSORBED_ENERGY)      # 테이프 정적 시험이 평가하는 지표
+FAST_METRICS = ("peak_force", "impulse", "contact_time")       # 테이프 고속 단계의 지표 카드(그래프에는 모두 보인다)
 DEMO_TEXT = _labels.DEMO_TEXT
 
 
@@ -357,11 +358,12 @@ class Kpi:
     error_pct: float
     case_id: str = ""          # 값이 한 케이스의 것이면 그 케이스(테이프 시험)
     detail: str = ""           # 케이스별 값(툴팁)
+    reference: bool = False    # 점수에 넣지 않는 지표(무게 0): 합격·불합격 색을 쓰지 않는다
 
     @property
     def level(self) -> str:
         e = abs(self.error_pct)
-        if not np.isfinite(e):
+        if self.reference or not np.isfinite(e):
             return "neutral"
         return "success" if e <= 5.0 else ("warning" if e <= 10.0 else "danger")
 
@@ -397,26 +399,56 @@ def kpis(rows: Sequence[Mapping[str, str]]) -> list[Kpi]:
     return out
 
 
-# ---------------------------------------------------------------- 테이프 정적 시험의 결과
+# ---------------------------------------------------------------- 테이프 시험의 결과
 
 def is_tape_run(plan: Mapping[str, Any] | None) -> bool:
-    return any(st.get("kind") == "fit" and st.get("test_id") in TAPE_TESTS for st in (plan or {}).get("stages", []))
+    return any(st.get("kind") == "fit" and st.get("test_id") == TAPE_STATIC.test_id for st in (plan or {}).get("stages", []))
 
 
-def tape_rows(rows: Sequence[Mapping[str, str]]) -> list[Mapping[str, str]]:
-    """metrics.csv에서 단계별 최적 후보의 평가 지표 행. 리포트는 최적 후보에만 요약 행(verdict=summary)을 더하므로 그것으로 최적
-    후보를 찾고, 이 시험에 없는 파괴 지표의 요약 행은 뺀다."""
-    best = {(r.get("stage_id"), r.get("candidate_id")) for r in rows if r.get("verdict") == "summary"}
-    chosen = [r for r in rows if (r.get("stage_id"), r.get("candidate_id")) in best] or best_rows(rows)
-    return [r for r in chosen if r.get("verdict") != "summary"]
+def is_fast_stage(stage: Mapping[str, Any] | None) -> bool:
+    return (stage or {}).get("kind") == "fit" and (stage or {}).get("test_id") == TAPE_IMPACT.test_id
 
 
-def tape_kpis(rows: Sequence[Mapping[str, str]]) -> list[Kpi]:
-    """`tape_rows` → 지표 카드. DCB와 ENF는 하중 크기가 달라 평균하지 않고, 지표마다 오차가 가장 큰 케이스의 값을 보인다."""
+def metric_group(test_id: str) -> tuple[str, ...]:
+    """이 시험의 결과를 보일 지표 카드 묶음(검증 케이스): 테이프 정적, 하중–시간 시험, 그 밖(굽힘)."""
+    kind = TEST_KINDS.get(test_id)
+    return (TAPE_METRICS if test_id == TAPE_STATIC.test_id else
+            FAST_METRICS if kind is not None and kind.x_axis == "time" else FIVE_METRICS)
+
+
+def tape_rows(rows: Sequence[Mapping[str, str]], best: Mapping[str, str] | None = None) -> list[Mapping[str, str]]:
+    """metrics.csv에서 단계별 최적 후보의 평가 지표 행. 리포트는 정적 단계의 최적 후보에 요약 행(verdict=summary)을 더하므로
+    그것으로 찾고, 요약 행이 없는 고속 단계는 단계 결과의 최적 후보(`best_ids`)를 쓴다. 요약 행 자체는 뺀다."""
+    pick = {str(k): str(v) for k, v in (best or {}).items()}
+    pick.update((str(r.get("stage_id")), str(r.get("candidate_id"))) for r in rows if r.get("verdict") == "summary")
+    chosen = [r for r in rows if pick.get(str(r.get("stage_id"))) == str(r.get("candidate_id"))]
+    left = [r for r in rows if str(r.get("stage_id")) not in pick]
+    return [r for r in (*chosen, *best_rows(left)) if r.get("verdict") != "summary"]
+
+
+def mark_reference(rows: Sequence[Mapping[str, str]], plan: Mapping[str, Any] | None) -> list[Mapping[str, str]]:
+    """목적함수의 무게가 0인 지표(점수에 넣지 않고 참고로만 재는 것)의 행에 `reference` 표시를 더한다."""
+    zero = {(str(st.get("stage_id")), str(m.get("name"))) for st in (plan or {}).get("stages", [])
+            for m in (st.get("objective") or {}).get("metrics") or () if not m.get("weight", 1.0)}
+    return [{**r, "reference": "1"} if (r.get("stage_id"), r.get("metric")) in zero else r for r in rows]
+
+
+def best_ids(root: Path, run_id: str, plan: Mapping[str, Any] | None) -> dict[str, str]:
+    """끝난 단계의 {단계: 최적 후보}(단계 결과 파일)."""
+    out = {}
+    for st in (plan or {}).get("stages", []):
+        d = _read_json(_files.run_path(root, run_id).joinpath(*str(st.get("result_dir", "")).split("/")) / "stage_result.json")
+        if st.get("kind") == "fit" and isinstance(d, dict) and d.get("best_candidate_id"):
+            out[str(st.get("stage_id"))] = str(d["best_candidate_id"])
+    return out
+
+
+def tape_kpis(rows: Sequence[Mapping[str, str]], metrics: Sequence[str] = TAPE_METRICS) -> list[Kpi]:
+    """`tape_rows` → 지표 카드. 시편·속도마다 하중 크기가 달라 평균하지 않고, 지표마다 오차가 가장 큰 케이스의 값을 보인다."""
     out = []
-    for m in TAPE_METRICS:
+    for m in metrics:
         ks = [Kpi(m, r.get("unit", ""), _f(r.get("observed")), _f(r.get("simulated")), abs(_f(r.get("rel_error_pct"))),
-                  str(r.get("case_id", ""))) for r in rows if r.get("metric") == m]
+                  str(r.get("case_id", "")), reference=bool(r.get("reference"))) for r in rows if r.get("metric") == m]
         ks = [k for k in ks if np.isfinite(k.simulated)]
         if not ks:
             out.append(Kpi(m, "", float("nan"), float("nan"), float("nan")))
@@ -430,18 +462,23 @@ def tape_kpis(rows: Sequence[Mapping[str, str]]) -> list[Kpi]:
 
 
 def tape_warnings(root: Path, run_id: str, plan: Mapping[str, Any] | None, rows: Sequence[Mapping[str, str]]) -> str:
-    """최적 후보의 해석에 붙은 표시(운동 에너지가 커서 정적이라고 보기 어려움 등)를 사람 글로. 없으면 ""."""
+    """최적 후보의 해석에 붙은 표시(운동 에너지가 커서 정적이라고 보기 어려움 등)와, 찾은 값이 곡선에서 어림한 값과 많이 다르다는
+    기록(`estimate_check.json`, 리포트와 같은 글)을 사람 글로. 없으면 ""."""
     best = {str(r.get("stage_id")): str(r.get("candidate_id")) for r in rows}
     cases: dict[str, list[str]] = {}
+    far: list[str] = []
     for st in (plan or {}).get("stages", []):
         sid = str(st.get("stage_id"))
+        folder = _files.run_path(root, run_id).joinpath(*str(st.get("result_dir", "")).split("/"))
+        far += estimate_check.notes_of(_read_json(folder / estimate_check.FILE))
         if sid not in best:
             continue
         for ev in (e for c in stage_candidates(root, run_id, st) if c.candidate_id == best[sid] for e in c.evaluations):
             for n in ev.get("notes") or ():
                 if n in FLAG_NOTES:
                     cases.setdefault(n, []).append(str(ev.get("case_id")))
-    return "\n".join(f"⚠ {', '.join(dict.fromkeys(ids))}: {FLAG_NOTES[n]}" for n, ids in cases.items())
+    marks = [f"{', '.join(dict.fromkeys(ids))}: {FLAG_NOTES[n]}" for n, ids in cases.items()]
+    return "\n".join(f"⚠ {text}" for text in (*marks, *far))
 
 
 def best_curves(root: Path, run_id: str, stage: Mapping[str, Any]) -> dict[str, dict[str, tuple[np.ndarray, np.ndarray]]]:
@@ -453,6 +490,35 @@ def best_curves(root: Path, run_id: str, stage: Mapping[str, Any]) -> dict[str, 
         xs.append(_f(r["x"]))
         ys.append(_f(r["y"]))
     return {c: {s: (np.array(x), np.array(y)) for s, (x, y) in d.items()} for c, d in acc.items()}
+
+
+@dataclass(frozen=True)
+class ValidationView:
+    """검증 케이스의 결과: 케이스 → (시험 ID, 해석 곡선)와 metrics.csv와 같은 모양의 지표 행."""
+    stage_id: str
+    tests: dict[str, str]
+    curves: dict[str, dict[str, tuple[np.ndarray, np.ndarray]]]
+    rows: list[dict[str, str]]
+
+
+def validation_view(plan: Mapping[str, Any] | None, cases: Sequence[Any]) -> ValidationView | None:
+    """검증 케이스의 결과(`PublishService.validation_cases`, 리포트의 검증 절과 같은 값)를 화면 모양으로. 끝난 케이스가 없으면 None."""
+    st = next((s for s in (plan or {}).get("stages", []) if s.get("kind") == "validate"), None)
+    done = [c for c in cases if c.evaluation is not None and c.overlay.simulated is not None]
+    if st is None or not done:
+        return None
+    sid, tests = str(st.get("stage_id")), {str(c.get("case_id")): str(c.get("test_id")) for c in st.get("cases") or ()}
+    view = ValidationView(sid, {}, {}, [])
+    for c in done:
+        cid, sim = c.overlay.case_id, c.overlay.simulated
+        view.tests[cid] = tests[cid]
+        view.curves[cid] = {"simulated": (sim.x, sim.y)}
+        view.rows.extend({"stage_id": sid, "candidate_id": "c0001", "case_id": cid, "metric": m.name, "unit": m.unit,
+                          **{k: "" if v is None else str(v) for k, v in (("observed", m.observed), ("simulated", m.simulated),
+                                                                        ("rel_error_pct", m.rel_error_pct))},
+                          "verdict": m.verdict, "reference": "1" if m.name in c.unscored else ""}
+                         for m in c.evaluation.metrics)
+    return view
 
 
 def rank_summary(root: Path, run_id: str) -> list[dict[str, Any]]:

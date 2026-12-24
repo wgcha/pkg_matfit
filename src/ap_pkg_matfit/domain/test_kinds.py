@@ -70,6 +70,10 @@ class TestKind:
     impact_record: bool = False                       # 데이터를 등록할 때 충격 기록으로 정리하고 검사한다(`domain/impact_record`), 점은 줄이지 않는다
     unseen_keys: tuple[str, ...] = ()                 # 이 시험의 곡선에 나타나지 않아 찾을 수 없는 재료 값(후보로 고르면 컴파일 오류)
     unseen_reason: str = ""                           # 그 까닭과 고치는 방법(사용자 글)
+    rate_params: tuple[str, ...] = ()                 # rate_by_stage: 속도에 따른 변화를 적는 재료 값. 한 속도 카드는 이 값을 쓰지 않는다
+    rate_labels: tuple[str, ...] = ()                 # rate_params의 이름(사용자 글, 같은 순서)
+    speed_values: tuple[str, str] = ("", "")          # rate_by_stage: 속도 고르기의 설명에 적는 (한 속도에서 정하는 것, 속도 항까지에서 더 찾는 것)
+    rate_name: str = ""                               # rate_by_stage: 기준 속도와 견주는, 재료가 변형하는 속도의 이름(사용자 글)
 
     @property
     def family(self) -> str:
@@ -249,8 +253,8 @@ TAPE_STATIC = TestKind(
               "낮게 나옵니다",
 )
 
-# 테이프 고속(단계 28, 듀폰 지그). 저속 케이스도 이 시험으로 하고, 앞 단계 확정값이 없는 단계에서는 속도 항을 끈다. 아직
-# `BUILTIN_TEST_KINDS`에 없어 화면·도구에는 나오지 않는다. 피팅 후보 넷 가운데 단계의 속도 구분에 맞는 둘만 쓴다.
+# 테이프 고속(단계 28, 듀폰 지그). 저속 케이스도 이 시험으로 하고, 앞 단계 확정값이 없는 단계에서는 속도 항을 끈다. 피팅 후보 넷
+# 가운데 단계의 속도 구분에 맞는 둘만 쓴다.
 TAPE_IMPACT = TestKind(
     test_id="tape.impact@1", label="테이프 고속", model_tab="tape_impact", model_tab_label="테이프 고속",
     jig_kind="tape_impact", default_jig="jig.dupont.std@1", x_axis="time", rate="dynamic",
@@ -258,15 +262,19 @@ TAPE_IMPACT = TestKind(
     curve_label="테이프 F–t", fit_keys=(("coh_t0", "coh_g1c", "coh_t1", "coh_g1c_inf"), ()),
     objective="tape_impact_v1", gate_profile="tape_impact_qualification_v1", role_metric="peak_force",
     input_panel="tape_impact", recipe_link="tape_impact", mass_scaling=True, rate_by_stage=True,
-    data_note="첫 충격이 끝난 곳까지만 자른 하중–시간 곡선을 넣으세요. 창판이 떨어져 부딪힌 뒤의 하중은 빼세요. 때리기 전 하중이 0이 되게 "
-              "영점을 맞추고, 점 간격은 5 µs 이하(권장 1 µs)로 하세요. 때리기 전 구간은 남겨 두세요(시작점을 찾은 뒤 자동으로 뺍니다)",
+    data_note="첫 충격이 끝난 곳까지만 자른 하중–시간 곡선을 넣으세요. 때리기 전 하중은 0이 되게 맞추고, 점 간격은 5 µs 이하(권장 1 µs)로 "
+              "하세요.",
     impact_record=True,
     unseen_keys=("coh_s0", "coh_g2c", "coh_s1", "coh_g2c_inf"),
     unseen_reason="테이프를 두께 방향으로만 당기는 시험이라 전단 값은 찾을 수 없습니다 — 후보에서 빼세요(정적 전단 값은 테이프 "
                   "정적 시험의 ENF로 찾습니다)",
+    rate_params=("coh_t1", "coh_s1", "coh_g1c_inf", "coh_g2c_inf", "coh_edot_t", "coh_edot_s", "coh_edot_g1", "coh_edot_g2"),
+    rate_labels=("고속 강도 기울기", "고속 전단 강도 기울기", "고속 파괴에너지 I", "고속 파괴에너지 II",
+                 "강도 기준 속도", "전단 강도 기준 속도", "파괴에너지 기준 속도", "파괴에너지 II 기준 속도"),
+    speed_values=("수직 강도와 파괴 에너지", "속도에 따른 강도·파괴 에너지"), rate_name="테이프 속도",
 )
 
-BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT, TAPE_STATIC)
+BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT, TAPE_STATIC, TAPE_IMPACT)
 
 # 프로그램 전체가 읽는 카탈로그(순서 = 화면 목록 순서). 첫 설명서가 기본 시험이다.
 TEST_KINDS = TestKindCatalog(BUILTIN_TEST_KINDS)

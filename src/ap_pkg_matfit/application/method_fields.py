@@ -19,9 +19,11 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Union
 
 from ap_pkg_matfit.domain.chit_geometry import validate_chit
+from ap_pkg_matfit.domain.dupont_geometry import MESH_COUNT_RANGE, MESH_SIZE_RANGE_MM, TIP_GAP_RANGE_MM
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.domain.hashing import content_hash
+from ap_pkg_matfit.domain.opening import OFFSET_RANGE_MM, OPENING_SIZES, SIZE_RANGE_MM
 from ap_pkg_matfit.domain.recipe_library import ValueChange, diff_values
 from ap_pkg_matfit.domain.tape_static import ARM_ELEMENTS_RANGE
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -32,6 +34,8 @@ from .bend_recipes import method_path as bend_method_path
 from .recipe_combos import CONDITION_SEP
 from .rig_recipes import RIG_LINK
 from .rig_recipes import method_path as rig_method_path
+from .tape_impact_recipes import TAPE_IMPACT_LINK
+from .tape_impact_recipes import method_path as tape_impact_method_path
 from .tape_recipes import TAPE_LINK
 from .tape_recipes import method_path as tape_method_path
 
@@ -69,6 +73,8 @@ class MethodRules:
     read_only: Mapping[str, str] = field(default_factory=dict)   # 보이지만 도구로는 못 고치는 칸 → 까닭
     limits: Mapping[str, tuple[float, float]] = field(default_factory=dict)      # 넣을 수 있는 가장 작은·큰 값(화면 칸도 쓴다)
     if_set: Mapping[str, str] = field(default_factory=dict)      # 값이 있을 때만 보이는 칸 → 비어 있을 때의 안내
+    # 다른 칸에서 고른 값에 따라 쓰는 칸 → (고르는 칸, 그 값). 다른 값이면 보이지 않고, 고르는 칸과 함께 주면 받는다
+    when: Mapping[str, tuple[str, object]] = field(default_factory=dict)
     names: Callable[[Any], Sequence[str]] = lambda _method: ()   # 이름-값 목록(지그 항목)에 쓸 수 있는 이름
     check: Callable[[Any], Sequence[Issue]] = lambda _method: ()    # 저장 검사가 보지 않는 값 오류
     # (방법, 시험 ID → {지그 항목: 기본 지그 값}) → 비어 있는 칸이 쓰는 값(아는 칸만)
@@ -148,6 +154,18 @@ def _rig_unused(method: Any) -> tuple[str, ...]:
     return ("chit.supports",) if method.chit.load_type == "compression" else ("chit.plate",)
 
 
+# 팁의 재질·메쉬 칸: 소형충격과 테이프 고속이 같은 팁(`TipSpec`·`tip_*`)을 쓴다
+_TIP_MATERIAL: Mapping[str, str] = {
+    "material.material": "재질", "material.e_mpa": "E(비우면 재질 기본값)", "material.nu": "ν(비우면 재질 기본값)",
+    "material.hourglass": "요소 떨림 억제(비우면 재질 기본값)"}
+_TIP_MESH: Mapping[str, str] = {
+    "tip_axial_size_mm": "크기 팁 축 방향", "tip_quadrant_divisions": "크기 팁 사분면 분할",
+    "tip_radial_divisions": "크기 팁 반경 분할", "tip_cap_size_mm": "크기 팁 곡면 요소(0 = 끔)",
+    "tip_cap_angle_deg": "크기 팁 곡면 각도(0 = 끔)", "tip_front_size_mm": "크기 팁 앞면 첫 층(0 = 끔)"}
+_TIP_CAP_LIMITS, _TIP_ANGLE_LIMITS, _TIP_DIVISION_LIMITS = (0.0, 1.0e4), (0.0, 44.0), (1, 64)
+_CHECKS: Mapping[str, str] = {"max_aspect_ratio": "검사 종횡비 기준", "min_scaled_jacobian": "검사 야코비안 기준"}
+
+
 def _rig_limits() -> dict[str, tuple[float, float]]:
     """소형충격 화면 칸의 범위(저장 단위)."""
     size, offset, mesh = (0.0, 1000.0), (-500.0, 1000.0), (0.0, 100.0)
@@ -157,14 +175,17 @@ def _rig_limits() -> dict[str, tuple[float, float]]:
     out = {f"chit.{g}.{k}": size for g, names in blocks.items() for k in names}
     out |= {f"chit.{g}.offset_{ab}_mm": offset for g in blocks for ab in "ab"}
     out |= {"chit.pcb.material.e_mpa": (0.0, 1.0e7), "chit.pcb.material.nu": (0.0, 0.499),
-            "chit.pcb.material.rho": (0.0, 1.0e-7), "chit.tip.cap_radius_mm": (0.0, 1.0e4),
+            "chit.pcb.material.rho": (0.0, 1.0e-7), "chit.tip.cap_radius_mm": _TIP_CAP_LIMITS,
             "chit.tip.initial_gap_mm": (0.0, 100.0)}
     out |= {f"chit.mesh.{k}": mesh for k in ("fixture_size_mm", "pcb_size_mm", "pkg_size_mm", "tip_axial_size_mm",
                                              "tip_cap_size_mm", "tip_front_size_mm")}
-    out |= {"chit.mesh.pkg_max_size_n_mm": (0.0, 10.0), "chit.mesh.tip_cap_angle_deg": (0.0, 44.0),
-            "chit.mesh.tip_quadrant_divisions": (1, 64), "chit.mesh.tip_radial_divisions": (1, 64)}
+    out |= {"chit.mesh.pkg_max_size_n_mm": (0.0, 10.0), "chit.mesh.tip_cap_angle_deg": _TIP_ANGLE_LIMITS,
+            "chit.mesh.tip_quadrant_divisions": _TIP_DIVISION_LIMITS, "chit.mesh.tip_radial_divisions": _TIP_DIVISION_LIMITS}
     return out | {"chit.contacts.friction": FRICTION_LIMITS["friction_static"],
                   **{f"chit.contacts.{k}": FRICTION_LIMITS[k] for k in ("friction_dynamic", "friction_decay")}}
+
+
+_RIG_LOCKED: Mapping[str, str] = {"rig": "시험기 설정은 사람이 화면에서 고칩니다", "ids": "번호 시작값은 사람이 화면에서 고칩니다"}
 
 
 def _rig_rules() -> MethodRules:
@@ -178,17 +199,11 @@ def _rig_rules() -> MethodRules:
         "placement": ("패키지", {"offset_a_mm": "위치 오프셋 a", "offset_b_mm": "위치 오프셋 b", "rotation_deg": "회전"}),
         "tip": ("충격체 팁", {
             "diameter_mm": "지름", "length_mm": "길이", "cap_radius_mm": "곡률 R(비우면 평팁)", "initial_gap_mm": "초기 간격",
-            "offset_a_mm": "오프셋 a", "offset_b_mm": "오프셋 b", "material.material": "재질",
-            "material.e_mpa": "E(비우면 재질 기본값)", "material.nu": "ν(비우면 재질 기본값)",
-            "material.hourglass": "요소 떨림 억제(비우면 재질 기본값)"}),
+            "offset_a_mm": "오프셋 a", "offset_b_mm": "오프셋 b", **_TIP_MATERIAL}),
         "mesh": ("메쉬", {
             "fixture_size_mm": "크기 지그", "pcb_size_mm": "크기 PCB", "pkg_size_mm": "크기 패키지",
-            "pkg_max_size_n_mm": "크기 패키지 n 최대", "tip_axial_size_mm": "크기 팁 축 방향",
-            "tip_quadrant_divisions": "크기 팁 사분면 분할", "tip_radial_divisions": "크기 팁 반경 분할",
-            "tip_cap_size_mm": "크기 팁 곡면 요소(0 = 끔)", "tip_cap_angle_deg": "크기 팁 곡면 각도(0 = 끔)",
-            "tip_front_size_mm": "크기 팁 앞면 첫 층(0 = 끔)", "pcb_min_layers": "PCB 최소 층 수",
-            "min_elements_per_layer": "패키지 층당 최소 요소 수", "tip_core_fraction": "팁 중심부 비율",
-            "max_aspect_ratio": "검사 종횡비 기준", "min_scaled_jacobian": "검사 야코비안 기준",
+            "pkg_max_size_n_mm": "크기 패키지 n 최대", **_TIP_MESH, "pcb_min_layers": "PCB 최소 층 수",
+            "min_elements_per_layer": "패키지 층당 최소 요소 수", "tip_core_fraction": "팁 중심부 비율", **_CHECKS,
             "gap_tolerance_mm": "검사 간격 허용"}),
     }
     labels = {f"chit.{g}.{k}": f"{title} {v}" for g, (title, names) in parts.items() for k, v in names.items()}
@@ -196,10 +211,9 @@ def _rig_rules() -> MethodRules:
                "chit.mesh.solid_elform": "요소 계산 방식(ELFORM)", "chit.contacts.board": "PCB와 지그 연결",
                "chit.contacts.friction": _FRICTION["friction_static"],
                **{f"chit.contacts.{k}": _FRICTION[k] for k in ("friction_dynamic", "friction_decay")}}
-    rig = "시험기 설정은 사람이 화면에서 고칩니다"
     return MethodRules(
         RIG_LINK.kind, rig_method_path, labels,
-        {**_COMMON_LOCKED, "rig": rig, "chit.rig_board_pid": rig, "ids": "번호 시작값은 사람이 화면에서 고칩니다",
+        {**_COMMON_LOCKED, **_RIG_LOCKED, "chit.rig_board_pid": _RIG_LOCKED["rig"],
          "chit.plate.pocket_clearance_mm": "더는 쓰지 않는 값입니다. 홈 폭은 chit.plate.groove_width_mm입니다"},
         {f"chit.mesh.{k}": _CRITERIA for k in ("max_aspect_ratio", "min_scaled_jacobian", "gap_tolerance_mm")},
         _rig_limits(), check=_rig_value_issues, unused=_rig_unused)
@@ -231,7 +245,54 @@ def _tape_rules() -> MethodRules:
     return MethodRules(TAPE_LINK.kind, tape_method_path, labels, _COMMON_LOCKED, limits=_tape_limits())
 
 
-METHOD_RULES: Mapping[str, MethodRules] = {r.kind: r for r in (_bend_rules(), _rig_rules(), _tape_rules())}
+_HOLE = "spec.jig_plate.opening"
+
+
+def _tape_impact_limits() -> dict[str, tuple[float, float]]:
+    """테이프 고속 화면 칸의 범위. 0이나 정해진 범위만 받는 팁 메쉬 칸은 저장 검사가 마저 본다."""
+    sizes = {"supports": ("thickness_mm", "width_mm", "length_mm", "span_mm"), "tip": ("diameter_mm", "length_mm"),
+             "jig_plate": ("size_a_mm", "size_b_mm", "thickness_mm"),
+             "jig_plate.opening": ("diameter_mm", "size_a_mm", "size_b_mm")}
+    out = {f"spec.{g}.{k}": SIZE_RANGE_MM for g, names in sizes.items() for k in names}
+    out |= {f"spec.{g}.offset_{ab}_mm": OFFSET_RANGE_MM for g in sizes for ab in "ab"}
+    out |= {f"spec.specimen_offset_{ab}_mm": OFFSET_RANGE_MM for ab in "ab"}
+    out |= {f"spec.mesh.{k}": MESH_SIZE_RANGE_MM for k in ("metal_size_mm", "support_size_mm", "tip_axial_size_mm")}
+    out |= {f"spec.mesh.{k}": (0.0, MESH_SIZE_RANGE_MM[1]) for k in ("tip_cap_size_mm", "tip_front_size_mm")}
+    out |= {f"spec.mesh.{k}": MESH_COUNT_RANGE for k in ("plate_layers", "panel_layers", "tape_width_elements")}
+    out |= {f"spec.mesh.{k}": _TIP_DIVISION_LIMITS for k in ("tip_quadrant_divisions", "tip_radial_divisions")}
+    return out | {
+        "spec.tip.cap_radius_mm": _TIP_CAP_LIMITS, "spec.tip.initial_gap_mm": TIP_GAP_RANGE_MM,
+        "spec.mesh.tip_cap_angle_deg": _TIP_ANGLE_LIMITS, "spec.contacts.friction": FRICTION_LIMITS["friction_static"],
+        **{f"spec.contacts.{k}": FRICTION_LIMITS[k] for k in ("friction_dynamic", "friction_decay")}}
+
+
+def _tape_impact_rules() -> MethodRules:
+    """값 사이의 관계는 저장 검사(`TapeImpactRecipeService`)가 본다. 이름은 화면(`TapeImpactEditor`)의 말과 같다."""
+    at = {"offset_a_mm": "위치 a", "offset_b_mm": "위치 b"}
+    steel = {"material.e_mpa": "재질 E", "material.nu": "재질 ν", "material.rho": "재질 밀도"}
+    parts = {
+        "supports": ("받침", {"thickness_mm": "높이", "width_mm": "폭", "length_mm": "길이", "span_mm": "중심 간격",
+                            **steel, **at}),
+        "jig_plate": ("지그 판", {"size_a_mm": "가로", "size_b_mm": "세로", "thickness_mm": "두께", **steel, **at}),
+        "jig_plate.opening": ("구멍", {"shape": "모양", "diameter_mm": "지름", "size_a_mm": "가로", "size_b_mm": "세로", **at}),
+        "tip": ("팁", {"diameter_mm": "지름", "length_mm": "길이", "cap_radius_mm": "끝 R(비우면 평평)",
+                      "initial_gap_mm": "처음 틈", **_TIP_MATERIAL, **at}),
+        "mesh": ("메쉬", {"metal_size_mm": "크기 지그 판·창판", "support_size_mm": "크기 받침", "tape_width_elements": "테이프 폭 요소 수",
+                        "plate_layers": "지그 판 두께 요소 수", "panel_layers": "창판 두께 요소 수", **_TIP_MESH,
+                        "tip_core_fraction": "팁 중심부 비율", **_CHECKS}),
+    }
+    labels = {f"spec.{g}.{k}": f"{title} {v}" for g, (title, names) in parts.items() for k, v in names.items()}
+    labels |= {"note": "메모", "spec.specimen_offset_a_mm": "시편 위치 a", "spec.specimen_offset_b_mm": "시편 위치 b",
+               "spec.contacts.board": "지그 판과 받침 연결", "spec.contacts.friction": _FRICTION["friction_static"],
+               **{f"spec.contacts.{k}": _FRICTION[k] for k in ("friction_dynamic", "friction_decay")}}
+    return MethodRules(
+        TAPE_IMPACT_LINK.kind, tape_impact_method_path, labels, {**_COMMON_LOCKED, **_RIG_LOCKED},
+        {f"spec.mesh.{k}": _CRITERIA for k in _CHECKS}, _tape_impact_limits(),
+        when={f"{_HOLE}.{name}": (f"{_HOLE}.shape", shape) for shape, names in OPENING_SIZES.items() for name, _label in names})
+
+
+METHOD_RULES: Mapping[str, MethodRules] = {r.kind: r for r in (_bend_rules(), _rig_rules(), _tape_rules(),
+                                                               _tape_impact_rules())}
 
 
 def rules_for(kind: str) -> MethodRules:
@@ -253,10 +314,15 @@ def condition_ids(method: Any) -> tuple[str, ...]:
 
 
 def method_fields(kind: str, method: Any) -> tuple[MethodField, ...]:
-    """고칠 수 있는 칸(DTO 칸 순서). 못 고치는 칸과, 비어 있어 다른 값을 따르는 칸은 뺀다."""
+    """고칠 수 있는 칸(DTO 칸 순서). 못 고치는 칸, 비어 있어 다른 값을 따르는 칸, 지금 고른 값에서 쓰지 않는 칸은 뺀다."""
     rules = rules_for(kind)
+    leaves = tuple(_leaves(method, type(method), "", tuple(rules.names(method))))
+    now = {path: value for path, value, _tp in leaves}
     out = []
-    for path, value, tp in _leaves(method, type(method), "", tuple(rules.names(method))):
+    for path, value, tp in leaves:
+        pick = rules.when.get(path)
+        if pick is not None and now[pick[0]] != pick[1]:
+            continue
         if _under(rules.locked, path) is None and (value is not None or _under(rules.if_set, path) is None):
             out.append(MethodField(path, value, _unit(path), _label(rules, path), _choices(tp),
                                    _under(rules.read_only, path) or "", tp))
@@ -298,6 +364,14 @@ def apply_changes(kind: str, method: Any, changes: Sequence[tuple[str, str]]) ->
     상관없다. 없는 칸·못 고치는 칸·읽을 수 없는 글이 하나라도 있으면 모두 모아 INVALID_INPUT(path `changes[i].…`)."""
     rules = rules_for(kind)
     fields = {f.path: f for f in method_fields(kind, method)}
+    picks = {pick for pick, _value in rules.when.values()}
+    for path, text in changes:                  # 고르는 칸(구멍 모양)을 먼저 넣어야 그 값에서 쓰는 칸을 함께 받을 수 있다
+        if path in picks:
+            try:
+                method = _put(method, type(method), path.split("."), parse_text(fields[path].type, text))
+            except _Refused:                    # 아래에서 다른 오류와 함께 알린다
+                continue
+            fields = {f.path: f for f in method_fields(kind, method)}
     issues: list[Issue] = []
     values: dict[str, object] = {}
     for i, (path, text) in enumerate(changes):
@@ -443,7 +517,10 @@ def parse_text(tp: Any, text: str) -> object:
 
 
 def _missing(rules: MethodRules, path: str, known: tuple[str, ...]) -> str:
-    """목록에 없는 경로의 까닭: 못 고치는 칸, 다른 값을 따르는 칸, 그 밖에는 비슷한 이름."""
+    """목록에 없는 경로의 까닭: 지금 고른 값에서 쓰지 않는 칸, 못 고치는 칸, 다른 값을 따르는 칸, 그 밖에는 비슷한 이름."""
+    if path in rules.when:
+        pick, value = rules.when[path]
+        return f"{_label(rules, pick)}이(가) {value}일 때만 쓰는 값입니다. {pick}을(를) {value}(으)로 함께 바꾸세요"
     for table in (rules.locked, rules.if_set):
         if (why := _under(table, path)) is not None:
             return why

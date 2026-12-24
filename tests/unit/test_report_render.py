@@ -4,7 +4,7 @@ from html.parser import HTMLParser
 
 import numpy as np
 
-from ap_pkg_matfit.application.publish_service import CurveOverlay, ReportData, StageReport
+from ap_pkg_matfit.application.publish_service import CurveOverlay, ReportData, StageReport, ValidationCase
 from ap_pkg_matfit.domain.curves import AxisKind, CurveBand, CurveSeries, MetricSummary
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.objectives import (
@@ -134,3 +134,36 @@ def test_demo_banner_and_deterministic_bytes(tmp_path):
     r.render(dataclasses.replace(_data(), demo=True), WorkspaceRef("c"))
     c = (tmp_path / "c/report.html").read_text(encoding="utf-8")
     assert "시험용 데이터(가상 솔버·가상 시험 데이터) — 실제 물성 아님" in c and 'class="banner"' in c
+
+
+def test_force_time_stages_and_validation_cases_show_metric_errors(tmp_path):
+    """5대 지표 요약이 없는 하중–시간 단계와 검증 케이스에는 지표마다 시험·해석·오차를 적는다. 하중–변위 단계는 그대로다."""
+    import dataclasses
+
+    def ev(case: str) -> Evaluation:
+        return Evaluation(case, (MetricResult("peak_force", "N", 100.0, 96.0, 4.0, "challenge_pass"),
+                                 MetricResult("contact_time", "s", 4.0e-4, 5.0e-4, 25.0, "fail")), 0.98, None, "evaluated", 0.04)
+    data = _data()
+    static, impact = data.stages
+    best = dataclasses.replace(static.best, candidate_id="c0009", evaluations=(ev("imp_a"),))
+    stage = dataclasses.replace(impact, best=best, unscored=("contact_time",))
+    check = CurveOverlay("imp_slow", _curve(1.0, AxisKind.TIME), _curve(0.9, AxisKind.TIME), None)
+    lost = CurveOverlay("imp_lost", _curve(1.0, AxisKind.TIME), None, None)
+    r = HtmlReportRenderer(LocalProjectFiles(tmp_path))
+    r.render(dataclasses.replace(data, stages=(static, stage), validation=(
+        ValidationCase(check, ev("imp_slow")), ValidationCase(lost, None))), WorkspaceRef("new"))
+    r.render(data, WorkspaceRef("old"))
+    new, old = ((tmp_path / d / "report.html").read_text(encoding="utf-8") for d in ("new", "old"))
+
+    def between(text: str, a: str, b: str) -> str:
+        return text[text.index(a):text.index(b)]
+    first = ("<h2>단계 static_fit</h2>", "<h2>단계 impact_fit</h2>")
+    assert between(new, *first) == between(old, *first)
+    row = "".join(f'<td class="l">{v}</td>' for v in ("imp_a", "최대 힘", "N")) + "".join(
+        f"<td>{v}</td>" for v in ("100", "96", "4.0%", "엄격 기준 통과"))
+    fast = between(new, "<h2>단계 impact_fit</h2>", "<h2>검증 케이스 순위 비교</h2>")
+    assert row in fast and "<td>25.0%</td><td>참고(점수에 안 들어감)</td>" in fast
+    checks = between(new, "<h2>검증 케이스 순위 비교</h2>", "<h2>입력</h2>")
+    assert row.replace("imp_a", "imp_slow") in checks and "<td>25.0%</td><td>기준 초과</td>" in checks
+    assert checks.count("<svg") == 2 and "견주지 못한 케이스: imp_lost" in checks
+    assert "<svg" not in between(old, "<h2>검증 케이스 순위 비교</h2>", "<h2>입력</h2>")

@@ -29,6 +29,7 @@ from ap_pkg_matfit.ui.pages.monitor_page import MonitorPage
 from ap_pkg_matfit.ui.pages.report_page import ReportPage
 from ap_pkg_matfit.ui.pages.stage_page import StagePage
 from ap_pkg_matfit.ui.pages.test_data_page import TestDataPage
+from ap_pkg_matfit.ui.pages.test_panel import ask_save
 from ap_pkg_matfit.ui.view_models import format_summary, is_terminal
 
 _REFRESH_ON = (MessageCode.REPORT_WRITTEN, MessageCode.PUBLISHED, MessageCode.APPROVAL_RECORDED)
@@ -119,6 +120,7 @@ class MainWindow(QMainWindow):
         self._release_timer.setInterval(300)
         self._release_timer.timeout.connect(self._release_when_idle)
         self.app = app
+        self.ask_unsaved: Callable[[str], str] = lambda text: ask_save(self, "저장하지 않은 편집", text)
         self.setWindowTitle(f"AP PKG MatFit {__version__} - {app.project_root}")
         self.resize(1280, 820)
         # 상태 조회 브리지는 창의 자식: 창과 함께 지워진다. 부모가 없으면 창을 지운 뒤에도 브리지가 남고, 거기 연결된
@@ -163,7 +165,7 @@ class MainWindow(QMainWindow):
         self.pages["verify_runs"].run_selected.connect(lambda rid: self.attach_run(rid, 0))
         self.pages["auto"].run_selected.connect(lambda rid: self.attach_run(rid, 0))
         self.pages["auto"].panel.continued.connect(self._continued)
-        self.pages["env"].project_open_requested.connect(self.project_open_requested)
+        self.pages["env"].project_open_requested.connect(self._open_other)
         self.pages["env"].adaptive_changed.connect(self.pages["stage"].adaptive_check.setChecked)
         self.pages["env"].profile_changed.connect(self.pages["stage"].project_profile_changed)
         self.pages["data"].project_changed.connect(self.pages["model"].reload_project)
@@ -423,7 +425,33 @@ class MainWindow(QMainWindow):
             else:
                 self.pages["report"].refresh_runs()
 
+    def _open_other(self, path: str) -> None:
+        """1. 환경에서 다른 프로젝트를 열려 한다. 열면 이 창은 프로그램이 닫으므로(다시 묻지 않는다) 여기서 묻는다."""
+        if self.confirm_leave("다른 프로젝트를 열기 전에"):
+            self.project_open_requested.emit(path)
+
+    def confirm_leave(self, before: str) -> bool:
+        """저장 안 한 편집(2. 모델의 PKG·시편과 시험 레시피, 4. 해석 계획)이 있으면 한 번 묻는다. 떠나도 되면 True. 취소했거나
+        저장하지 못하면 False이고, 저장하지 못한 화면을 보인다. '버림'은 편집을 지우지 않는다(다른 프로젝트를 열지 못하면
+        이 창을 계속 쓴다)."""
+        typing = self.focusWidget()
+        if typing is not None:          # 치던 칸을 끝내 그 값도 편집으로 센다(제목 줄의 ×는 초점을 옮기지 않는다)
+            typing.clearFocus()
+        edits = [(key, what, save) for key in ("model", "stage") for what, save in self.pages[key].unsaved_edits()]
+        if not edits:
+            return True
+        names = "\n".join(f"· {what}" for _key, what, _save in edits)
+        ans = self.ask_unsaved(f"저장하지 않은 편집이 있습니다. {before} 저장할까요?\n\n{names}")
+        for key, _what, save in edits if ans == "save" else ():
+            if not save():
+                self.tabs.setCurrentWidget(self.pages[key])
+                return False
+        return ans != "cancel"
+
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt 이름)
+        if event.spontaneous() and not self.confirm_leave("창을 닫기 전에"):      # 사람이 닫을 때만 묻는다(`close()`는 아니다)
+            event.ignore()
+            return
         self.shutdown()
         super().closeEvent(event)
 

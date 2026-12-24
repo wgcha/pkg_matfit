@@ -68,6 +68,16 @@ def test_what_the_user_has_to_fix_is_said_in_words(change, words):
     assert all(w in note for w in words), note
 
 
+@pytest.mark.parametrize(("times", "word"), [(1.0e6, "길"), (1.0e3, "길"), (1.0e-3, "짧"), (1.0e-6, "짧")])
+def test_a_wrong_time_unit_is_said_before_anything_else(times, word):
+    """µs나 ms 숫자를 초로 읽은 기록과 그 반대. 끝점도 엉뚱한 곳에서 자르지 않는다."""
+    t, y = record(3000, 1.0e-3)
+    end = first_impact_end(t * times, y)
+    assert t[end] > 1.0e-3 + 1.0e-4
+    (note,) = record_notes(t[:end + 1] * times, y[:end + 1])
+    assert f"너무 {word}" in note and "시간 단위를 확인하세요" in note
+
+
 def test_a_wrong_sign_is_said_first():
     t, y = record()
     (note,) = record_notes(t, -y)

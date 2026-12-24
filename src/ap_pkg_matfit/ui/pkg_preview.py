@@ -620,7 +620,7 @@ def pick_block(rects: Sequence[BlockRect], x: float, y: float) -> int:
 
 # ================================================================ 위젯
 
-STATE_TEXT = {"saved": "저장됨", "unsaved": "저장 안 됨", "error": "오류 — 저장 불가"}
+STATE_TEXT = {"saved": "저장됨", "unsaved": "저장 안 됨", "error": "오류 — 저장 불가", "new": "처음 치수"}
 HINT_BLOCKS = ("회색 화살표 = 엣지 여유(mm). 평면도 블록을 누르면 왼쪽 표의 그 블록이 선택됩니다. 값은 왼쪽 표에서 "
                "고칩니다.")
 HINT_SINGLE = ("1블록 = PKG 외곽 한 덩어리 적층. 값은 왼쪽 길이·폭·층 표에서 고칩니다. 복합재(블록) 수를 2 이상으로 하면 "
@@ -714,7 +714,7 @@ class PkgPreview(QWidget):
     def _update_text(self) -> None:
         pid = self.pkg.package_id if self.pkg is not None else "-"
         st = "error" if self.issues else self.state
-        self.status.setText(f"· {pid} · {STATE_TEXT.get(st, st)}")
+        self.status.setText("".join(f"· {x} " for x in (pid, STATE_TEXT.get(st, st)) if x).strip())
         theme.set_tone(self.status, "danger" if st == "error" else ("warning" if st == "unsaved" else ""))
 
     def _update_chips(self) -> None:

@@ -23,8 +23,8 @@ from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
 from tests.fixtures.chit_project import SUMMARY_RIG
 from tests.fixtures.tape_impact import (
-    BASELINE, CASES, FRAME_A, FRAME_B, METHOD, RATE_KEYS, STATIC_KEYS, ImpactProject, make_impact_project, stage_text,
-    tape_impact_registered, write_impact_recipe,
+    BASELINE, CASES, FRAME_A, FRAME_B, METHOD, RATE_KEYS, STATIC_KEYS, ImpactProject, add_measured_dataset, make_impact_project,
+    measured, stage_text, tape_impact_registered, write_impact_recipe,
 )
 
 RA, RB = f"{METHOD}--{FRAME_A}", f"{METHOD}--{FRAME_B}"
@@ -104,10 +104,10 @@ def edit_baseline(env, **values: float | None) -> None:  # noqa: ANN001
 
 
 def compiled(env, *stages: str, profile: str | None = None):  # noqa: ANN001, ANN201
-    """(계획, 경고 (경로, 글)). 단계를 주지 않으면 확정값 없는 단계 하나."""
+    """(계획, 경고 (경로, 글)). 단계를 주지 않으면 확정값 없는 단계 하나. 속도 값 알림(경로 "baseline")은 test_tape_one_speed가 본다."""
     path = write_impact_recipe(env.root, stages or [stage_text("low", tuple(CASES), STATIC_KEYS)])
     plan, _profile, warnings = env.app.run_service.compile_plan(path, profile)
-    return plan, [(i.path, i.message) for i in warnings]
+    return plan, [(i.path, i.message) for i in warnings if i.path != "baseline"]
 
 
 # ---------------------------------------------------------------- 저장과 확정
@@ -326,7 +326,8 @@ def test_the_same_jig_on_another_specimen(env):
 
 def test_the_plan_carries_the_confirmed_recipes(env):
     plan, warnings = compiled(env)
-    assert warnings == [] and {r.recipe_id for r in plan.tape_impact_recipes} == {RA, RB}
+    assert [p for p, _m in warnings] == ["stages[0].cases"]                         # 2·3 m/s를 속도 항 없이 함께 맞춘다는 알림
+    assert {r.recipe_id for r in plan.tape_impact_recipes} == {RA, RB}
     assert plan.rig_recipes == () and plan.tape_recipes == ()
 
 
@@ -338,8 +339,10 @@ def test_empty_material_values_are_named(env):
 
 
 def test_a_rate_value_needs_its_reference_rate(env):
-    """기준값에 속도 계수가 없고 탐색만 하는 때: 기준 변형률 속도가 없으면 후보마다 실패하므로 실행 전에 막는다."""
+    """기준값에 속도 계수가 없고 탐색만 하는 때: 저속 곡선에서도 기준 변형률 속도를 얻지 못하면 후보마다 실패하므로 실행 전에 막는다."""
     edit_baseline(env, tape__coh_t1=None, tape__coh_edot_t=None, tape__coh_g1c_inf=None, tape__coh_edot_g1=None)
+    curve = measured(FRAME_A, 2000.0)
+    add_measured_dataset(env.app, "imp_a", replace(curve, force=curve.force * 0.0))          # 떨어진 때를 알 수 없는 곡선
     stages = [stage_text("low", ["imp_a"], STATIC_KEYS, lock="low"),
               stage_text("high", ["imp_b"], RATE_KEYS, lock_from="low.low")]
     got = [i.message for i in rejected(compiled, env, *stages).issues]
@@ -368,7 +371,7 @@ def test_fracture_energy_may_fall_with_speed(env):
     at = space.keys.index("tape.coh_g1c_inf")
     assert space.lower[at] <= 0.075 and space.upper[at] >= 0.3
     # 2 m/s·50 g(100 mJ)은 정적 단계의 G1C 0.3에는 모자라고(111.6 mJ) 속도 단계의 G1C_INF 0.15에는 충분하다
-    ((path, text),) = warnings
+    ((path, text),) = [w for w in warnings if w[0] != "stages[1].cases"]       # imp_a는 바탕과 같은 속도라 따로 알린다(단계 28 §9.1)
     assert path == "cases.imp_a.load.mass" and "고속" not in text
 
 
@@ -377,6 +380,7 @@ def test_the_load_is_checked_with_the_rate_of_the_stage(env):
     area = env.ps.load().package(FRAME_A).frame.area_mm2
     middle = 1.5 * 0.2 * area                                                  # G1C 0.15로는 충분하고 G1C_INF 0.25로는 모자란 에너지
     edit_load(env, "imp_a", velocity=2000.0, mass=2.0 * middle / 2000.0 ** 2)
+    edit_load(env, "imp_b", velocity=1000.0, mass=4.0 * middle / 1000.0 ** 2)  # 바탕은 더 느리고 에너지는 넉넉하다(단계 28 §9.1)
     low = stage_text("low", ["imp_b"], STATIC_KEYS, lock="low")
     assert compiled(env, stage_text("low", ["imp_a"], STATIC_KEYS))[1] == []
     ((path, text),) = compiled(env, low, stage_text("high", ["imp_a"], RATE_KEYS, lock_from="low.low"))[1]

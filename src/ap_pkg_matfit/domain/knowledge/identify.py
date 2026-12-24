@@ -89,8 +89,8 @@ REASON_KO = {
     "NOT_IDENTIFIABLE_BY_TEST": "참고값표 규칙: 이 시험으로 정해지지 않음",
     "TAPE_WEAK": "정하기 어려움 — 값을 바꿔도 시편의 하중 곡선이 거의 바뀌지 않음",
     "TAPE_SAME_SHAPE": "정하기 어려움 — 다른 테이프 값을 바꿀 때와 하중 곡선이 같은 모양으로 바뀜",
-    "TAPE_NO_COUPON": "정하기 어려움 — 이 값을 정하는 시편(수직 방향은 DCB, 전단 방향은 ENF)의 케이스가 없음",
-    "TAPE_OTHER_VALUE": "이 시험으로 정하는 값이 아님(최대 응력과 파괴 에너지를 정하는 시험)",
+    "TAPE_NO_COUPON": "정하기 어려움 — 이 값을 정하는 시편(수직 방향은 DCB나 듀폰 프레임, 전단 방향은 ENF)의 케이스가 없음",
+    "TAPE_OTHER_VALUE": "이 시험으로 정하는 값이 아님(DCB·ENF는 강도와 파괴 에너지, 듀폰 프레임은 속도에 따른 강도와 파괴 에너지를 정하는 시험)",
 }
 FIXED_SOURCES = ("baseline", "history", "catalog")
 FIXED_SOURCE_KO = {"baseline": "기준값", "history": "이력 중앙값", "catalog": "참고값표 대표값"}

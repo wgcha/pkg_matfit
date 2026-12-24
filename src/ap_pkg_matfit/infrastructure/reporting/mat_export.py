@@ -40,7 +40,7 @@ class LsDynaMatExporter:  # MatExporter
         self._model_of = model_of
         self._encoders = encoders
 
-    def write(self, approved: ApprovedMaterialSet, ctx: CardContext, target: WorkspaceRef) -> ArtifactRef:
+    def write(self, approved: ApprovedMaterialSet, ctx: CardContext, target: WorkspaceRef, note: str = "") -> ArtifactRef:
         if approved.unit_system != U.REQUIRED_UNIT_SYSTEM or ctx.unit_system != U.REQUIRED_UNIT_SYSTEM:
             raise MatfitError(ErrorCode.CARD_INVALID,
                               f"단위계 불일치: {approved.unit_system} / {ctx.unit_system} != {U.REQUIRED_UNIT_SYSTEM}")
@@ -53,5 +53,9 @@ class LsDynaMatExporter:  # MatExporter
         bundle = self._encoders(approved.model_ref).encode(state, ctx)
         for name, data in hardening_csv_files(state, dict(ctx.mid_map)).items():
             self._files.write_bytes_atomic(f"{target.path}/{name}", data, kind="hardening_curve")
-        return self._files.write_bytes_atomic(f"{target.path}/{CARD_FILE}", bundle.text.encode("utf-8"),
+        text = bundle.text
+        if note:                                               # 인코더가 쓴 첫 줄(`$# matfit …`) 바로 아래
+            head, _, body = text.partition("\n")
+            text = f"{head}\n$ {note}\n{body}"
+        return self._files.write_bytes_atomic(f"{target.path}/{CARD_FILE}", text.encode("utf-8"),
                                               kind="lsdyna_material_card")

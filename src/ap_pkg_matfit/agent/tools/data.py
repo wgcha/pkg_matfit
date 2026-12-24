@@ -233,7 +233,7 @@ _MAPPING_PROPS: dict[str, Any] = {
                  "description": "가로축 열 이름(untrusted.header 값 그대로). x_column·y_column·x_kind는 함께 준다"},
     "y_column": {"type": "string", "maxLength": HEADER_CELL_MAX, "description": "하중 열 이름(머리글 그대로)"},
     "x_kind": {"type": "string", "enum": list(X_KINDS), "description": "가로축 종류: displacement(변위) | time(시간)"},
-    "x_unit": {"type": "string", "maxLength": 10, "description": "가로축 단위(mm·um·m 또는 s·ms, 안 주면 mm|s)"},
+    "x_unit": {"type": "string", "maxLength": 10, "description": "가로축 단위(mm·um·m 또는 s·ms·us, 안 주면 mm|s)"},
     "y_unit": {"type": "string", "maxLength": 10, "description": "하중 단위(N·kN, 안 주면 N)"},
     "sign_x": {"type": "number", "default": 1, "description": "가로축 부호 배수(보통 1, 압축이 음수면 -1)"},
     "sign_y": {"type": "number", "default": 1, "description": "하중 부호 배수(보통 1, 압축이 음수면 -1)"},
@@ -343,7 +343,8 @@ DATA_IMPORT = ToolSpec(
         "화면: 3. 데이터(등록). 반복 시험 표 파일들을 데이터가 없는 케이스의 새 시험 데이터로 등록한다(원본은 프로젝트 "
         "inputs/raw에 복사). 열 지정을 안 주면 첫 파일 머리글에서 추천한다. 이미 데이터가 있는 케이스는 POLICY_DENIED "
         "HUMAN_ONLY(교체는 사람만 — request_human_action kind replace_data). 파일 경로 규칙은 data_preview_table과 같다"
-        "(허용 폴더 밖 → INPUT_DIR). expected_manifest_hash 필수. data: case_id, dataset_id, replicates_n, trims[{n_raw, "
+        "(허용 폴더 밖 → INPUT_DIR). 테이프 고속은 첫 충격이 끝난 곳까지만 쓰고, 영점·점 간격·때리기 전 구간의 문제를 warnings의 "
+        "data_check로 알린다(사람에게 전한다). expected_manifest_hash 필수. data: case_id, dataset_id, replicates_n, trims[{n_raw, "
         "end_index, recommended_end_index, failure_index}], end_time_s, flags(HIGH_SCATTER·NONDEFAULT_END_TIME), "
         "manifest_hash, project_root."))
 

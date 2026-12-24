@@ -158,8 +158,8 @@ def is_specimen(pkg: PackageSpec) -> bool:
 IMPORTED_TESTS: tuple[str, ...] = ("impact.chit@1",)
 IMPORTED_UNSUPPORTED_MSG = ("가져온 패키지(kind=imported)는 impact.chit@1에서만 지원한다(v1). 굽힘·소형 충격은 "
                             "지지·압자 접촉면과 스팬 검사가 정의되지 않았다 — 적층 패키지를 쓰거나 CHIT 시험으로 비교하라")
-TAPE_TESTS: tuple[str, ...] = ("tape.static@1",)     # 등록된 테이프 시험. tape.impact@1은 등록할 때 더한다(단계 28 B5)
-FRAME_TESTS: tuple[str, ...] = ("tape.impact@1",)      # 테이프 시험 가운데 듀폰 프레임 시편을 쓰는 것
+FRAME_TEST = "tape.impact@1"                         # 테이프 시험 가운데 듀폰 프레임 시편을 쓰는 것
+TAPE_TESTS: tuple[str, ...] = ("tape.static@1", FRAME_TEST)
 TAPE_UNSUPPORTED_MSG = "테이프 시편은 이 시험에 쓸 수 없습니다 — PKG를 고르세요"
 TAPE_ONLY_MSG = "PKG는 이 시험에 쓸 수 없습니다 — 테이프 시편(DCB·ENF)을 고르세요"
 FRAME_UNSUPPORTED_MSG = "듀폰 프레임 시편은 '테이프 고속'에서 씁니다 — DCB·ENF 시편을 고르세요"
@@ -170,16 +170,12 @@ MIXED_PLAN_MSG = ("PKG 시험과 테이프 시험은 한 계획에 함께 넣을
 
 def mixed_plan_text(test_ids: Iterable[str]) -> str:
     """한 계획의 시험들에 PKG 시험과 테이프 시험이 섞였으면 안내 글, 아니면 빈 글."""
-    return MIXED_PLAN_MSG if len({_takes_tape(t) for t in test_ids}) > 1 else ""
-
-
-def _takes_tape(test_id: str) -> bool:
-    return test_id in TAPE_TESTS or test_id in FRAME_TESTS
+    return MIXED_PLAN_MSG if len({t in TAPE_TESTS for t in test_ids}) > 1 else ""
 
 
 def package_test_issue(pkg: PackageSpec, test_id: str) -> Issue | None:
     """이 PKG·시편을 그 시험에 쓸 수 있으면 None, 없으면 이유(시험과 시편의 짝은 이 함수만 정한다)."""
-    if test_id in FRAME_TESTS:
+    if test_id == FRAME_TEST:
         if is_tape(pkg) and pkg.frame is not None:
             return None
         msg = FRAME_ONLY_MSG

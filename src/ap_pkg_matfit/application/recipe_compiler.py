@@ -12,7 +12,9 @@ from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.dupont_spec import TapeImpactRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues
-from ap_pkg_matfit.domain.geometry import BLOCK_BEND_TESTS_MSG, PackageSpec, mixed_plan_text, package_test_issue
+from ap_pkg_matfit.domain.geometry import (
+    BLOCK_BEND_TESTS_MSG, FRAME_TEST, PackageSpec, mixed_plan_text, package_test_issue, tape_material_of,
+)
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade, check
@@ -29,8 +31,9 @@ from ap_pkg_matfit.domain.search_bounds import check_bounds, limit_side, model_l
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.tape_case import empty_value_text
-from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 
+from . import dupont_fit
 from .material_card_library import CardEntry, read_project_card
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
 from .project_service import (
@@ -43,6 +46,8 @@ from .recipe_links import (
     RECIPE_LINKS, CompileScope, LinkEnv, SnapshotKey, link_for, plan_link_snapshots, plan_order, snapshot_key,
 )
 from .registry import Registry
+from .speed_plan import not_faster, speeds_text
+from .speed_scope import one_speed_kinds, used_speeds
 from .tape_recipes import TapeRecipe
 from .compression_recipes import CompressionRecipe
 
@@ -54,6 +59,13 @@ BLOCK_LINK_KINDS: tuple[str, ...] = ("bend", "rig")
 ROLE_SET_PREFIX = "role."
 # 테이프의 속도 계수 → 함께 있어야 하는 기준 변형률 속도(없으면 후보마다 재료를 만들지 못한다)
 REFERENCE_RATES = {"coh_t1": "coh_edot_t", "coh_g1c_inf": "coh_edot_g1"}
+# 이 단계에서 찾을 수 없는 변수의 종류(`ParameterSpec.role`) → 까닭과 고칠 법. 단계는 확정값을 받으면 dynamic, 아니면 static만 찾는다
+_WRONG_ROLE = {
+    "static": "정적 시험으로 정하는 값이라 앞 단계의 확정값을 받는 이 단계에서는 찾을 수 없습니다 — 찾을 변수에서 빼고, 필요하면 앞의 "
+              "정적 단계에서 찾으세요",
+    "dynamic": "빠른 시험으로 정하는 값이라 앞 단계의 확정값을 받지 않는 이 단계에서는 찾을 수 없습니다 — 찾을 변수에서 빼거나, 이 단계가 "
+               "앞 정적 단계의 확정값을 받게 하세요",
+    "fixed": "피팅하지 않고 넣어 주는 값입니다 — 찾을 변수에서 빼고 재료 값에 직접 넣으세요"}
 # 역할 기반 검증의 비교 지표는 시험 종류별(TestKind.role_metric: 굽힘 최대 하중, 충격 최대 힘). 높을수록 우세, 동률 허용 3 %.
 
 
@@ -200,25 +212,25 @@ def _single_code(issues: Sequence[Issue]) -> ErrorCode:
 BASELINE_OUT_OF_LIMIT = "기준값이 물리 한계 밖 — 이 값으로는 결과를 확정·승인할 수 없습니다"
 
 
-# 듀폰 프레임의 재료에서 비어 있으면 모델을 만들 수 없는 값
-_FRAME_PANEL = {"static_e": "탄성계수가", "nu": "푸아송비가", "rho": "밀도가"}
-_FRAME_TAPE = {**_FRAME_PANEL, "coh_t0": "수직 강도가", "coh_s0": "전단 강도가", "coh_g1c": "파괴에너지 I이",
-               "coh_g2c": "파괴에너지 II가", "coh_edot_t": "강도의 기준 변형률 속도가",
-               "coh_edot_g1": "파괴에너지의 기준 변형률 속도가"}
-
-
 def _empty_text(package: PackageSpec, key: str) -> str | None:
     """테이프 시편 재료의 빈 기준값 `<재료>.<이름>`을 채우라는 글. 이 시편이 꼭 필요로 하는 값이 아니면 None."""
     if package.tape is not None:
         return empty_value_text(package.tape, key)
-    if package.frame is None:
-        return None
-    material, _, name = key.partition(".")
-    for who, own, names in (("테이프", package.frame.tape_material, _FRAME_TAPE),
-                            ("창판", package.frame.panel_material, _FRAME_PANEL)):
-        if material == own and name in names:
-            return f"{who} 재료의 {names[name]} 비어 있습니다 — 시편 설계 탭에서 넣으세요"
-    return None
+    return None if package.frame is None else dupont_fit.empty_value_text(package.frame, key)
+
+
+def _one_speed(recipe: RecipeSpec) -> tuple[TestKind, ...]:
+    """한 속도 계획이면 그 시험의 설명서(`speed_scope.one_speed_kinds`), 아니면 빈 튜플."""
+    return one_speed_kinds((st.test, st.lock_from) for st in recipe.stages)
+
+
+def _static_rivals(recipe: RecipeSpec, stage: StageSpec) -> tuple[str, ...]:
+    """확정값을 받지 않아 정적 값을 찾는 단계(`TestKind.rate_by_stage`)와 같은 값을 찾는 같은 계열의 정적 시험 단계."""
+    kind = TEST_KINDS.get(stage.test)
+    if kind is None or not kind.rate_by_stage or stage.lock_from is not None:
+        return ()
+    return tuple(st.id for st in recipe.stages if (k := TEST_KINDS.get(st.test)) is not None and k.family == kind.family
+                 and k.rate == "static" and set(st.material_keys) & set(stage.material_keys))
 
 
 def _project_lock_keys(files: ProjectFiles, stages: Sequence[StageSpec]) -> set[str]:
@@ -289,6 +301,77 @@ class RecipeCompiler:
         self._knowledge = knowledge
         self.warnings: tuple[Issue, ...] = ()       # 마지막 compile의 경고(오류 아님)
 
+    def _targets(self, package: PackageSpec | None, recipe: RecipeSpec, case_ids: Sequence[str]) -> tuple[PackageSpec, ...]:
+        """재료 이름·모드·단위를 모을 대상: 계획의 PKG, 테이프 시편이면 계획의 케이스가 연결된 같은 테이프의 확정 시편까지(금속
+        이름은 시편마다 다를 수 있다). 읽을 수 없는 확정본은 연결 검사가 따로 알린다."""
+        if package is None:
+            return ()
+        tape = tape_material_of(package)
+        if tape is None:
+            return (package,)
+        want = {cid for st in recipe.stages for cid in st.cases} | set(case_ids)
+        tests = {st.test for st in recipe.stages}
+        sets = set(recipe.validation.comparison_sets) if recipe.validation is not None else set()
+        out = [package]
+        for c in self._project.cases:
+            link = link_for(c)
+            pair = link.linked(c) if link is not None and link.by_materials else None
+            if pair is None or not (c.case_id in want or c.comparison_group in sets
+                                    or (c.role == "validation" and c.test_id in tests)):
+                continue
+            try:
+                own: PackageSpec = link.load(self._files, *pair).package       # type: ignore[union-attr]
+            except MatfitError:
+                continue
+            if tape_material_of(own) == tape:
+                out.append(own)
+        return tuple(out)
+
+    def _with_plan_rates(self, recipe: RecipeSpec, materials: Sequence[str], bad: Callable[[str, str], None],
+                         warn: Callable[[str, str], None]) -> ProjectManifest:
+        """이 계획이 쓰는 속도 값으로 바꾼 프로젝트(계약 stage28-tape-impact §9.1). 한 속도 계획이면 재료 표의 속도 값을 빼고, 같은 시험의
+        느린 단계가 넘긴 정적 값에 속도 항을 더하는 계획이면 기준 속도를 그 단계의 속도로 바꾼다(그 단계보다 빠르지 않은 케이스는
+        알린다). 다른 계획은 그대로."""
+        base = self._project.baseline
+        given = set(base.as_dict())
+        if gone := {f"{m}.{name}": text for k in _one_speed(recipe) for name, text in zip(k.rate_params, k.rate_labels, strict=True)
+                    for m in materials if f"{m}.{name}" in given}:
+            warn("baseline", f"한 속도 카드라서 재료 표의 속도 값({', '.join(dict.fromkeys(gone.values()))})은 쓰지 않습니다")
+            base = ParameterSet(tuple((k, v) for k, v in base.values if k not in gone))
+        for st in recipe.stages:
+            kind, link, out = TEST_KINDS.get(st.test), link_for(st.test), f"{st.id}.{dict(st.outputs).get('lock')}"
+            rated = [(i, o) for i, o in enumerate(recipe.stages) if o.test == st.test and o.lock_from == out]
+            if kind is None or not kind.rate_by_stage or st.lock_from is not None or not rated:
+                continue
+            slow = self._stage_cases(st)
+            for i, o in rated:
+                self._check_faster(o, st, slow, f"stages[{i}].cases", bad, warn)
+            found = {} if link is None else link.base_rates(LinkEnv(self._files, self._reg, self._project, self._link_services), slow)
+            old = base.as_dict()
+            if changed := {k: v for k, v in found.items() if old.get(k) != v}:
+                table = ", ".join(dict.fromkeys(f"{old[k]:g}" for k in changed if k in old))
+                warn("baseline", f"기준 속도를 저속 단계의 {kind.rate_name} {', '.join(dict.fromkeys(f'{v:g}' for v in changed.values()))} /s로 "
+                                 "씁니다" + (f"(재료 표의 값 {table} /s 대신)" if table else ""))
+                base = base.merged(ParameterSet.of(changed))
+        return self._project if base is self._project.baseline else replace(self._project, baseline=base)
+
+    def _stage_cases(self, stage: StageSpec) -> list[CaseSpec]:
+        return [c for cid in stage.cases if (c := self._project.case(cid)) is not None and c.test_id == stage.test]
+
+    def _check_faster(self, stage: StageSpec, base: StageSpec, slow: Sequence[CaseSpec], path: str,
+                      bad: Callable[[str, str], None], warn: Callable[[str, str], None]) -> None:
+        """같은 시험의 앞 단계 `base`(케이스 `slow`)의 정적 값에 속도 항을 더하는 단계의 케이스가 그보다 빠른가."""
+        groups, every = not_faster(self._stage_cases(stage), slow)
+        if not groups:
+            return
+        have, under = speeds_text(groups), used_speeds(slow, base.test)
+        if every:
+            bad(path, f"단계 {stage.id}의 속도({have})가 앞 단계 {base.id}의 속도({under})보다 빠르지 않아 속도에 따른 변화를 찾을 수 "
+                      f"없습니다 — 속도 항까지를 다시 고르거나, 앞 단계 {base.id}에 가장 느린 속도의 케이스를 넣으세요")
+        else:
+            warn(path, f"단계 {stage.id}의 케이스 가운데 {have}는 앞 단계 {base.id}의 속도({under})보다 빠르지 않습니다 — 속도 항까지를 "
+                       f"다시 고르거나, 앞 단계 {base.id}에 가장 느린 속도의 케이스를 넣고 이 단계에는 더 빠른 케이스만 두세요")
+
     def compile(self, recipe: RecipeSpec, profile: ExecutionProfile, *, recipe_sha256: str,
                 mode: Literal["recipe", "model_only", "verify"] = "recipe",
                 case_ids: Sequence[str] = ()) -> RunPlan:
@@ -331,19 +414,21 @@ class RecipeCompiler:
         if package is None:
             bad("project_inputs.package", f"알 수 없는 패키지: {pi.package}")
         mesh = lookup(lambda: self._catalog.mesh(pi.mesh), "project_inputs.mesh")
-        materials = sorted({la.material for la in package.layers}) if package else []
+        targets = self._targets(package, recipe, case_ids)
+        materials = sorted({la.material for p in targets for la in p.layers})
+        project = self._with_plan_rates(recipe, materials, bad, warn)
         specs = {s.name: s for s in model.parameters()} if model else {}
         basis = _restrict(self._knowledge, materials)
-        origin_of = self._project.origins()
-        modes: tuple[tuple[str, str], ...] = ()
-        if package is not None:
+        origin_of = project.origins()
+        mode_of: dict[str, str] = {}
+        for p in targets:
             try:
-                modes = tuple(effective_material_modes(package, self._project.material_cards))
+                mode_of.update(effective_material_modes(p, project.material_cards))
             except MatfitError as e:
                 for i in e.issues or (Issue(e.code, "package", e.message),):
                     bad(i.path, i.message, i.code)
-        mode_of = dict(modes)
-        base_keys = set(self._project.baseline.as_dict())
+        modes = tuple(sorted(mode_of.items()))
+        base_keys = set(project.baseline.as_dict())
         # 그 모드가 쓰는 파라미터(점착 요소 `coh_*`는 cohesive 재료에만)와 기준값에 있는 키: `coh_*`가 없는 예전 계획의
         # 단위 표·해시 불변. 속도 항(`cs_c`·`cs_p`, 계약 stage29 §17)은 기준값에 있거나, 어느 단계가 찾거나, 받는 프로젝트
         # 확정값 파일에 있을 때만 넣는다(실행이 확정값을 만들 때 찾은 키의 단위를 이 표에서 꺼낸다) — 같은 까닭으로 해시 불변
@@ -354,7 +439,7 @@ class RecipeCompiler:
         # 재료카드(단계 18): 프로젝트 사본 확인, 원본 카드는 계획에 싣는다. 원본 카드 재료 → 카드 이름(탐색 금지 안내)
         raw_cards: list[RawMaterialCard] = []
         raw_names: dict[str, str] = {}
-        for lk in self._project.material_cards:
+        for lk in project.material_cards:
             if lk.material not in materials:
                 continue
             try:
@@ -380,32 +465,39 @@ class RecipeCompiler:
                                        f"{', '.join(EROSION_PARAMS)}")
         if model is not None:
             try:
-                model.resolve(self._project.baseline, modes)
+                model.resolve(project.baseline, modes)
             except MatfitError as e:
                 for i in e.issues or (Issue(e.code, "baseline", e.message),):
-                    empty = _empty_text(package, i.path) if package is not None and i.path not in base_keys else None
-                    bad(f"baseline.{i.path}", empty or i.message, i.code)
+                    empty = next(filter(None, (_empty_text(p, i.path) for p in targets)), None)
+                    bad(f"baseline.{i.path}", empty if empty and i.path not in base_keys else i.message, i.code)
+
+        for metal in dict.fromkeys(p.frame.panel_material for p in targets if p.frame is not None):
+            # 값이 하나도 없는 재료는 위의 검사가 넘어간다
+            if metal not in raw_names and not any(k.startswith(f"{metal}.") for k in base_keys):
+                bad(f"baseline.{metal}", f"창판 재료 {metal}의 탄성계수·푸아송비·밀도 값이 없습니다 — 시편 설계 탭에서 넣으세요")
 
         def material_fields(rate: str) -> dict[str, dict[str, float]] | None:
-            """기준값으로 푼 재료 필드. 풀 수 없으면 None(빠진 값은 위에서 알렸다)."""
+            """기준값으로 푼 이 계획의 재료 필드. 풀 수 없으면 None(빠진 값은 위에서 알렸다)."""
             try:
-                state = model.resolve(self._project.baseline, modes, rate) if model is not None else None
+                state = model.resolve(project.baseline, modes, rate) if model is not None else None
             except MatfitError:
                 return None
-            return None if state is None else {m.material: dict(m.fields) for m in state.materials}
+            return None if state is None else {m.material: dict(m.fields) for m in state.materials if m.material in materials}
 
-        scope = CompileScope(LinkEnv(self._files, reg, self._project, self._link_services), package, mesh, profile,
+        scope = CompileScope(LinkEnv(self._files, reg, project, self._link_services), package, mesh, profile,
                              mode, bad, warn, material_fields)
 
         def resolve_case(cid: str, path: str) -> CaseSpec | None:
-            c = self._project.case(cid)
+            c = project.case(cid)
             if c is None:
                 bad(path, f"알 수 없는 케이스: {cid}")
             return c
 
         def check_case(c: CaseSpec, path: str, test_ref: str | None, rate: str | None = None) -> None:
             if test_ref is not None and c.test_id != test_ref:
-                bad(path, f"케이스 시험 {c.test_id} != 단계 시험 {test_ref}")
+                is_, want = (k.label if (k := TEST_KINDS.get(t)) is not None else t for t in (c.test_id, test_ref))
+                bad(path, f"케이스 {c.case_id}: {is_} 시험인데 이 단계는 {want} 시험입니다 — 이 케이스를 단계에서 빼거나 단계의 "
+                          "시험을 바꾸세요")
             if c.test_id not in reg.refs("test"):
                 bad(path, f"등록되지 않은 시험: {c.test_id}", ErrorCode.NOT_FOUND)
                 return
@@ -416,12 +508,15 @@ class RecipeCompiler:
             # PKG 레시피가 같은 케이스를 다른 PKG로 돌리므로 오류로 막으면 정상 흐름이 막힌다. 모델을 시험 레시피
             # 스냅샷에서 만드는 케이스(예: chit)는 그 연결의 PKG 형상 검사(check_compile)가 따로 막는다.
             # 조합(<방법>--<PKG>)에 연결된 케이스는 조합 검사가 오류로 막는다(check_combo_compile).
-            spec_pkg = next((s.package_id for s in self._project.specimens if s.specimen_id == c.specimen_id), None)
+            spec_pkg = next((s.package_id for s in project.specimens if s.specimen_id == c.specimen_id), None)
             if package is not None and spec_pkg is not None and spec_pkg != package.package_id \
                     and not (link is not None and link.builds_model) and combo is None:
                 warn(path, f"케이스 {c.case_id}의 시편 {c.specimen_id}는 패키지 {spec_pkg} — 계획 파일의 패키지 "
                            f"{package.package_id}로 해석한다(그 PKG 시험이 맞는지 확인하세요)")
-            unfit = package_test_issue(package, c.test_id) if package is not None else None
+            # 테이프 시편은 한 계획에 여럿일 수 있다(정적 DCB + 고속 프레임): 시험에 맞는지는 케이스의 시편으로 본다
+            own = project.package(spec_pkg) if package is not None and tape_material_of(package) and spec_pkg else None
+            judged = own if own is not None and tape_material_of(own) else package
+            unfit = package_test_issue(judged, c.test_id) if judged is not None else None
             if unfit is not None:
                 bad(unfit.path, f"케이스 {c.case_id}({c.test_id}): {unfit.message}")
             if package is not None and package.blocks and (link is None or link.kind not in BLOCK_LINK_KINDS):
@@ -507,6 +602,9 @@ class RecipeCompiler:
                     ref = observation_ref(c, f"{path}.cases[{ci}]")
                     if ref is not None:
                         obs.append(ref)
+            if any(k.test_id == st.test for k in _one_speed(recipe)) and "," in (speeds := used_speeds(cases, st.test)):
+                warn(f"{path}.cases", f"속도가 다른 곡선({speeds})을 속도 항 없이 함께 맞춥니다. 절충한 값이 나오니 한 속도만 고르거나 "
+                                      "속도 항까지를 고르세요")
             # Lock 원천
             lock_source: LockSource | None = None
             lock_keys: tuple[str, ...] = ()
@@ -531,7 +629,7 @@ class RecipeCompiler:
                                     bad(f"{path}.lock_from.{i.path}", i.message, i.code)
                                 if not lock_issues:
                                     try:
-                                        model.resolve(self._project.baseline.merged(lock.values), modes)
+                                        model.resolve(project.baseline.merged(lock.values), modes)
                                     except MatfitError as e:
                                         for i in e.issues or (Issue(e.code, "lock", e.message),):
                                             bad(f"{path}.lock_from.{i.path}", i.message, i.code)
@@ -578,8 +676,8 @@ class RecipeCompiler:
                 if spec is None:
                     continue
                 if k not in lock_keys and spec.role != want_role:
-                    bad(f"{path}.material_keys", f"{k} role {spec.role} != 단계 role {want_role}")
-                kb = self._project.key_bounds(k, spec, basis.limit_for(k) if basis is not None else None)
+                    bad(f"{path}.material_keys", f"{k}: {_WRONG_ROLE[spec.role]}")
+                kb = project.key_bounds(k, spec, basis.limit_for(k) if basis is not None else None)
                 entry = basis.entry(k) if basis is not None else None
                 for msg in check_bounds(k, spec, kb, ", ".join(entry.limit_src) if entry is not None else ""):
                     bad(f"{path}.material_keys", msg + _catalog_note(basis, k, kb.limit_origin, msg))
@@ -600,10 +698,10 @@ class RecipeCompiler:
                 origins.append(origin_of.get(k, ""))
                 kunits.append(spec.unit)
             if model is not None and len(lower) == len(st.material_keys):
-                base_d = self._project.baseline.as_dict()
+                base_d = project.baseline.as_dict()
                 probe = {k: base_d.get(k, (lo_ + hi_) / 2.0)
                          for k, lo_, hi_ in zip(st.material_keys, lower, upper)}
-                for k, why in fit_key_conflicts(model, self._project.baseline, mode_of, st.material_keys,
+                for k, why in fit_key_conflicts(model, project.baseline, mode_of, st.material_keys,
                                                 probe).items():
                     bad(f"{path}.material_keys", f"{k}: {why} — 이 키를 탐색하면 실행에서 실패하거나 효과가 없다")
             test_kind = TEST_KINDS.get(st.test)
@@ -613,6 +711,9 @@ class RecipeCompiler:
                 if ref_rate is not None and f"{mat}.{ref_rate}" not in base_keys:
                     bad(f"{path}.material_keys", f"{k}를 찾으려면 기준 변형률 속도 {mat}.{ref_rate}가 있어야 합니다 — "
                                                  "재료 값에 넣으세요")
+                elif ref_rate is not None and st.test == FRAME_TEST and k not in {*base_keys, *project.manual_bounds()}:
+                    warn(f"{path}.material_keys", f"{k}의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — 시편 설계 탭의 "
+                                                  "[초기값 추정]으로 먼저 넣으세요")
                 if test_kind is not None and name in test_kind.unseen_keys:
                     bad(f"{path}.material_keys", f"{k}: {test_kind.unseen_reason}")
             search = SearchSpace(tuple(st.material_keys), tuple(lower), tuple(upper), tuple(kunits),
@@ -651,6 +752,9 @@ class RecipeCompiler:
                 src_i = seen.get(src_id)
                 if src_i is not None and src_i < si and waves[src_i] == waves[si]:
                     bad(f"{path}.lock_from", f"같은 실행 차례의 단계 확정값은 참조할 수 없다: {st.lock_from}")
+            if rivals := ", ".join(_static_rivals(recipe, st)):
+                bad(f"{path}.material_keys", f"정적 단계 {rivals}도 같은 값을 찾습니다 — 한 속도 카드로 하려면 그 단계를 지우고, 속도 "
+                                             f"항까지 하려면 앞 단계 확정값으로 {rivals}를 고르세요")
             for sj in range(si):
                 if waves[sj] != waves[si]:
                     continue
@@ -669,7 +773,7 @@ class RecipeCompiler:
             vcases: list[CaseSpec] = []
             vobs: list[ArtifactRef] = []
             for si, set_id in enumerate(v.comparison_sets):
-                members = [c for c in self._project.cases if c.comparison_group == set_id]
+                members = [c for c in project.cases if c.comparison_group == set_id]
                 if not members:
                     bad(f"validation.comparison_sets[{si}]", f"비교 세트 케이스 없음: {set_id}")
                 for c in members:
@@ -700,7 +804,7 @@ class RecipeCompiler:
             fit_tests = list(dict.fromkeys(st.test for st in recipe.stages))
             vcases = []
             vobs = []
-            for c in self._project.cases:
+            for c in project.cases:
                 if c.role != "validation" or c.test_id not in fit_tests or c.case_id in fit_case_ids:
                     continue
                 vpath = f"validation.{c.case_id}"
@@ -752,7 +856,7 @@ class RecipeCompiler:
 
         if basis is not None and mode == "recipe":
             searched = {k for st in recipe.stages for k in st.material_keys}
-            for k in _baseline_out_of_limit(basis, self._project.baseline.as_dict(), materials, searched):
+            for k in _baseline_out_of_limit(basis, project.baseline.as_dict(), materials, searched):
                 warn(f"knowledge.{k}", BASELINE_OUT_OF_LIMIT)
         self.warnings = tuple(warnings)
         if issues:
@@ -766,7 +870,7 @@ class RecipeCompiler:
         return RunPlan(
             mode=mode, recipe_id=recipe.id, recipe_revision=recipe.revision, recipe_sha256=recipe_sha256,
             seed=recipe.seed, profile=profile, package=package, mesh=mesh,  # type: ignore[arg-type]
-            material_model_ref=pi.material_model, baseline=self._project.baseline, units=units,
+            material_model_ref=pi.material_model, baseline=project.baseline, units=units,
             stages=tuple(stages), comparison_sets=tuple(comparison_sets),
             validation_required=validation_required, publish=recipe.publish,
             plugin_refs=tuple(sorted(plugin_refs)), app_build=APP_BUILD, material_modes=modes,

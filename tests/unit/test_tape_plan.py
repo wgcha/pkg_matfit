@@ -234,7 +234,7 @@ def test_other_errors():
     assert path == "load.dt2ms"
     broken = dataclasses.replace(mesh, checks=(*mesh.checks, CheckResult("aspect_ratio", False, 99.0, "<= 20", "")))
     ((path, msg),) = errors_of(deck_issues(asm, broken, ARM, LAW["dcb"], load))
-    assert path == "mesh" and "aspect_ratio" in msg
+    assert path == "mesh" and "종횡비" in msg
     several = deck_issues(asm, broken, ARM, None, TapeLoad(0.0, 0.0, 0.0, 1e-3), 1e-7)
     assert [p for p, _ in errors_of(several)] == ["mesh", "load.end_mm", "load.time_s", "tape.mode"]
 

@@ -21,11 +21,14 @@ from ap_pkg_matfit.application.recipe_library_store import safe_error_text
 from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
 from ap_pkg_matfit.application.tape_recipes import TapeMethod
 from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app
+from ap_pkg_matfit.domain.dupont_spec import default_spec
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import Layer, PackageSpec, tape_package
+from ap_pkg_matfit.domain.geometry import Layer, PackageSpec, frame_package, tape_package
 from ap_pkg_matfit.domain.hashing import content_hash
+from ap_pkg_matfit.domain.opening import Opening
 from ap_pkg_matfit.domain.recipe_library import ValueChange, format_ref
 from ap_pkg_matfit.domain.tape_coupon import default_coupon
+from ap_pkg_matfit.domain.tape_frame import new_frame
 from ap_pkg_matfit.domain.tape_static import TapeStaticJig
 from tests.fixtures.combo_project import PKG_A, PKG_B
 from tests.fixtures.make_project import FakeClock, Sleeper
@@ -1143,3 +1146,38 @@ def test_tape_recipe_goes_through_the_library(pc):
     assert (_state(user, "tape", rid, "dcb"), _state(user, "tape", rid, "enf")) == ("확정", "재확정 필요")   # ENF 값만 바뀌었다
     assert _confirm(user, "tape", rid, "enf") == [app.recipe_links.combo_status("tape", rid, "enf").recipe_hash]
     assert user.recipe_links.service("tape").method(rid).applies_to == COUPONS
+
+
+# ---------------------------------------------------------------- 테이프 고속(단계 28): 시편 + 시험기 + 지그
+
+def test_the_dupont_recipe_goes_through_the_library(pc):
+    """시험기를 골라 불러오기 → 확정 → 구멍을 고쳐 등록 → 다른 프로젝트에서 새 버전으로 바꾸기. 시편 치수와 대상은
+    본문에 실리지 않는다."""
+    kind, rid, frame = "tape_impact", "tape_impact_std", "frame"
+    apps = [pc.project(name) for name in ("p1", "p2")]
+    for a in apps:
+        a.project_service.update_package(frame_package(frame, new_frame()))
+        _load(a, kind, rid, pkgs=(frame,))
+        _confirm(a, kind, rid, frame)
+    app, user = apps
+    lib, svc = app.recipe_library, app.recipe_links.service(kind)
+    assert lib.packages(kind) == (frame,) and lib.uses_rigs(kind) and SID in lib.rig_ids(kind)
+    m = svc.method(rid)
+    assert (m.spec, m.rig.rig_id, m.applies_to) == (default_spec(), SID, (frame,)) and lib.status(kind, rid).state == "same"
+
+    square = replace(m.spec.jig_plate, thickness_mm=6.0, opening=Opening("rect", None, 25.0, 24.0))
+    app.recipe_links.save_method(kind, replace(m, spec=replace(m.spec, jig_plate=square)))
+    st = lib.status(kind, rid)
+    hole = "spec.jig_plate.opening"
+    assert st.state == "changed" and {c.path for c in st.changes} >= {
+        "spec.jig_plate.thickness_mm", f"{hole}.shape", f"{hole}.size_a_mm", f"{hole}.size_b_mm"}
+    _confirm(app, kind, rid, frame)
+    assert _register(app, kind, rid, note="사각 구멍").rev == 2 and lib.status(kind, rid).state == "same"
+    body = json.loads((pc.lib / "test_recipes" / rid / "v0002.json").read_bytes())["body"]
+    assert set(body) == {"rig", "spec", "ids"} and body["spec"]["jig_plate"]["opening"]["shape"] == "rect"
+
+    ulib = user.recipe_library
+    assert ulib.status(kind, rid).newer and ulib.plan_update(kind, rid).affected == (f"{rid}--{frame}",)
+    assert ulib.update(kind, rid).error == "" and ulib.status(kind, rid).state == "same"
+    assert _state(user, kind, rid, frame) == "재확정 필요"
+    assert _confirm(user, kind, rid, frame) == [app.recipe_links.combo_status(kind, rid, frame).recipe_hash]
