@@ -128,6 +128,8 @@ Mock 인코더: 필드를 그대로 JSON에 쓴다. Mock 응답 계산에 cohesi
 
 note에 꼭 적을 것: `coh_g1c`는 두께에 크게 좌우된다(0.13 mm 0.27 → 0.26 mm 1.0 → 1.1 mm 2.0 N/mm). `coh_t0`는 변형률 속도 약 2 /s까지는 거의 일정하고 그 위에서 오른다(기준 속도 `coh_edot_t`의 출발점). **모드 II 파괴 에너지(`coh_g2c`)와 속도 계수는 점착 테이프의 공개 값을 찾지 못해 항목을 두지 않는다** — `coh_s0`의 note에 적는다.
 
+- 2026-12-24 추가: PET·PU 기재 양면 테이프의 모드 I 속도 값(`coh_t1`·`coh_edot_t`·`coh_g1c_inf`·`coh_edot_g1`)과 0.1 mm 정적 값은 새 family `polymer.carrier_tape`에 **추정 항목**으로 넣었다(단계 22 §3.10 — 판정·물리 한계에 쓰지 않음). `polymer.psa`의 출처 확인 값과 위 표는 그대로다.
+
 ## 8. MCP
 
 `material_knowledge`는 family 상세에 `coh_*`를 단위와 함께 내고, `plausibility_check`는 분류된 재료의 `coh_*` 기준값을 판정하고, `material_propose`는 층 모드가 cohesive가 아니면 `coh_*`를 제안하지 않는다(T1의 PKG에는 cohesive 층이 없으므로 제안에 나오지 않는다. 도메인 함수는 모드 "cohesive" 입력에 `COH_BASE`+카탈로그에 있는 `coh_*`를 제안하고, 카탈로그에 값이 없는 필수 항목 이름을 메모에 적는다). 도구 이름·입력 스키마·응답 칸은 그대로 → `TOOLSET_VERSION`·스냅숏 불변. PSA 상세가 7300 B 여유(단계 22 §9.2)를 넘어서 `material_knowledge` 상세의 글만 줄였다: 출처 제목 80자, 별칭 40개(기본 카탈로그의 별칭은 모두 들어간다), DOI가 있는 출처의 주소는 빈 글, 메모에서 되풀이되는 "한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · " 앞머리 뺌, PSA·EDT의 긴 메모를 160자 안으로 다듬음. `untrusted` 안의 별칭·메모·한계 변경 이유·출처 서지가 글자 수나 개수 상한에서 하나라도 잘리면 그 `untrusted.truncated`가 True다(`plausibility_check`도 같다). 본문에 있는 기본 카탈로그 출처 제목은 잘리면 끝의 `…`로만 알린다.
