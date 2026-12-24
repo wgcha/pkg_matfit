@@ -85,7 +85,10 @@ def done(tmp_path):
     _fx, app = make_tape_project(tmp_path, datasets=False)
     for cid, (kind, end) in CASES.items():
         add_measured_dataset(app, cid, end, kind)
-    return app, submit_and_run(app, write_tape_recipe(app.project_root, evaluations=8))
+    rid = submit_and_run(app, write_tape_recipe(app.project_root, evaluations=8))
+    for record in (app.project_root / "runs" / rid).rglob("estimate_check.json"):      # 8번만 풀어 어림값과 다르다는 알림은 여기서 보지 않는다
+        record.unlink()
+    return app, rid
 
 
 def _cards(cards):

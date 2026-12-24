@@ -704,7 +704,9 @@ class ReportRenderer(Protocol):
 
 
 class MatExporter(Protocol):
-    def write(self, approved: "ApprovedMaterialSet", ctx: CardContext, target: WorkspaceRef) -> ArtifactRef: ...
+    def write(self, approved: "ApprovedMaterialSet", ctx: CardContext, target: WorkspaceRef, note: str = "") -> ArtifactRef:
+        """`note` = 카드 파일 머리에 적는 주석 한 줄(영문), ""이면 적지 않는다."""
+        ...
 
 
 class Archiver(Protocol):

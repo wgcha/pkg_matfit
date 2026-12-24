@@ -23,6 +23,8 @@ from typing import Iterator
 from ap_pkg_matfit.application.ports import PROJECT_LOCK_REL
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 
+from .replacing import attempts
+
 RETRY_S = 0.05                   # OS 잠금 재시도 간격
 
 if os.name == "nt":              # pragma: no cover - Windows 전용
@@ -110,7 +112,9 @@ class OsProjectLock:  # ProjectLock
         try:
             tmp.write_text(json.dumps({"pid": os.getpid(), "label": self.label, "since_utc": _now_utc()},
                                       ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, self.holder_file)
+            for attempt in attempts():
+                with attempt:
+                    os.replace(tmp, self.holder_file)
         except OSError:
             try:
                 tmp.unlink()

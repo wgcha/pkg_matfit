@@ -311,7 +311,9 @@ PROJECT_CREATE = ToolSpec(
                        "description": "프로젝트 ID(영문·숫자로 시작, 영문·숫자·_·.·-)"},
         "template_id": {"type": "string", "maxLength": TEMPLATE_ID_MAX,
                         "description": ("템플릿: standard_2stage(굽힘+CHIT 2단계) · bending_3point · chit_impact · tape_static(테이프 "
-                                        "DCB·ENF, 예시 데이터와 확정까지 있어 바로 실행. 솔버 실행 설정은 mock_test로 정해진다)")},
+                                        "DCB·ENF) · tape_static_fast(그 뒤에 듀폰 프레임 고속 단계까지) · tape_fast(듀폰 프레임만, 한 속도 "
+                                        "카드). 테이프 셋은 예시 데이터와 확정까지 있어 바로 실행하고 솔버 실행 설정은 mock_test로 "
+                                        "정해진다")},
         "folder_name": {"type": "string", "maxLength": FOLDER_NAME_MAX,
                         "description": "새 폴더 이름(안 주면 project_id). 없거나 빈 폴더여야 합니다"},
         "name": {"type": "string", "maxLength": NAME_MAX, "description": "표시 이름(안 주면 project_id)"},

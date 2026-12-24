@@ -120,7 +120,7 @@ def test_real_solver_profiles_are_refused(root, monkeypatch):
 
 def test_example_curves_need_the_made_up_mark(root):
     app = _open(root)
-    curves = [replace(c, synthetic=False) for c in pt._tape_curves(pt._TAPE_COUPONS[0][1], 5.0)]    # noqa: SLF001
+    curves = [replace(c, synthetic=False) for c in pt._tape_curves(pt._TAPE_COUPONS[0][1], 5.0, pt._TAPE_BASELINE)]    # noqa: SLF001
     with pytest.raises(MatfitError) as e:
         app.project_service.add_example_curves("dcb_1", curves)
     assert e.value.code == ErrorCode.INVALID_INPUT

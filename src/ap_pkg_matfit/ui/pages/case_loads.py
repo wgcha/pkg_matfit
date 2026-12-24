@@ -750,8 +750,8 @@ class CaseLoadTable(QWidget):
             taken = {c.case_id for c in m0.cases}
             specs = {sp.specimen_id for sp in m0.specimens}
             if src is not None and self._linkable(src):
-                other = self._kind == "tape" and (src.condition_id != cond or self._case_package(src) != p)
-                cid = self.new_id.text().strip() or (self._combo_case_id(key, p, taken) if other
+                other = self._kind in ("tape", "tape_impact") and (src.condition_id != cond or self._case_package(src) != p)
+                cid = self.new_id.text().strip() or (self._combo_case_id(self._kind, key, p, taken) if other
                                                      else next_case_id(src.case_id, taken))
                 link = link_for(src)
                 case = replace(src, case_id=cid, dataset_id=None)
@@ -764,7 +764,7 @@ class CaseLoadTable(QWidget):
                 copied = ""
                 note = self._join_stages(svc, cid, note)
             else:
-                cid = self.new_id.text().strip() or self._combo_case_id(key, p, taken)
+                cid = self.new_id.text().strip() or self._combo_case_id(self._kind, key, p, taken)
                 case = links.case_for_condition(self._kind, cond, cid, svc.specimen_for(p))
                 svc.add_case(case, join_stages=True)
                 added = cid
@@ -785,9 +785,10 @@ class CaseLoadTable(QWidget):
         return cid
 
     @staticmethod
-    def _combo_case_id(key: str, package_id: str, taken: set[str]) -> str:
-        """조건·대상에서 지은 새 케이스 ID(`tape_std_enf`, 있으면 뒤에 번호)."""
-        stem = f"{key}_{package_id}"[:56]
+    def _combo_case_id(kind: str | None, key: str, package_id: str, taken: set[str]) -> str:
+        """조건·대상에서 지은 새 케이스 ID(`tape_std_enf`, 있으면 뒤에 번호). 조건 이름이 긴 테이프 고속 시험은 시편 이름만 쓴다
+        (`dupont`, `dupont_l2`: 표의 좁은 칸에서도 끝의 번호가 보이게. 조건은 옆 칸에 있다)."""
+        stem = package_id[:56] if kind == "tape_impact" else f"{key}_{package_id}"[:56]
         return stem if stem not in taken else next_case_id(stem, taken)
 
     @staticmethod

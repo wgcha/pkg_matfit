@@ -10,6 +10,7 @@
 `test_agent_run_tools`·`test_agent_policy_approval`·`test_agent_e2e_a2`."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import shutil
 from pathlib import Path
@@ -124,6 +125,18 @@ def test_package_get_and_patch(world):
     recs = [r for r in _audit(fx.root) if r["tool"] == "package_patch"]
     assert (recs[0]["phase"], recs[1]["phase"], recs[0]["seq"]) == ("start", "end", recs[1]["seq"])
     assert recs[0]["manifest_hash"] == h0 and recs[1]["manifest_hash_after"] == out["manifest_hash"]
+
+
+def test_package_without_an_id_is_not_saved(world):
+    """예전에 ID ""로 저장된 PKG는 도구로 고쳐 저장하지 않는다(화면에서 ID를 정한다)."""
+    hf, _fx, app = world
+    ps = app.project_service
+    m = ps.load()
+    ps.save(dataclasses.replace(m, packages=(dataclasses.replace(m.packages[0], package_id=""), *m.packages[1:])))
+    h = _hash(app)
+    e = _err(hf.ctx(app, Mode.ASSIST), "package_patch",
+             {"package_id": "", "length_mm": 9.0, "expected_manifest_hash": h})
+    assert e["code"] == "INVALID_INPUT" and _hash(app) == h
 
 
 def test_mode_tiers(world):

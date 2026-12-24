@@ -648,7 +648,7 @@ def _plan_draft(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         if args.get("base_recipe"):
             base = _read_yaml(app, _existing_recipe(app, args["base_recipe"], "base_recipe"), "base_recipe")
         source_of = getattr(getattr(app, "scatter", None), "source_of", None)
-        all_cases = [c for d in drafts for c in (d.cases or PB.fit_cases(m, d.test, source_of))]
+        all_cases = [c for d in drafts for c in (d.cases or PB.fit_cases(m, d.test, source_of, lock_from=d.lock_from))]
         package_id = _plan_package(app, m, list(dict.fromkeys(all_cases)), base)
         rel = PB.agent_recipe_path(recipe_id)
         files = app.project_files
@@ -703,7 +703,8 @@ _STAGE_ITEM = {
         "material_keys": {"type": "string", "maxLength": 1000,
                           "description": "피팅 변수 쉼표 목록(예 \"emc.static_e, die.static_e\", fit_key_options)"},
         "cases": {"type": "string", "maxLength": 2000,
-                  "description": "케이스 ID 쉼표 목록(생략·\"\" = 그 시험의 fit 케이스 전부, 산포 대표 케이스 제외)"},
+                  "description": "케이스 ID 쉼표 목록(생략·\"\" = 그 시험의 fit 케이스, 산포 대표 케이스 제외. 테이프 고속은 "
+                                 "lock_from이 없으면 가장 빠른 속도만, 뒤 단계가 lock_from으로 받는 바탕이면 가장 느린 속도만)"},
         "max_evaluations": {"type": "integer", "minimum": 1, "maximum": MAX_EVALUATIONS,
                             "description": "최대 시도 횟수(생략 = max(12, 변수 수 × 10))"},
         "optimizer": {"type": "string", "maxLength": 80,
@@ -735,7 +736,8 @@ PLAN_DRAFT = ToolSpec(
         "입력에 없고(주면 INVALID_INPUT) 시험 종류 기본 목적함수·합격 기준 세트, 기준 미달 시 멈춤(stop), 내보내기 "
         "manual(수동)을 쓴다 — 바꿔야 하면 request_human_action(kind change_acceptance). 생략 기본: cases = 그 시험의 "
         "fit 케이스, max_evaluations = max(12, 변수 수×10), optimizer = adaptive_lhs@3, PKG = 케이스에 확정된 시험 "
-        "레시피의 PKG. 같은 파일이 있으면 expected_recipe_sha256이 맞아야 덮어쓴다(없으면 CONFLICT recipe_exists, "
+        "레시피의 PKG. 테이프 고속(tape.impact@1)은 lock_from이 없으면 한 속도 카드(속도 항 없음), 속도 항까지는 바탕 단계(정적 시험이나 "
+        "가장 느린 속도) + lock_from이다. 어느 쪽인지는 사용자에게 묻는다. 같은 파일이 있으면 expected_recipe_sha256이 맞아야 덮어쓴다(없으면 CONFLICT recipe_exists, "
         "다르면 recipe_changed). data: recipe_path, recipe_id, revision, created, recipe_sha256, valid, issues, "
         "package_id, stages, estimate, flags(plan_validate와 같은 뜻), manifest_hash(그대로 — 계획 파일은 프로젝트 "
         "파일 밖), project_root. valid=false면 issues를 보고 고쳐 다시 부른다. 실행 요청은 run_submit."))

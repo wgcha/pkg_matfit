@@ -26,7 +26,7 @@ from .ports import (
     CardContext, Clock, ExecutionProfile, JobHandle, JobSpec, JobState, ProjectFiles,
     RawResultRef, SimulationCase, SolverComponents, _cached_mesh_fingerprint,
 )
-from .recipe_links import link_for, snapshots_by_key
+from .recipe_links import link_card_context, link_for, snapshots_by_key
 from .registry import Registry
 
 
@@ -96,7 +96,7 @@ class ModelBuilder:
         link = link_for(case)
         if link is None or not link.builds_model:
             return base
-        return link.card_context(base, self.snapshot_for(case))
+        return link_card_context(link, base, self.snapshot_for(case))
 
     def build(self, case: CaseSpec) -> BuiltModel:
         test: TestDefinition = self._registry.get("test", case.test_id)  # type: ignore[assignment]

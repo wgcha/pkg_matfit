@@ -251,8 +251,10 @@ def _cmd_data_import(args: argparse.Namespace, out: _Out) -> int:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"--qc-values 형식이 맞지 않습니다: {e}") from e
     obs = app.project_service.import_dataset([Path(f) for f in args.files], spec, args.case, BandSpec(),
                                              args.qc_group, qc_values)
-    out.emit({"case_id": args.case, "files": len(args.files), "observation": obs},
-             f"데이터 가져오기 완료: 케이스 {args.case}, 파일 {len(args.files)}개")
+    ps = app.project_service
+    warnings = [*ps.last_data_notes, *([f"하중을 데이터에 맞추지 못했습니다: {ps.last_load_gap}"] if ps.last_load_gap else [])]
+    out.emit({"case_id": args.case, "files": len(args.files), "observation": obs, **({"warnings": warnings} if warnings else {})},
+             [f"데이터 가져오기 완료: 케이스 {args.case}, 파일 {len(args.files)}개", *(f"경고: {w}" for w in warnings)])
     return 0
 
 
@@ -1407,7 +1409,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = leaf(group("recipe-combo", "시험 레시피(방법) × PKG별 확정"), "confirm", _cmd_recipe_combo_confirm,
               "PKG별 확정(→ 조건별 케이스에 확정 모델 반영)")
     sp.add_argument("--kind", required=True, choices=RECIPE_LINKS.kinds(),
-                    help="시험 종류(bend = 굽힘, rig = CHIT, tape = 테이프 정적)")
+                    help="시험 종류(bend = 굽힘, rig = CHIT, tape = 테이프 정적, tape_impact = 테이프 고속)")
     sp.add_argument("method", metavar="METHOD", help="시험 레시피(방법) ID")
     sp.add_argument("--package", action="append", default=None, metavar="P",
                     help="PKG 또는 테이프 시편 ID(여러 번). 없으면 대상 중 확정이 안 된 것")

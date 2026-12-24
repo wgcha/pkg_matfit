@@ -1,4 +1,5 @@
-"""테이프 정적 시험 탭(`TapePanel`, 계약 stage27c-tape-tab.md §7): 테이프 시편(DCB·ENF)의 시험 레시피.
+"""테이프 정적 시험 탭(`TapePanel`, 계약 stage27c-tape-tab.md §7): 테이프 시편(DCB·ENF)의 시험 레시피. 테이프 고속 시험 탭
+(`TapeImpactPanel`)과 함께 쓰는 흐름 `SpecimenFlow`도 여기 있다.
 
 하위 탭: 지그·치수(`TapeJigEditor`) → 케이스별 하중 → 대상 시편 → 시편별 확정 현황. 방법 고르기·저장·미리보기·확정 흐름은
 3점굽힘과 같은 `method_flow.MethodFlow`이고 여기는 테이프에만 있는 것(지그 폼·도식·옆면, 시편이 없을 때의 안내)만 둔다.
@@ -14,12 +15,10 @@ from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
 
 from ap_pkg_matfit.application.tape_recipes import TapeMethod, missing_arm_text
 from ap_pkg_matfit.domain.errors import MatfitError
-from ap_pkg_matfit.domain.geometry import is_tape
 from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui.pages.combo_tabs import ComboLinkState
 from ap_pkg_matfit.ui.pages.method_flow import MethodFlow, ModelEntry
 from ap_pkg_matfit.ui.pages.recipe_library_actions import RecipeLibraryActions
-from ap_pkg_matfit.ui.pages.recipe_steps import TODO
 from ap_pkg_matfit.ui.pages.tape_jig_editor import TapeJigEditor
 from ap_pkg_matfit.ui.pages.test_panel import PanelContext, TestPanelFrame, say
 from ap_pkg_matfit.ui.tape_jig_diagram import TapeJigDiagram
@@ -50,80 +49,52 @@ FIXES: Mapping[str, tuple[str | None, str | None, str]] = {
 _FIELD_OF = {"friction": "friction_static"}
 
 
-class TapePanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame):
-    """방법·대상 시험 탭(테이프 정적)."""
-    noun = "시편"
-    applies_empty = EMPTY_TEXT
-    form_fields = ("jig",)
-    check_labels = CHECK_LABELS
-    fixes = FIXES
+class SpecimenFlow(MethodFlow):
+    """테이프 시편을 시험하는 두 화면(정적·고속)이 함께 쓰는 흐름: `MethodFlow`에 만들지 못한 시편의 고칠 칸, 고친 뒤 지난 오류
+    내리기, 지그 폼과 변수 도식을 더했다.
 
-    def __init__(self, ctx: PanelContext, parent: QWidget | None = None) -> None:
-        super().__init__(ctx.label or "시험", DESCRIPTION, parent, titles=cm.step_titles(self.noun))
-        self.init_flow(ctx)
+    패널은 `init_flow` → `add_form_tab(지그 폼)` → `add_flow_tabs` 순서로 부르고 아래를 채운다. 지그 폼에는 `MethodFlow`가 쓰는 것에
+    더해 `values`(칸 이름 → 값)·`key_of`(칸 → 이름)·`focus_key`(이름 → 초점)가 있다."""
+    design_kinds: tuple[str, ...] = ()        # 이 시험이 쓰는 시편 종류(`coupon_editor.KINDS`). 시편이 없으면 첫 종류를 연다
+    form_paths = ""                           # 값 오류 경로의 앞부분: 지그 폼의 칸
+    specimen_paths = ""                       # 값 오류 경로의 앞부분: 시편의 칸
+
+    def init_flow(self, ctx: PanelContext) -> None:
+        super().init_flow(ctx)
         self._bad_values: dict[tuple[str, str], tuple[str, str]] = {}      # (방법, 시편) → 미리보기를 막은 값의 (경로, 글)
-        self.new_btn.setToolTip("새 시험 레시피(처음 지그 값, 테이프 시편 전부 적용)를 만듭니다.")
-        self.issue_field_btn.setToolTip("이 실패를 고칠 입력 칸(지그·치수 또는 시편 설계 탭)으로 이동합니다.")
-        self.generate_btn.setToolTip("시편·지그 편집을 저장하고 대상 시편마다 메쉬를 만들어 검사합니다(덱은 만들지 않습니다).")
 
-        self.method_editor = TapeJigEditor()
+    def add_form_tab(self, form: QWidget) -> None:
+        """'지그·치수' 탭에 지그 폼을 스크롤 칸으로 넣는다."""
+        self.method_editor = form
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QScrollArea.NoFrame)
-        self.scroll.setWidget(self.method_editor)
+        self.scroll.setWidget(form)
         tab = QWidget()
         lay = QVBoxLayout(tab)
         lay.setContentsMargins(0, 8, 0, 0)
         lay.addWidget(self.scroll, 1)
         self.add_tab("jig", tab)
-        self.add_flow_tabs()
-        self.loads.hint.setText(LOAD_HINT)
-        self.loads.table.setColumnHidden(self.loads.col["mass"], True)     # 충격체가 없다. 그 폭을 시편 이름과 속도에 쓴다
-        self.loads.table.set_caps(LOAD_CAPS)
-        for key in ("velocity", "mass"):                                    # 자동 계산하거나 쓰지 않는 값은 한꺼번에 바꿀 수 없다
-            self.loads.bulk_key.removeItem(self.loads.bulk_key.findData(key))
+
+    def add_flow_tabs(self) -> None:
+        super().add_flow_tabs()
         self.loads.new_cond.set_hint("새 하중 케이스의 시험 레시피")
         self.loads.add_btn.setToolTip("고른 행의 케이스(시험 레시피·시편)를 복사해 새 하중 케이스를 만듭니다. 시험 데이터는 비어 "
                                       "있으니 3. 시험 케이스·데이터에서 할당하세요. 표가 비었으면 기본 하중으로 만듭니다.")
-        self.load_save_btn.setToolTip("바꾼 종료 시간·Time step만 케이스에 저장합니다(시험 레시피와 무관, 다시 확정 불필요).")
-
-        self.side_canvas, self.side_fig = make_canvas(6, 3)
-        draw_side(self.side_fig, None)
-        self.set_side_view(self.side_canvas, "옆면")
-        self.set_diagram(TapeJigDiagram())
-        self.setMinimumHeight(PANEL_MIN_HEIGHT)
         self.method_editor.edited.connect(self.refresh_diagram)
         self.loads.edited.connect(self._clear_load_error)           # 저장할 때 다시 검사한다
-        self.start_flow()
 
-    def after_read(self) -> None:
-        self.loads.hint.setText("\n".join([*self._load_gaps(), LOAD_HINT]))
+    # ================================================================ 화면마다 채우는 것
+    def preview_summary(self, preview: Any) -> dict[str, Any]:
+        """만든 미리보기에서 화면이 그릴 때 더 쓸 것(배경 스레드에서 부른다)."""
+        raise NotImplementedError
 
-    def _load_gaps(self) -> list[str]:
-        """데이터가 있는데 판의 재료 값이 비어 하중을 맞추지 못하는 케이스의 안내(재료마다 한 줄)."""
-        try:
-            m = self._app.project_service.load()
-        except MatfitError:
-            return []
-        arm_of = {p.package_id: p.tape.arm_material for p in m.packages if p.tape is not None}
-        arms = {sp.specimen_id: arm_of[sp.package_id] for sp in m.specimens if sp.package_id in arm_of}
-        waiting: dict[str, list[str]] = {}
-        for c in m.cases:
-            if c.dataset_id and c.specimen_id in arms:
-                waiting.setdefault(arms[c.specimen_id], []).append(c.case_id)
-        values = m.baseline.as_dict()
-        return [f"⚠ {why}. 그때까지 {', '.join(ids)}의 하중은 데이터에 맞추지 못하고 지금 값 그대로입니다."
-                for arm, ids in waiting.items() if (why := missing_arm_text(values, arm))]
+    def field_of(self, path: str) -> str:
+        """값 오류의 경로(`form_paths` 뒤) → 폼의 칸 이름."""
+        return path
 
-    # ================================================================ 대상·새 방법·미리보기 모델
-    def takes(self, package: Any) -> bool:
-        return is_tape(package)
-
-    def default_method(self, method_id: str) -> TapeMethod:
-        """처음 지그 값, 테이프 시편 전부 적용."""
-        return self.svc.new_method(method_id, self.valid_targets(method_id, self._packages))
-
-    def preview_builder(self, method: TapeMethod) -> Callable[[Any, str], tuple[Any, dict[str, Any]]]:
+    # ================================================================ 미리보기 모델
+    def preview_builder(self, method: Any) -> Callable[[Any, str], tuple[Any, dict[str, Any]]]:
         generate, bad = self.svc.generate, self._bad_values
 
         def build(package: Any, _key: str) -> tuple[Any, dict[str, Any]]:
@@ -137,40 +108,45 @@ class TapePanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame
                 raise
             q = p.mesh.quality
             return SimpleNamespace(model_id=pid, mesh=p.mesh), {
-                "assembly": p.assembly, "title": f"옆면 · {pid}",
+                **self.preview_summary(p),
                 "quality": {"n_nodes": q.n_nodes, "n_elements": q.n_elements,
                             "min_scaled_jacobian": q.min_scaled_jacobian, "max_aspect_ratio": q.max_aspect_ratio}}
         return build
 
-    def draw_side(self, summary: dict[str, Any] | None) -> None:
-        draw_side(self.side_fig, summary)
-        self.side_canvas.draw_idle()
-
     def show_model(self, idx: int) -> None:
         super().show_model(idx)
         if 0 <= idx < len(self._shown):
-            made = self._shown[idx].summary is not None
-            self.viewer.info.setWordWrap(not made)          # 값 오류 글은 길다: 옆의 조작 안내를 밀어내지 않게
-            if made:
-                self.view_title.setText(f"{self.view_title.text()} · 폭의 절반")
+            self.viewer.info.setWordWrap(self._shown[idx].summary is None)     # 값 오류 글은 길다: 옆의 조작 안내를 밀어내지 않게
 
     # ---- 값이 틀려 모델을 만들지 못했을 때도 고칠 칸으로 보낸다
     def pick_fixes(self) -> None:
         path, text = self._bad_values.get((self.method_id or "", self.shown_package), ("", ""))
-        self.fixes = dict(FIXES)
-        if path.startswith("jig."):
-            key = path.removeprefix("jig.")
-            self.fixes["__error__"] = ("jig", _FIELD_OF.get(key, key), text)
-        elif path.startswith("coupon."):
+        self.fixes = dict(type(self).fixes)
+        if path.startswith(self.form_paths):
+            self.fixes["__error__"] = ("jig", self.field_of(path.removeprefix(self.form_paths)), text)
+        elif path.startswith(self.specimen_paths):
             self.fixes["__error__"] = ("pkg", None, text)
+
+    def save_blocked(self, error: MatfitError) -> None:
+        """저장을 막은 지그·시험기 값도 미리보기 실패처럼 실패 목록과 [고칠 칸으로]에 보인다(고치면 `_drop_fixed_failures`가 내린다)."""
+        method, pkgs = self._current_method(), {p.package_id: p for p in self._packages}
+        path, text = (str(error.issues[0].path), error.issues[0].message) if error.issues else ("", "")
+        targets = [p for p in method.applies_to if p in pkgs] if method is not None else []
+        if not targets or not path.startswith((self.form_paths, "rig.")):
+            return
+        for pid in targets:
+            key, failed = (method.method_id, pid), cm.ConditionPreview("", (), text)
+            self._bad_values[key] = path, text
+            self._models[key] = [ModelEntry(pid, "", failed)]
+            self._previews[key] = cm.PackagePreview(pid, (failed,), cm.change_key(method, pkgs[pid]))
+        self._fill_applies()
+        self.show_package(self._shown_pkg if self._shown_pkg in targets else targets[0])
+        self.refresh_steps()
 
     def focus_field(self, tab: str, key: str | None, entry: ModelEntry) -> None:
         w = self.method_editor.focus_key(key or "")
         if w is not None:
             self.scroll.ensureWidgetVisible(w)
-
-    def library_dirty(self) -> bool:
-        return self.method_editor.dirty                 # 하중 편집은 시험 레시피 값이 아니다
 
     @property
     def shown_package(self) -> str:
@@ -202,15 +178,9 @@ class TapePanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame
         if self.load_message.property("tone") == "danger":
             say(self.load_message, "")
 
-    # ================================================================ 시편이 없을 때: ②가 시편 설계 탭으로 보낸다
     def refresh_steps(self) -> None:
         self._drop_fixed_failures()
         super().refresh_steps()
-        if self.method() is not None and not self._packages:
-            self.steps.set(1, TODO, f"{self.noun} 없음", "시편 설계 탭에서 DCB나 ENF 시편을 만드세요")
-
-    def needs_design(self) -> bool:
-        return not self._packages or super().needs_design()
 
     # ================================================================ 변수 도식
     def diagram_key(self, widget: QWidget) -> str | None:
@@ -221,4 +191,84 @@ class TapePanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame
             self.diagram.set_values(self.method_editor.values())
 
 
-__all__ = ["CHECK_LABELS", "DESCRIPTION", "EMPTY_TEXT", "FIXES", "LOAD_HINT", "TapePanel"]
+class TapePanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPanelFrame):
+    """방법·대상 시험 탭(테이프 정적)."""
+    noun = "시편"
+    applies_empty = EMPTY_TEXT
+    design_hint = "시편 설계 탭에서 DCB나 ENF 시편을 만드세요"
+    design_kinds = ("dcb", "enf")
+    form_fields = ("jig",)
+    form_paths, specimen_paths = "jig.", "coupon."
+    check_labels = CHECK_LABELS
+    fixes = FIXES
+
+    def __init__(self, ctx: PanelContext, parent: QWidget | None = None) -> None:
+        super().__init__(ctx.label or "시험", DESCRIPTION, parent, titles=cm.step_titles(self.noun))
+        self.init_flow(ctx)
+        self.new_btn.setToolTip("새 시험 레시피(처음 지그 값, 테이프 시편 전부 적용)를 만듭니다.")
+        self.issue_field_btn.setToolTip("이 실패를 고칠 입력 칸(지그·치수 또는 시편 설계 탭)으로 이동합니다.")
+        self.generate_btn.setToolTip("시편·지그 편집을 저장하고 대상 시편마다 메쉬를 만들어 검사합니다(덱은 만들지 않습니다).")
+
+        self.add_form_tab(TapeJigEditor())
+        self.add_flow_tabs()
+        self.loads.hint.setText(LOAD_HINT)
+        self.loads.table.setColumnHidden(self.loads.col["mass"], True)     # 충격체가 없다. 그 폭을 시편 이름과 속도에 쓴다
+        self.loads.table.set_caps(LOAD_CAPS)
+        for key in ("velocity", "mass"):                                    # 자동 계산하거나 쓰지 않는 값은 한꺼번에 바꿀 수 없다
+            self.loads.bulk_key.removeItem(self.loads.bulk_key.findData(key))
+        self.load_save_btn.setToolTip("바꾼 종료 시간·Time step만 케이스에 저장합니다(시험 레시피와 무관, 다시 확정 불필요).")
+
+        self.side_canvas, self.side_fig = make_canvas(6, 3)
+        draw_side(self.side_fig, None)
+        self.set_side_view(self.side_canvas, "옆면")
+        self.set_diagram(TapeJigDiagram())
+        self.setMinimumHeight(PANEL_MIN_HEIGHT)
+        self.start_flow()
+
+    def after_read(self) -> None:
+        self.loads.hint.setText("\n".join([*self._load_gaps(), LOAD_HINT]))
+
+    def _load_gaps(self) -> list[str]:
+        """데이터가 있는데 판의 재료 값이 비어 하중을 맞추지 못하는 케이스의 안내(재료마다 한 줄)."""
+        try:
+            m = self._app.project_service.load()
+        except MatfitError:
+            return []
+        arm_of = {p.package_id: p.tape.arm_material for p in m.packages if p.tape is not None}
+        arms = {sp.specimen_id: arm_of[sp.package_id] for sp in m.specimens if sp.package_id in arm_of}
+        waiting: dict[str, list[str]] = {}
+        for c in m.cases:
+            if c.dataset_id and c.specimen_id in arms:
+                waiting.setdefault(arms[c.specimen_id], []).append(c.case_id)
+        values = m.baseline.as_dict()
+        return [f"⚠ {why}. 그때까지 {', '.join(ids)}의 하중은 데이터에 맞추지 못하고 지금 값 그대로입니다."
+                for arm, ids in waiting.items() if (why := missing_arm_text(values, arm))]
+
+    # ================================================================ 대상·새 방법·미리보기 모델
+    def takes(self, package: Any) -> bool:
+        return getattr(package, "tape", None) is not None        # 듀폰 프레임 시편은 테이프 고속 화면이 다룬다
+
+    def default_method(self, method_id: str) -> TapeMethod:
+        """처음 지그 값, 테이프 시편 전부 적용."""
+        return self.svc.new_method(method_id, self.valid_targets(method_id, self._packages))
+
+    def preview_summary(self, preview: Any) -> dict[str, Any]:
+        return {"assembly": preview.assembly, "title": f"옆면 · {preview.package.package_id}"}
+
+    def field_of(self, path: str) -> str:
+        return _FIELD_OF.get(path, path)
+
+    def draw_side(self, summary: dict[str, Any] | None) -> None:
+        draw_side(self.side_fig, summary)
+        self.side_canvas.draw_idle()
+
+    def show_model(self, idx: int) -> None:
+        super().show_model(idx)
+        if 0 <= idx < len(self._shown) and self._shown[idx].summary is not None:
+            self.view_title.setText(f"{self.view_title.text()} · 폭의 절반")
+
+    def library_dirty(self) -> bool:
+        return self.method_editor.dirty                 # 하중 편집은 시험 레시피 값이 아니다
+
+
+__all__ = ["CHECK_LABELS", "DESCRIPTION", "EMPTY_TEXT", "FIXES", "LOAD_HINT", "SpecimenFlow", "TapePanel"]

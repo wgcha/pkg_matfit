@@ -42,7 +42,7 @@ def read(path: Path) -> dict:
 @pytest.fixture(scope="module")
 def done(registered, tmp_path_factory):  # noqa: ANN001, ANN201
     """`imp_a`(속도 항 없이 만든 데이터)로 정적 값, `imp_b`로 속도 계수를 찾고 `imp_check`로 검증한 뒤 발행한 실행 하나.
-    탐색 범위는 참값의 0.9 ~ 1.1배(적은 평가로 합격 기준을 넘게)."""
+    컴파일러가 `imp_a`의 테이프 속도를 기준 속도로 쓰므로 나머지 데이터도 그 기준 속도로 만든다. 탐색 범위는 참값의 0.9 ~ 1.1배(적은 평가로 합격 기준을 넘게)."""
     base = tmp_path_factory.mktemp("impact_run")
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("APPDATA", str(base / "_appdata"))
@@ -50,11 +50,14 @@ def done(registered, tmp_path_factory):  # noqa: ANN001, ANN201
         fx, app = make_impact_project(base)
         ps, links = app.project_service, app.recipe_links
         add_measured_dataset(app, "imp_a", measured(*CASES["imp_a"], rated=False))
+        rates = TAPE_IMPACT_LINK.base_rates(links.env(), [ps.load().case("imp_a")])
+        assert set(rates) == {"tape.coh_edot_t", "tape.coh_edot_g1"}
+        add_measured_dataset(app, "imp_b", measured(*CASES["imp_b"], values=rates))
         case = links.case_for_condition(TAPE_IMPACT_LINK.kind, METHOD, CHECK, f"spec_{FRAME_A}")
         slow = tuple({**dict(case.load), "velocity": CHECK_VELOCITY}.items())
         ps.add_case(replace(case, role="validation", load=slow), join_stages=False)
         links.autolink_new_case(CHECK)
-        add_measured_dataset(app, CHECK, measured(FRAME_A, CHECK_VELOCITY))
+        add_measured_dataset(app, CHECK, measured(FRAME_A, CHECK_VELOCITY, values=rates))
         ps.apply_auto_end_time(CHECK)
         ps.update_baseline({k: 1.05 * BASELINE[k] for k in KEYS})
         ps.set_search_bounds([(k, 0.9 * BASELINE[k], 1.1 * BASELINE[k]) for k in KEYS])

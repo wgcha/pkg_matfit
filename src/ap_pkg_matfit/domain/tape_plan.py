@@ -12,6 +12,7 @@ import numpy as np
 
 from .cohesive import CohesiveLaw, ModeLaw
 from .errors import ErrorCode, Issue, MatfitError
+from .labels import MESH_CHECK_KO, label
 from .mesh import MeshResult, _index_elements
 from .tape_beam import BeamCase, beam_curve, support_length
 from .tape_static import ARM_ELEMENTS_RANGE, TapeAssembly
@@ -251,7 +252,7 @@ def deck_issues(asm: TapeAssembly, mesh: MeshResult, arm: ArmElastic, law: Cohes
     def bad(path: str, msg: str) -> None:
         errors.append(Issue(ErrorCode.INVALID_INPUT, path, msg))
 
-    failed = [c.name for c in mesh.checks if not c.passed]
+    failed = [label(MESH_CHECK_KO, c.name) for c in mesh.checks if not c.passed]
     if failed:
         bad("mesh", f"메쉬 검사를 통과하지 못했습니다({', '.join(failed)}) — 요소 크기나 치수를 고치세요")
     if not (math.isfinite(load.end_mm) and load.end_mm > 0):

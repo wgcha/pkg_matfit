@@ -820,6 +820,41 @@
       "maxLength": 64,
       "type": "string"
      },
+     "frame": {
+      "additionalProperties": false,
+      "properties": {
+       "panel_a_mm": {
+        "type": "number"
+       },
+       "panel_b_mm": {
+        "type": "number"
+       },
+       "panel_material": {
+        "maxLength": 32,
+        "type": "string"
+       },
+       "panel_thickness_mm": {
+        "type": "number"
+       },
+       "tape_a_mm": {
+        "type": "number"
+       },
+       "tape_b_mm": {
+        "type": "number"
+       },
+       "tape_material": {
+        "maxLength": 32,
+        "type": "string"
+       },
+       "tape_thickness_mm": {
+        "type": "number"
+       },
+       "tape_width_mm": {
+        "type": "number"
+       }
+      },
+      "type": "object"
+     },
      "layers": {
       "items": {
        "additionalProperties": false,
@@ -1867,5 +1902,5 @@
    "tier": "R2"
   }
  },
- "toolset_version": "0.11.0"
+ "toolset_version": "0.12.0"
 }
