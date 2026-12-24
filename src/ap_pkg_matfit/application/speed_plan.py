@@ -25,7 +25,7 @@ RATES = "rates"                        # `SpeedChoice.key`: 속도 항까지
 BASE_LOCK = "static_properties"        # 바탕 단계에 넘길 값 이름이 없을 때 채우는 이름
 NEED_SPEEDS = "속도가 다른 시험 곡선이 2개 이상 있어야 고를 수 있습니다"
 
-SourceOf = Callable[[str], "str | None"]              # 보통 `ScatterService.source_of`
+SourceOf = Callable[[str], str | None]              # 보통 `ScatterService.source_of`
 # (시험, 케이스, 단계의 속도 구분) → 새 단계. 피팅 변수는 그 구분에서 찾을 수 있는 `TestKind.fit_keys`, 나머지는 시험 종류의 기본값이다
 NewRow = Callable[[str, tuple[str, ...], Literal["static", "dynamic"]], "StageRow"]
 
@@ -50,7 +50,7 @@ class SpeedChoice:
 
 # ---------------------------------------------------------------- 케이스 → 속도 묶음
 
-def fitting_cases(cases: Iterable["CaseSpec"], test: str, source_of: SourceOf | None = None) -> tuple["CaseSpec", ...]:
+def fitting_cases(cases: Iterable[CaseSpec], test: str, source_of: SourceOf | None = None) -> tuple[CaseSpec, ...]:
     """그 시험의 피팅 역할 케이스(받은 순서). 산포 대표 케이스(`<케이스>_pNN`)는 뺀다."""
     cases = tuple(cases)
     ids = [c.case_id for c in cases]
@@ -58,11 +58,11 @@ def fitting_cases(cases: Iterable["CaseSpec"], test: str, source_of: SourceOf | 
                  and representative_tag(c.case_id, ids, source_of) is None)
 
 
-def speed_groups(cases: Iterable["CaseSpec"], test: str, source_of: SourceOf | None = None) -> tuple[SpeedGroup, ...]:
+def speed_groups(cases: Iterable[CaseSpec], test: str, source_of: SourceOf | None = None) -> tuple[SpeedGroup, ...]:
     """피팅 케이스를 하중의 속도로 묶은 것(느린 것부터). 속도가 없는 케이스는 뺀다."""
     own = fitting_cases(cases, test, source_of)
     speed = {c.case_id: dict(c.load).get("velocity", 0.0) for c in own}
-    found: list[list["CaseSpec"]] = []
+    found: list[list[CaseSpec]] = []
     for c in sorted((c for c in own if speed[c.case_id] > 0), key=lambda c: speed[c.case_id]):
         if found and speed[c.case_id] <= SAME_SPEED * speed[found[-1][0].case_id]:
             found[-1].append(c)
@@ -111,13 +111,13 @@ def speed_choices(manifest: Any, test: str, source_of: SourceOf | None = None) -
             SpeedChoice(RATES, "속도 항까지" + (f" · {speeds_text(shown)}" if shown else ""), ok, "" if ok else NEED_SPEEDS, None))
 
 
-def _finds(row: "StageRow", kind: TestKind) -> bool:
+def _finds(row: StageRow, kind: TestKind) -> bool:
     """이 시험이 정하는 값을 찾는 단계인가(변수를 아직 고르지 않은 단계도 그렇다고 본다)."""
     names = {name for part in kind.fit_keys for name in part}
     return not row.material_keys or any(k.partition(".")[2] in names for k in row.material_keys)
 
 
-def current_choice(rows: Sequence["StageRow"], manifest: Any, test: str, source_of: SourceOf | None = None) -> SpeedChoice | None:
+def current_choice(rows: Sequence[StageRow], manifest: Any, test: str, source_of: SourceOf | None = None) -> SpeedChoice | None:
     """계획의 단계에서 읽은 지금 고른 것. 여러 속도를 한 단계에 섞었거나, 확정값을 잇지 않은 채 같은 값을 찾는 단계가 더 있으면
     None(직접 고름)."""
     kind, choices = TEST_KINDS.require(test), speed_choices(manifest, test, source_of)
@@ -131,9 +131,9 @@ def current_choice(rows: Sequence["StageRow"], manifest: Any, test: str, source_
 
 # ---------------------------------------------------------------- 고르기 → 단계
 
-def choose_speed(rows: Sequence["StageRow"], choice: SpeedChoice, manifest: Any, test: str, new_row: NewRow,
-                 removed: Sequence["StageRow"] = (), source_of: SourceOf | None = None,
-                 ) -> tuple[tuple["StageRow", ...], tuple["StageRow", ...], str]:
+def choose_speed(rows: Sequence[StageRow], choice: SpeedChoice, manifest: Any, test: str, new_row: NewRow,
+                 removed: Sequence[StageRow] = (), source_of: SourceOf | None = None,
+                 ) -> tuple[tuple[StageRow, ...], tuple[StageRow, ...], str]:
     """고른 것에 맞춘 (단계들, 계획에서 빼 두어 되돌릴 수 있는 단계들, 안내 글). `rows`에는 이 시험의 단계가 하나는 있어야 하고
     그 가운데 마지막 단계가 남는다(ID·시도 횟수·합격 기준 유지). `removed` = 앞서 빼 둔 단계."""
     kind = TEST_KINDS.require(test)
@@ -146,8 +146,8 @@ def choose_speed(rows: Sequence["StageRow"], choice: SpeedChoice, manifest: Any,
     return (replace(out[0], parallel=False), *out[1:]), tuple(held), note           # 첫 단계는 앞 단계와 동시에 돌 수 없다
 
 
-def _one_speed(rows: Sequence["StageRow"], at: int, group: SpeedGroup, kind: TestKind, new_row: NewRow,
-               removed: Sequence["StageRow"]) -> tuple[list["StageRow"], Sequence["StageRow"], str]:
+def _one_speed(rows: Sequence[StageRow], at: int, group: SpeedGroup, kind: TestKind, new_row: NewRow,
+               removed: Sequence[StageRow]) -> tuple[list[StageRow], Sequence[StageRow], str]:
     """이 시험의 단계 하나와 한 묶음의 케이스만 남긴다. 같은 값을 찾는 정적 단계도 뺀다(속도가 다른 값이 섞인다)."""
     out: list[StageRow] = []
     gone: list[StageRow] = []
@@ -163,9 +163,9 @@ def _one_speed(rows: Sequence["StageRow"], at: int, group: SpeedGroup, kind: Tes
     return out, (*removed, *gone), note
 
 
-def _with_rates(rows: Sequence["StageRow"], at: int, used: Sequence[SpeedGroup], kind: TestKind, new_row: NewRow,
-                removed: Sequence["StageRow"], static: "tuple[str, tuple[str, ...]] | None",
-                ) -> tuple[list["StageRow"], Sequence["StageRow"], str]:
+def _with_rates(rows: Sequence[StageRow], at: int, used: Sequence[SpeedGroup], kind: TestKind, new_row: NewRow,
+                removed: Sequence[StageRow], static: tuple[str, tuple[str, ...]] | None,
+                ) -> tuple[list[StageRow], Sequence[StageRow], str]:
     """바탕 단계를 앞에 두고 그 확정값을 받게 한다. 바탕: 계획에 있는 단계 → 빼 둔 단계 → 불러온 계획이 받던 확정값 파일 → 정적
     시험(`static` = (시험, 케이스))의 새 단계 → 가장 느린 속도의 새 단계."""
     before, stage, after = list(rows[:at]), rows[at], list(rows[at + 1:])
@@ -202,21 +202,21 @@ def _with_rates(rows: Sequence["StageRow"], at: int, used: Sequence[SpeedGroup],
     return [*before, _with_keys(stage, "dynamic", new_row), *after], removed, note
 
 
-def _base_of(rows: Iterable["StageRow"], kind: TestKind, slow: bool) -> "StageRow | None":
+def _base_of(rows: Iterable[StageRow], kind: TestKind, slow: bool) -> StageRow | None:
     """속도 항의 바탕이 될 마지막 단계: 같은 계열의 정적 단계, 없고 `slow`면 확정값을 받지 않는 이 시험의 단계."""
     own = [r for r in rows if _finds(r, kind)]
     static = [r for r in own if _is_static_kin(r.test, kind)]
     return next(reversed(static or [r for r in own if slow and r.test == kind.test_id and not r.lock_from]), None)
 
 
-def _with_keys(row: "StageRow", role: Literal["static", "dynamic"], new_row: NewRow) -> "StageRow":
+def _with_keys(row: StageRow, role: Literal["static", "dynamic"], new_row: NewRow) -> StageRow:
     """변수를 그 구분의 기본값으로. 시도 횟수는 변수가 비어 있던 단계만 새로 정한다."""
     fresh = new_row(row.test, row.cases, role)
     return replace(row, material_keys=fresh.material_keys or row.material_keys,
                    max_evaluations=row.max_evaluations if row.material_keys else fresh.max_evaluations)
 
 
-def _names(rows: Sequence["StageRow"], kind: TestKind) -> str:
+def _names(rows: Sequence[StageRow], kind: TestKind) -> str:
     word = "정적 단계" if all(_is_static_kin(r.test, kind) for r in rows) else "단계"
     return f"{word} {', '.join(r.stage_id for r in rows)}"
 
