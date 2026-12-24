@@ -165,3 +165,16 @@ def test_solder_single_speed_card_is_cautioned_not_blocked(value, grade):
     basis = C.basis_from(CAT, [C.MaterialFamily("m", SOLDER)], SPECS)
     v = check(basis, {"m.sigma_y": value}, scope_materials=["m"], units={"sigma_y": "MPa"})
     assert v.key_grades().get("m.sigma_y", Grade.OK) == grade
+
+
+@pytest.mark.parametrize("fid", [EMC, AL, SUS, SOLDER])
+def test_compression_values_are_identifiable_only_by_compression_tests(fid):
+    """단계 29 C3b: 압축 시험으로 정해지는 값(σy·Etan·속도 항)을 적는다. EMC는 경화 기울기 항목이 없어 etan 줄이 없다. 자동 층 카드
+    종류(`models`)는 그대로다."""
+    fam = CAT.family(fid)
+    both = ("compression.impact@1", "compression.static@1")
+    want = {"sigma_y": both, "etan": both, "cs_c": ("compression.impact@1",), "cs_p": ("compression.impact@1",)}
+    if fid == EMC:
+        del want["etan"]
+    assert {p: tuple(sorted(t)) for p, t in fam.identifiable_by} == want
+    assert not any(t.startswith("compression.") for m in fam.models for t in m.tests)
