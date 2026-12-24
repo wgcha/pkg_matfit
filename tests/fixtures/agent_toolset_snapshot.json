@@ -140,6 +140,9 @@
       "maxLength": 20,
       "type": "string"
      },
+     "mass_g": {
+      "type": "number"
+     },
      "package_id": {
       "maxLength": 80,
       "type": "string"
@@ -151,6 +154,13 @@
        "validation"
       ],
       "type": "string"
+     },
+     "test": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "velocity_mm_s": {
+      "type": "number"
      }
     },
     "required": [
@@ -493,8 +503,13 @@
      "role": {
       "enum": [
        "static",
-       "dynamic"
+       "dynamic",
+       "joint"
       ],
+      "type": "string"
+     },
+     "test": {
+      "maxLength": 80,
       "type": "string"
      }
     },
@@ -815,6 +830,39 @@
       },
       "maxItems": 20,
       "type": "array"
+     },
+     "compression": {
+      "additionalProperties": false,
+      "properties": {
+       "diameter_mm": {
+        "type": "number"
+       },
+       "height_mm": {
+        "type": "number"
+       },
+       "length_mm": {
+        "type": "number"
+       },
+       "material": {
+        "maxLength": 32,
+        "type": "string"
+       },
+       "shape": {
+        "enum": [
+         "cylinder",
+         "box",
+         "frustum"
+        ],
+        "type": "string"
+       },
+       "top_diameter_mm": {
+        "type": "number"
+       },
+       "width_mm": {
+        "type": "number"
+       }
+      },
+      "type": "object"
      },
      "expected_manifest_hash": {
       "maxLength": 64,
@@ -1902,5 +1950,5 @@
    "tier": "R2"
   }
  },
- "toolset_version": "0.12.0"
+ "toolset_version": "0.13.0"
 }

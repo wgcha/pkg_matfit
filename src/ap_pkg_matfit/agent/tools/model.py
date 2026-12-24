@@ -3,7 +3,9 @@
 - 읽기(R0): `package_get`(PKG 형상·층·블록·조합 상태), `model_preview`(방법 × PKG 모델 미리보기 — 메쉬 검사 실패는 오류가
   아니라 `ok: false`, 파일 쓰기 없음), `combo_status`(조합 표·방법·재확정이 필요한 케이스, core).
 - 시험 레시피 값(단계 27 T2-2, since 0.9.0): `method_get`(R0)·`method_patch`(R1), 하중 케이스 만들기 `case_add`(R1).
-  종류마다 다른 것은 `application/method_fields.METHOD_RULES`에만 있다(여기에는 종류 이름이 없다).
+  종류마다 다른 것은 `application/method_fields.METHOD_RULES`에만 있다(여기에는 종류 이름이 없다). 케이스마다 시험 방식을
+  고르는 연결(압축: 준정적·충격, `RecipeLink.per_case_test`)은 `case_add`의 `test`로 고른다(단계 29 C3b, 0.13.0).
+- 압축 시편(단계 29 C3b, 0.13.0): `package_get`이 `compression`(모양·치수·재료)을 내고 `package_patch`가 그 칸만 고친다.
 - 쓰기: `package_patch`(R1, 지금 PKG의 칸만 덮기 — 층·블록 추가·삭제·순서 변경 없음), `case_set`(R1, 하중·종료 시간·마찰을
   한 잠금 안에서 전부 쓰거나 아무것도 안 씀), `combo_confirm`(R2, core, 적용 PKG를 더하기만 하고 조합 확정). 모두
   `expected_manifest_hash` 필수(§9.4 4단계 `guard.write_project`), 결과에 `manifest_hash`·`project_root`.
@@ -26,8 +28,10 @@ from ap_pkg_matfit.domain.data_digest import data_flags, end_time_nondefault
 from ap_pkg_matfit.domain.digest import clip_text
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues
+from ap_pkg_matfit.domain.compression_spec import SHAPE_SIZES, SHAPES, specimen_warnings
 from ap_pkg_matfit.domain.geometry import (
-    LAYER_MATERIAL_MODES, PackageSpec, frame_package, is_imported, is_tape, package_height, tape_package,
+    LAYER_MATERIAL_MODES, PackageSpec, compression_package, frame_package, is_compression, is_imported, is_tape, package_height,
+    tape_package,
 )
 from ap_pkg_matfit.domain.tape_coupon import COUPON_SIZES, coupon_issues
 from ap_pkg_matfit.domain.tape_frame import FRAME_SIZES
@@ -198,10 +202,22 @@ def _part(pkg: PackageSpec) -> str | None:
     return next((k for k in _SPECIMENS if getattr(pkg, k) is not None), None)
 
 
+_COMPRESSION_SIZES = ("height_mm", "diameter_mm", "top_diameter_mm", "length_mm", "width_mm")
+
+
+def _compression_row(pkg: PackageSpec) -> dict[str, Any]:
+    """압축 시편의 모양·그 모양이 쓰는 치수·재료(계약 stage29 §11). 압축 시편이 아니면 빈 것."""
+    c = pkg.compression
+    if c is None:
+        return {}
+    return {"compression": {"shape": c.shape, **{k: float(getattr(c, k)) for k in SHAPE_SIZES.get(c.shape, ())},
+                            "material": c.material}}
+
+
 def _specimen_row(pkg: PackageSpec) -> dict[str, Any]:
     part = _part(pkg)
     if part is None:
-        return {}
+        return _compression_row(pkg)
     (sizes, materials), c = _SPECIMENS[part], getattr(pkg, part)
     return {part: {**({"kind": c.kind} if part == "tape" else {}), **{k: float(getattr(c, k)) for k in sizes},
                    **{k: getattr(c, k) for k in materials}}}
@@ -240,16 +256,17 @@ PACKAGE_GET = ToolSpec(
     input_schema=object_schema({"package_id": id_prop("PKG ID(안 주면 PKG 목록)")}),
     hints=_hints(NOT_FOUND=("project_overview",)),
     description=(
-        "화면: 2. 모델(시편 설계). PKG(패키지 시편)와 테이프 시편의 형상을 읽는다. package_id를 안 주면 목록(최대 20): "
-        "package_id, kind(layered|imported|tape), length_mm·width_mm·height_mm, layers_n·blocks_n, materials, "
-        "combos[{kind, method_id, state}](이 PKG의 시험 모델 확정 상태: confirmed 확정|reconfirm 다시 확정 필요|unconfirmed "
+        "화면: 2. 모델(시편 설계). PKG(패키지 시편)와 테이프·압축 시편의 형상을 읽는다. package_id를 안 주면 목록(최대 20): "
+        "package_id, kind(layered|imported|tape|compression), length_mm·width_mm·height_mm, layers_n·blocks_n, materials, "
+        "combos[{kind, method_id, state}](시험 모델 확정 상태: confirmed 확정|reconfirm 다시 확정 필요|unconfirmed "
         "미확정). 주면 그 PKG의 layers[{index, name, thickness_mm, material, material_model, block}]·blocks[{index, name, "
         "length_mm, width_mm, on_block, offset_x_mm, offset_y_mm}]까지 준다. 테이프 시편(kind=tape)이면 tape{kind(dcb|enf), "
         "length_mm, width_mm, arm_thickness_mm(판 한 장), tape_thickness_mm, crack_length_mm(초기 균열), arm_material, "
         "tape_material}이나, 듀폰 프레임이면 frame{tape_a_mm·tape_b_mm(테이프 테두리의 바깥 가로·세로), tape_width_mm(테이프 폭), "
         "tape_thickness_mm, panel_a_mm·panel_b_mm·panel_thickness_mm(창판), panel_material, tape_material}도 준다(layers는 "
-        "여기서 만든 값. 지그 판과 구멍은 시편이 아니라 시험 레시피에 있다 — method_get kind tape_impact). 칸을 고치려면 이 "
-        "index나 tape·frame 칸으로 package_patch를 부른다. "
+        "여기서 만든 값. 지그 판·구멍은 method_get kind tape_impact). 압축 시편(kind=compression)이면 "
+        "compression{shape(cylinder|box|frustum), 그 모양의 치수(_mm), material}도 준다. 칸을 고치려면 이 index나 "
+        "tape·frame·compression 칸으로 package_patch를 부른다. "
         "길이 mm. 읽기만 한다."))
 
 
@@ -350,6 +367,24 @@ def _patched_specimen(pkg: PackageSpec, part: str, args: Mapping[str, Any]) -> t
     return build(pkg.package_id, replace(now, **upd)), [f"{part}.{k}" for k in upd]
 
 
+def _patched_compression(pkg: PackageSpec, args: Mapping[str, Any]) -> tuple[PackageSpec, list[str]]:
+    """지금 압축 시편에 준 `compression` 칸만 덮은 시편과 실제로 바뀐 칸 경로. 모양을 바꾸면 새 모양이 쓰지 않는 칸은 처음
+    값으로 돌아간다(`compression_package`). 치수 검사는 저장(`update_package`)이 한다."""
+    others = ("length_mm", "width_mm", "layers", "blocks", *_SPECIMENS)
+    if any(args.get(k) not in (None, [], {}) for k in others):
+        raise invalid("compression", "압축 시편은 compression 칸으로 고칩니다")
+    now, given = pkg.compression, args.get("compression") or {}
+    shape = given.get("shape")
+    if shape is not None and shape not in SHAPES:
+        raise invalid("compression.shape", f"알 수 없는 모양입니다: {shape!r} — {', '.join(SHAPES)} 중 하나")
+    upd: dict[str, Any] = {k: _positive(given, k, f"compression.{k}") for k in _COMPRESSION_SIZES}
+    upd.update(shape=shape, material=given.get("material"))
+    new = compression_package(pkg.package_id, replace(now, **{k: v for k, v in upd.items() if v is not None}))
+    shown = ("shape", *SHAPE_SIZES.get(new.compression.shape, ()), "material")
+    changed = [f"compression.{k}" for k in shown if getattr(new.compression, k) != getattr(now, k)]
+    return new, changed
+
+
 def _classified_rekey(m: Any, old: PackageSpec, new: PackageSpec) -> None:
     """분류된 재료 키를 쓰던 층의 재료 키를 바꾸면(단계 22 K5 검증 수정) POLICY_DENIED `MATERIAL_CLASSIFIED`.
 
@@ -359,7 +394,9 @@ def _classified_rekey(m: Any, old: PackageSpec, new: PackageSpec) -> None:
     분류돼 있으면 가드가 그대로라 허용한다. 재료 키 바꾸기는 사람이 GUI에서 한다."""
     fams = {f.material: f.family_id for f in getattr(m, "material_families", ())}
     part = _part(old)
-    if part is not None:
+    if old.compression is not None and new.compression is not None:
+        pairs = [("compression.material", old.compression.material, new.compression.material)]
+    elif part is not None:
         pairs = [(f"{part}.{k}", getattr(getattr(old, part), k), getattr(getattr(new, part), k)) for k in _SPECIMENS[part][1]]
     else:
         pairs = [(f"layers[{i}].material", a.material, b.material) for i, (a, b) in enumerate(zip(old.layers, new.layers))]
@@ -372,7 +409,7 @@ def _classified_rekey(m: Any, old: PackageSpec, new: PackageSpec) -> None:
             f"{path}: 종류가 지정된 재료 이름 {was}({fid})를 {now}(으)로 바꿀 수 없습니다. 바꾸면 그 층이 "
             "재료 종류(물리 타당성 검사·참고값표의 물리 한계)를 잃습니다. 재료 이름 바꾸기는 사람이 GUI에서 합니다"
             "(request_human_action)", hint=HUMAN_HINT, retryable=False,
-            detail=(("reason", "MATERIAL_CLASSIFIED"), *((("index", str(i)),) if part is None else ()),
+            detail=(("reason", "MATERIAL_CLASSIFIED"), *((("index", str(i)),) if path.startswith("layers") else ()),
                     ("material", was), ("family_id", fid), ("new_material", now)),
             issues=(Issue(ErrorCode.POLICY_DENIED, path, f"종류가 지정된 재료 이름 {was}({fid})는 도구로 바꾸지 않습니다"),))
 
@@ -392,17 +429,22 @@ def _package_patch(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         if is_tape(pkg) and part is None:                       # 손상된 파일: 층도 치수도 없다
             raise invalid("package_id", f"테이프 시편 {pid}에 치수와 재료 정보가 없어 도구로 고칠 수 없습니다. 사람이 GUI의 "
                           "시편 설계 탭에서 지우고 새로 만듭니다(request_human_action kind setup)", hint=HUMAN_HINT)
+        squeeze = is_compression(pkg) and pkg.compression is not None
         wrong = next((k for k in _SPECIMENS if args.get(k)), None) if part is None else None
         if wrong is not None:
             raise invalid(wrong, f"PKG {pid}는 테이프 시편이 아닙니다")
-        new, changed = _patched(pkg, args) if part is None else _patched_specimen(pkg, part, args)
+        if args.get("compression") and not squeeze:
+            raise invalid("compression", f"PKG {pid}는 압축 시편이 아닙니다")
+        new, changed = (_patched_compression(pkg, args) if squeeze else
+                        _patched(pkg, args) if part is None else _patched_specimen(pkg, part, args))
         _classified_rekey(m, pkg, new)
         if changed:
             ps.update_package(new, allow_drop_blocks=False)
         after = ps.load().package(pid) or new
         stale = [row for row in _combo_rows(_links(app)).get(pid, []) if row["state"] != "confirmed"]
-        warnings = {} if after.tape is None else {
-            "warnings": [i.message for i in coupon_issues(after.tape) if i.severity == "warning"]}
+        found = coupon_issues(after.tape) if after.tape is not None else \
+            specimen_warnings(after.compression) if after.compression is not None else None
+        warnings = {} if found is None else {"warnings": [i.message for i in found if i.severity == "warning"]}
         data = {"package_id": pid, "changed": changed, "height_mm": _height(after), "stale_combos": stale, **warnings,
                 **guard.result_meta(app)}
     return fit_budget(data, ("stale_combos", "changed"))
@@ -429,6 +471,16 @@ _TAPE_ITEM = {"type": "object", "additionalProperties": False, "properties": {
     "arm_material": {"type": "string", "maxLength": 32, "description": "판의 재료 이름(영문 소문자·숫자·_)"},
     "tape_material": {"type": "string", "maxLength": 32, "description": "테이프의 재료 이름(판과 다르게)"}}}
 
+_COMPRESSION_ITEM = {"type": "object", "additionalProperties": False, "properties": {
+    "shape": {"type": "string", "enum": list(SHAPES),
+              "description": "모양(cylinder 원기둥, box 직육면체, frustum 원뿔대). 바꾸면 새 모양이 쓰지 않는 치수는 처음 값으로"},
+    "height_mm": {"type": "number", "description": "높이 mm(> 0, 평판 사이 방향)"},
+    "diameter_mm": {"type": "number", "description": "지름 mm(원기둥) 또는 아랫면 지름 mm(원뿔대, 아래 평판에 닿는 면)"},
+    "top_diameter_mm": {"type": "number", "description": "윗면 지름 mm(원뿔대만)"},
+    "length_mm": {"type": "number", "description": "길이 mm(직육면체만)"},
+    "width_mm": {"type": "number", "description": "폭 mm(직육면체만)"},
+    "material": {"type": "string", "maxLength": 32, "description": "재료 이름(영문 소문자·숫자·_)"}}}
+
 _FRAME_ITEM = {"type": "object", "additionalProperties": False, "properties": {
     **{name: {"type": "number", "description": f"{label} mm({lo:g} ~ {hi:g})"} for name, label, lo, hi in FRAME_SIZES},
     "panel_material": {"type": "string", "maxLength": 32, "description": "창판의 재료 이름(영문 소문자·숫자·_)"},
@@ -446,18 +498,19 @@ PACKAGE_PATCH = ToolSpec(
                    "description": "고칠 블록(블록 PKG만, index로 지정)"},
         "tape": {**_TAPE_ITEM, "description": "DCB·ENF 테이프 시편에서 고칠 칸(준 칸만 바뀜)"},
         "frame": {**_FRAME_ITEM, "description": "듀폰 프레임 시편에서 고칠 칸(준 칸만 바뀜)"},
+        "compression": {**_COMPRESSION_ITEM, "description": "압축 시편에서 고칠 칸(준 칸만 바뀜)"},
     }, ["package_id"]),
     hints=_hints(CONFLICT=("project_overview",), NOT_FOUND=("package_get",), INVALID_INPUT=("package_get",)),
     description=(
         "화면: 2. 모델(시편 설계). 지금 PKG에 준 칸만 덮어 저장한다(길이·폭, 층 두께·재료·재료 모델 종류, 블록 치수·오프셋). "
         "층·블록의 추가·삭제·순서 변경은 하지 않는다(없는 index → INVALID_INPUT, 사람이 GUI에서). 가져온 PKG(imported)는 "
         "고치지 않는다. 테이프 시편(kind=tape)은 DCB·ENF면 tape 칸, 듀폰 프레임이면 frame 칸으로만 고친다(length_mm·width_mm·layers·blocks → "
-        "INVALID_INPUT). "
+        "INVALID_INPUT). 압축 시편(kind=compression)은 compression 칸(모양·치수·재료)으로만 고친다(치수가 틀리면 INVALID_INPUT). "
         "종류가 지정된 층의 재료 이름을 다른(같은 재료 종류로 지정되지 않은) 이름으로 바꾸면 POLICY_DENIED "
         "MATERIAL_CLASSIFIED(사람만 가능 — request_human_action). 블록 PKG는 PKG 길이·폭과 바닥 블록(blocks[0])이 같이 "
         "바뀐다. 형상이 바뀌면 그 PKG의 시험 모델은 다시 확정해야 한다(stale_combos — combo_confirm). "
         "expected_manifest_hash 필수(project_overview·직전 쓰기 결과). data: package_id, changed(바뀐 칸 경로, 비면 쓰지 "
-        "않음), height_mm, stale_combos, warnings(DCB·ENF 시편만, 치수 경고 글), manifest_hash, project_root. 길이 mm."))
+        "않음), height_mm, stale_combos, warnings(DCB·ENF·압축 시편만, 치수 경고 글), manifest_hash, project_root. 길이 mm."))
 
 
 # ---------------------------------------------------------------- model_preview
@@ -529,7 +582,7 @@ def _model_preview(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 MODEL_PREVIEW = ToolSpec(
     name="model_preview", title="모델 미리보기", tier=Tier.R0, since=SINCE, handler=_model_preview,
     input_schema=object_schema({
-        "kind": {"type": "string", "maxLength": 20, "description": "시험 종류(combo_status의 kind: bend 굽힘·rig 시험기·tape 테이프 정적·tape_impact 테이프 고속)"},
+        "kind": {"type": "string", "maxLength": 20, "description": "시험 종류(combo_status의 kind: bend 굽힘·rig 시험기·tape 테이프 정적·tape_impact 테이프 고속·compression 압축)"},
         "method_id": id_prop("시험 레시피(방법) ID"),
         "package_id": id_prop("PKG ID"),
     }, ["kind", "method_id", "package_id"]),
@@ -586,7 +639,7 @@ def _combo_status(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 COMBO_STATUS = ToolSpec(
     name="combo_status", title="PKG별 시험 모델 확정 현황", tier=Tier.R0, since=SINCE, handler=_combo_status, core=True,
     input_schema=object_schema({"kind": {"type": "string", "maxLength": 20,
-                                         "description": "시험 종류(bend 굽힘, rig 시험기, tape 테이프 정적, tape_impact 테이프 고속). 안 주면 전부"}}),
+                                         "description": "시험 종류(bend 굽힘, rig 시험기, tape 테이프 정적, tape_impact 테이프 고속, compression 압축). 안 주면 전부"}}),
     hints=_hints(INVALID_INPUT=("project_overview",)),
     description=(
         "화면: 2. 모델(PKG별 확정 현황). 시험 레시피 × PKG 한 쌍마다 확정 상태를 준다: combos[{kind, method_id, "
@@ -961,6 +1014,9 @@ def _case_add(ctx: ToolContext, args: Mapping[str, Any]) -> object:
             raise invalid("package_id", f"{pid}은(는) 시험 레시피 {mid}의 대상이 아닙니다(대상: "
                           f"{', '.join(method.applies_to) or '없음'}). combo_confirm으로 확정하면 대상이 됩니다",
                           hint=("combo_confirm", *COMBO_HINT))
+        test = str(args.get("test") or "")
+        _positive(args, "velocity_mm_s")
+        _positive(args, "mass_g")
         cid = str(args.get("case_id") or "") or _free_case_id(kind, cond, pid, (c.case_id for c in project.cases))
         if (why := folder_name_issue(cid)) is not None:     # 케이스 이름은 폴더 이름이 된다
             raise invalid("case_id", f"쓸 수 없는 케이스 이름입니다: {cid} — {why}")
@@ -969,7 +1025,22 @@ def _case_add(ctx: ToolContext, args: Mapping[str, Any]) -> object:
                           "하중은 case_set으로 고치세요", hint=("project_overview",))
         with _undo_on_error(app, (kind, svc, method)):
             case = links.case_for_condition(kind, cond, cid, ps.specimen_for(pid))
-            ps.add_case(replace(case, role=str(args.get("role") or case.role)), join_stages=False)
+            case = replace(case, role=str(args.get("role") or case.role))
+            if test and test != case.test_id:           # 케이스마다 방식을 고르는 연결(압축: 준정적·충격)만 받는다
+                link = link_for(case)
+                if link is None:
+                    raise invalid("test", f"{kind} 케이스는 시험 방식을 고를 수 없습니다")
+                try:
+                    case = link.retarget(case, test)
+                except MatfitError as e:
+                    raise invalid("test", e.message) from None
+            mass_g = args.get("mass_g")
+            if mass_g is not None and "mass" not in dict(case.load):
+                raise invalid("mass_g", f"질량 칸이 없는 시험입니다({case.test_id}). mass_g는 충격 시험만 쓸 수 있습니다")
+            ps.add_case(case, join_stages=False)
+            if args.get("velocity_mm_s") is not None or mass_g is not None:
+                ps.set_case_loads([cid], velocity=args.get("velocity_mm_s"),
+                                  mass=None if mass_g is None else float(mass_g) / G_PER_TON)
             links.autolink_new_case(cid)                # 확정된 대상이면 확정 모델을 반영한다
         if ctx.call_info is not None:
             ctx.call_info.add_created("case", cid)
@@ -991,11 +1062,17 @@ CASE_ADD = ToolSpec(
         "case_id": id_prop("새 케이스 ID(영문 소문자·숫자·_·-, 안 주면 조건과 PKG로 짓는다)"),
         "role": {"type": "string", "enum": ["fit", "validation"], "default": "fit",
                  "description": "fit 물성 맞춤에 쓰는 시험, validation 결과 확인에만 쓰는 시험"},
+        "test": {"type": "string", "maxLength": 80,
+                 "description": "케이스 방식(시험 ID). 케이스마다 방식을 고르는 종류만: compression이면 compression.static@1 준정적"
+                                "(처음 값)·compression.impact@1 충격"},
+        "velocity_mm_s": {**_NUM, "description": "하중 속도 mm/s(> 0). 충격 압축은 위 평판이 닿는 순간의 속도. 안 주면 시험 기본값"},
+        "mass_g": {**_NUM, "description": "충격체 질량 g(> 0, 질량 칸이 있는 충격 시험만 — 충격 압축은 위 평판 질량)"},
     }, ["kind", "condition_id", "package_id"]),
     hints=_hints(CONFLICT=("project_overview",), NOT_FOUND=COMBO_HINT, INVALID_INPUT=METHOD_HINT),
     description=(
         "화면: 2. 모델(케이스별 하중)의 [하중 추가]. 시험 레시피의 조건 하나와 대상 PKG 하나로 새 하중 케이스를 만든다. 하중은 그 시험의 "
-        "기본값이고 case_set으로 고친다. 확정된 대상이면 확정 모델을 바로 반영한다(linked true). 아니면 combo_confirm이 "
+        "기본값이고 velocity_mm_s·mass_g로 바로 주거나 case_set으로 고친다. 압축(kind compression)은 test로 방식(준정적·충격)을 "
+        "고른다(케이스 방식 칸과 같음, 데이터를 넣은 뒤에는 못 바꾼다). 확정된 대상이면 확정 모델을 바로 반영한다(linked true). 아니면 combo_confirm이 "
         "확정할 때 반영한다. 이미 있는 케이스는 바꾸지 않는다(있는 ID → INVALID_INPUT). 대상이 아닌 PKG도 INVALID_INPUT이다. "
         "해석 계획에는 넣지 않는다: 시험 데이터를 data_import로 넣은 뒤 plan_draft로 계획을 만든다. 케이스 지우기는 사람이 화면에서 "
         "한다. expected_manifest_hash 필수. data: case_id, condition_id, package_id, specimen_id, test_id, role, "

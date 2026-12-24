@@ -26,7 +26,8 @@ from tests.fixtures.combo_project import CHIT_METHOD_ID, PKG_A, make_combo_proje
 
 REG = build_toolset()
 SID = "chit_standin"
-BUILTINS = {"comp_front", "comp_rear", "bend_front", "bend_rear", "bend3_std", "tape_static_std", "tape_impact_std"}
+BUILTINS = {"comp_front", "comp_rear", "bend_front", "bend_rear", "bend3_std", "tape_static_std", "tape_impact_std",
+            "compression_std"}                    # 압축(단계 29 C3a 내장)
 
 
 def _call(ctx, name, args=None):
