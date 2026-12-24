@@ -4,6 +4,7 @@
 칸 이름 = `DupontSpec`의 자리(`supports.span_mm`, `jig_plate.opening.diameter_mm`, `contacts.board`). 변수 도식
 (`TapeImpactDiagram`)과 고칠 칸 찾기가 같은 이름을 쓴다. 값 검사(`dupont_geometry`)의 글은 고칠 묶음 아래에 바로 보인다:
 `set_frame`으로 시편과 시험기를 알려 주면 시편·스테이지와 만나는 곳까지 본다. 검사에 걸려도 다른 칸을 바꾸지 않는다. 저장은 패널이 한다.
+전단 시험의 폼(`TapeShearEditor`)은 칸 표와 방향(`dupont`)만 바꾼다.
 """
 from __future__ import annotations
 
@@ -15,10 +16,10 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (QAbstractSpinBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox, QVBoxLayout,
                                QWidget)
 
+from ap_pkg_matfit.application.dupont_layout import NORMAL, DupontLayout
 from ap_pkg_matfit.domain.chit_geometry import DEFAULT_ELASTIC
-from ap_pkg_matfit.domain.dupont_geometry import (MESH_COUNT_RANGE, MESH_SIZE_RANGE_MM, TIP_GAP_RANGE_MM, check,
-                                                  mount_issues, spec_issues)
-from ap_pkg_matfit.domain.dupont_spec import STEEL, DupontSpec, TapeImpactMethod, default_spec
+from ap_pkg_matfit.domain.dupont_geometry import MESH_COUNT_RANGE, MESH_SIZE_RANGE_MM, TIP_GAP_RANGE_MM
+from ap_pkg_matfit.domain.dupont_spec import STEEL, DupontSpec, TapeImpactMethod
 from ap_pkg_matfit.domain.opening import OFFSET_RANGE_MM, SIZE_RANGE_MM
 from ap_pkg_matfit.domain.rig import RigConfig, RigPart
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
@@ -70,6 +71,9 @@ SEAT_TIP = "붙임은 지그 판을 받침에 고정한 것이고, 얹기는 올
 class TapeImpactEditor(QWidget):
     """`load(방법 | None)`로 채우고 `method()`로 화면 값을 쓴 방법을 읽는다. 손대지 않은 칸은 읽은 값을 그대로 돌려준다."""
     edited = Signal()
+    dupont: DupontLayout = NORMAL                       # 지그의 방향: 처음 값과 검사
+    groups = GROUPS
+    base_hint, friction_tip = BASE_HINT, FRICTION_TIP
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -86,7 +90,7 @@ class TapeImpactEditor(QWidget):
         self.opening = OpeningFields("지그 판의 구멍 [mm]", FIELD_WIDTH)
         boxes: dict[str, QGroupBox] = {"friction": self.friction, "opening": self.opening}
         forms: dict[str, QFormLayout] = {"friction": self.friction.form, "opening": self.opening.form}
-        for part, (title, rows) in GROUPS.items():
+        for part, (title, rows) in self.groups.items():
             boxes[part] = QGroupBox(title)
             form = forms[part] = QFormLayout(boxes[part])
             form.setVerticalSpacing(4)
@@ -101,9 +105,10 @@ class TapeImpactEditor(QWidget):
         for key, name in FRICTION_FIELDS.items():
             self.fields[key] = getattr(self.friction, name)
         for w in (self.friction, self.friction.hint):
-            w.setToolTip(FRICTION_TIP)
+            w.setToolTip(self.friction_tip)
         boxes["mesh"].setToolTip(MESH_TIP)
-        self.fields["contacts.board"].setToolTip(SEAT_TIP)
+        if "contacts.board" in self.fields:
+            self.fields["contacts.board"].setToolTip(SEAT_TIP)
 
         cols = QHBoxLayout()
         cols.setSpacing(6)
@@ -115,7 +120,7 @@ class TapeImpactEditor(QWidget):
                 col.addWidget(boxes[p])
             col.addStretch(1)
             cols.addLayout(col, 1)
-        self.hint = QLabel(BASE_HINT)
+        self.hint = QLabel(self.base_hint)
         self.hint.setWordWrap(True)
         theme.muted(self.hint)
         lay = QVBoxLayout(self)
@@ -157,10 +162,10 @@ class TapeImpactEditor(QWidget):
     def load(self, method: TapeImpactMethod | None) -> None:
         """방법 값을 칸에 채운다(`edited` 없음). None이면 처음 값을 흐리게 보이고 칸을 끈다."""
         self.mark_saved(method)
-        spec = method.spec if method is not None else default_spec()
+        spec = method.spec if method is not None else self.dupont.default_spec()
         self._loading = True
         try:
-            for _title, rows in GROUPS.values():
+            for _title, rows in self.groups.values():
                 for key, _label, choices in rows:
                     self._show(key, _read(spec, key), choices)
             self.opening.set_opening(spec.jig_plate.opening)
@@ -188,7 +193,7 @@ class TapeImpactEditor(QWidget):
 
     def spec(self) -> DupontSpec:
         """화면의 시험 조건."""
-        out = self._method.spec if self._method is not None else default_spec()
+        out = self._method.spec if self._method is not None else self.dupont.default_spec()
         for key, shown in self._shown.items():
             v = self._value(key)
             if v != shown:
@@ -253,10 +258,10 @@ class TapeImpactEditor(QWidget):
 
     def _refresh(self) -> None:
         """묶음마다 검사 글(마찰은 `FrictionBox`가 자기 칸 아래에 보인다). 시편의 값이 틀린 것은 '시편' 묶음에 보인다."""
-        spec = self.spec()
-        issues = spec_issues(spec) if self._frame is None else check(self._frame[1], spec)
-        if self._rig is not None and not any(i.severity == "error" for i in spec_issues(spec)):
-            issues = (*issues, *mount_issues(*self._rig, spec))
+        spec, rules, frame = self.spec(), self.dupont, None if self._frame is None else self._frame[1]
+        issues = rules.spec_issues(spec) if frame is None else rules.check(frame, spec)
+        if self._rig is not None and not any(i.severity == "error" for i in rules.spec_issues(spec)):
+            issues = (*issues, *rules.mount_issues(*self._rig, spec, frame))
         found: dict[str, list[tuple[bool, str]]] = {part: [] for part in self.messages}
         for i in issues:
             part = _part_of(str(i.path))

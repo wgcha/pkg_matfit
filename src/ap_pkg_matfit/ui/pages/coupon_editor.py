@@ -41,11 +41,13 @@ KINDS: tuple[tuple[str, str, str], ...] = (          # (종류, 단추 글, 단�
 KIND_TEXT = {k: text for k, text, _note in KINDS}
 JIG_NOTES = {                     # 종류 → 시편이 아니라 시험 조건이라 여기 없는 것을 어디서 고치는가
     "enf": "ENF 돌출(받침 밖으로 나온 길이)은 테이프 정적 탭의 지그·치수에서 스팬과 시편 민 거리로 고칩니다.",
-    FRAME: "듀폰 지그 판과 구멍은 테이프 고속 탭의 지그·치수에서 고칩니다."}
+    FRAME: "듀폰 지그 판과 구멍은 테이프 고속 전단 탭이나 테이프 고속 탭의 지그·치수에서 고칩니다."}
 DELETE = "삭제"                   # `leave`에 넘기는 말: 다른 것으로 바꾸는 것이 아니라 지운다
 CHECK_MS = 150                    # 입력을 멈춘 뒤 검사 글을 바꾸기까지(고치는 도중의 0에 오류가 번쩍이지 않게)
 DIAGRAM_HEIGHT = 440              # 1280×720 첫 화면에 그림이 다 보이는 높이
 MAX_MM = 10000.0                  # 칸에 넣을 수 있는 가장 큰 값(저장된 값이 더 크면 그 값까지)
+SHIFT = "panel_shift_b_mm"        # 음수도 받는 칸(아래로 벗어남)
+SHIFT_TIP = "고속 전단에서 창판을 지그 위로 내미는 거리입니다. 노멀 시험은 0입니다."
 
 
 class Frame(TapeFrame):
@@ -149,6 +151,8 @@ class CouponEditor(QWidget):
             _dspin(0.0, MAX_MM, decimals) for decimals in (3, 3, 3, 3, 4))      # 테이프는 0.0125 mm처럼 얇다
         (self.tape_a_spin, self.tape_b_spin, self.tape_width_spin, self.panel_a_spin, self.panel_b_spin,
          self.panel_thickness_spin) = (_dspin(0.0, MAX_MM, 3) for _ in range(6))
+        self.panel_shift_spin = _dspin(-MAX_MM, MAX_MM, 3)
+        self.panel_shift_spin.setToolTip(SHIFT_TIP)
         self.arm_material_edit, self.tape_material_edit, self.panel_material_edit = (QLineEdit() for _ in range(3))
         self.coupon_fields: dict[str, QWidget] = {            # TapeCoupon 필드 이름 → 칸
             "length_mm": self.length_spin, "width_mm": self.width_spin, "crack_length_mm": self.crack_spin,
@@ -158,7 +162,8 @@ class CouponEditor(QWidget):
             "tape_a_mm": self.tape_a_spin, "tape_b_mm": self.tape_b_spin, "tape_width_mm": self.tape_width_spin,
             "tape_thickness_mm": self.tape_thickness_spin, "tape_material": self.tape_material_edit,
             "panel_a_mm": self.panel_a_spin, "panel_b_mm": self.panel_b_spin,
-            "panel_thickness_mm": self.panel_thickness_spin, "panel_material": self.panel_material_edit}
+            "panel_thickness_mm": self.panel_thickness_spin, "panel_material": self.panel_material_edit,
+            SHIFT: self.panel_shift_spin}
         self.shared_labels = {key: QLabel("") for key in ("arm_material", "tape_material", "panel_material")}
         for lab in self.shared_labels.values():
             lab.setWordWrap(True)
@@ -190,7 +195,8 @@ class CouponEditor(QWidget):
             (tape_label, (("두께 [mm]", "tape_thickness_mm"), ("재료 이름", "tape_material")), None),
             (QLabel("창판"), (("가로 [mm]", "panel_a_mm"), ("세로 [mm]", "panel_b_mm"),
                             ("두께 [mm]", "panel_thickness_mm")), True),
-            (None, (("재료 이름", "panel_material"),), True))
+            (None, (("재료 이름", "panel_material"),), True),
+            (None, (("창판 벗어남(위로) [mm]", SHIFT),), True))
         self._forms[False].append(tape_label)                 # 듀폰 프레임에서는 "테이프 테두리"의 둘째 줄이다
         every = {**self.coupon_fields, **self.frame_fields}
         for r, (title, items, form) in enumerate(rows):
@@ -205,6 +211,10 @@ class CouponEditor(QWidget):
                 wide = key.endswith("material")
                 name = QLabel(label)
                 made += [name, every[key]]
+                if key == SHIFT:                              # 이름이 길다: 창판 세로 칸 아래에 칸을 맞춘다
+                    grid.addWidget(name, row, 1, 1, 3)
+                    grid.addWidget(every[key], row, 4)
+                    continue
                 grid.addWidget(name, row, 1 + 2 * k)
                 grid.addWidget(every[key], row, 2 + 2 * k, 1, 3 if wide else 1)
                 if wide:

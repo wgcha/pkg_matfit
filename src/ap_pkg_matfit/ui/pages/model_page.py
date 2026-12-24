@@ -8,8 +8,8 @@ T2-1 · 압축 시편 `CompressionEditor`, 단계 29 C2 — 압축 시편을 받
 
 시험 탭 목록·이름 = `TEST_KINDS.model_tabs`, 탭 내용 = 그 탭 시험의 `TestKind.input_panel`로 고른 패널
 (`PANEL_FACTORIES`): "jig" = 공용 지그 패널(`JigTestPanel`: 3점굽힘, 새 인장 …), "chit" = 소형충격 시험기
-패널(`ChitPanel`), "tape" = 테이프 정적 패널(`TapePanel`), "tape_impact" = 테이프 고속 패널(`TapeImpactPanel`), "compression" =
-압축 패널(`CompressionPanel`: 준정적·충격 압축이 한 탭). 모든 시험 패널은 2단계 공통 틀(`TestPanelFrame`)을 쓴다: 단계 표시줄 ① PKG → ② 미리보기·검사 →
+패널(`ChitPanel`), "tape" = 테이프 정적 패널(`TapePanel`), "tape_impact" = 테이프 고속 패널(`TapeImpactPanel`), "tape_shear" =
+테이프 고속 전단 패널(`TapeShearPanel`), "compression" = 압축 패널(`CompressionPanel`: 준정적·충격 압축이 한 탭). 모든 시험 패널은 2단계 공통 틀(`TestPanelFrame`)을 쓴다: 단계 표시줄 ① PKG → ② 미리보기·검사 →
 ③ 시험 레시피 확정, 같은 하위 탭 순서·버튼·상태 배지·3D 미리보기·메쉬 검사. 새 시험이 "jig"이면 이 파일을
 고치지 않는다(docs/contracts/test-kind.md §6). 이 페이지는 시험 키로 분기하지 않고 패널에 `PanelContext`
 (① PKG 상태·PKG 저장·다시 읽기)를 준다.
@@ -49,6 +49,7 @@ from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
 from ap_pkg_matfit.ui.pages.tape_impact_panel import TapeImpactPanel
 from ap_pkg_matfit.ui.pages.tape_panel import TapePanel
+from ap_pkg_matfit.ui.pages.tape_shear_panel import TapeShearPanel
 from ap_pkg_matfit.ui.pages.test_panel import PanelContext, ask_save, say
 from ap_pkg_matfit.ui.pages.test_tabs import TestTabs
 from ap_pkg_matfit.ui.pkg_preview import PkgPreview
@@ -61,6 +62,7 @@ PANEL_FACTORIES: dict[str, Callable[[PanelContext], QWidget]] = {
     "chit": lambda ctx: ChitPanel(ctx.app, ctx),
     "tape": TapePanel,
     "tape_impact": TapeImpactPanel,
+    "tape_shear": TapeShearPanel,
     "compression": CompressionPanel,
 }
 

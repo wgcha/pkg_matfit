@@ -170,8 +170,8 @@ class TapeImpactDiagram(VariableDiagram):
         p.drawText(box, Qt.AlignCenter, text)
         return True
 
-    def _tag(self, p: QPainter, r: QRectF, center: QPointF, text: str, on: bool = True) -> None:
-        """흰 바탕의 값 글. 그림 칸 밖으로 나가지 않게 민다."""
+    def _tag(self, p: QPainter, r: QRectF, center: QPointF, text: str, on: bool = True) -> QRectF:
+        """흰 바탕의 값 글. 그림 칸 밖으로 나가지 않게 민다. 반환 = 글의 자리."""
         p.setFont(self._small_font(on))
         m = QFontMetricsF(p.font())
         w, h = m.horizontalAdvance(text) + 6, m.height()
@@ -182,6 +182,12 @@ class TapeImpactDiagram(VariableDiagram):
         p.fillRect(QRectF(x, y, w, h), back)
         p.setPen(ACCENT if on else INK)
         p.drawText(QRectF(x, y, w, h), Qt.AlignCenter, text)
+        return QRectF(x, y, w, h)
+
+    def field_name(self, key: str) -> str:
+        """치수선 옆에 적는 칸 이름."""
+        _, _, axis = key.rpartition("offset_")
+        return f"위치 {axis[0]}" if axis != key else NAMES[key]
 
     def _focused(self, p: QPainter, r: QRectF, view: _View, name: str) -> None:
         """누른 칸의 빨간 치수선(이 그림의 것일 때)."""
@@ -189,8 +195,8 @@ class TapeImpactDiagram(VariableDiagram):
         if dim is None or dim.view != name:
             return
         a, b = view.at(*dim.start), view.at(*dim.end)
-        kind, _, axis = self.focus_key.rpartition("offset_")
-        text = f"{'위치 ' + axis[0] if axis != self.focus_key else NAMES[self.focus_key]} {self.value_text(self.focus_key)}"
+        _, _, axis = self.focus_key.rpartition("offset_")
+        text = f"{self.field_name(self.focus_key)} {self.value_text(self.focus_key)}"
         flat = abs(a.y() - b.y()) < 0.5 if axis == self.focus_key else axis.startswith("a")
         if axis != self.focus_key:                       # 위치: 기준 중심(고리)에서 부품 중심(점)까지
             p.setPen(QPen(ACCENT, 1.6))
@@ -349,7 +355,7 @@ class TapeImpactDiagram(VariableDiagram):
         for box in plates:
             self._fill(p, box, PLATE, self._is("jig_plate.material"))
         self._specimen(p, view)
-        self._tip(p, view)
+        self._tip(p, view, at.tip.a)
         self._cut_mesh(p, view, plates)
         self._contacts(p, view, plates)
         if self._is(*HOLE_KEYS) and (hole := at.hole_cut()) is not None:
@@ -376,23 +382,26 @@ class TapeImpactDiagram(VariableDiagram):
                 box = QRectF(box.left(), box.center().y() - THIN / 2, box.width(), THIN)
             p.fillRect(box, TAPE_COLOR.darker(115))
 
-    def _tip(self, p: QPainter, view: _View) -> None:
-        at = self.place
-        box = view.box(at.tip.span_a, (at.tip_low, at.tip_top))
+    def cap_points(self, half: float, radius: float) -> list[float]:
+        """둥근 끝을 그릴 점들의 가운데에서 잰 거리(반지름 `half`에서 −`half`까지)."""
+        return [half * (1.0 - k / 12.0) for k in range(25)]
+
+    def _tip(self, p: QPainter, view: _View, center: float) -> None:
+        """팁의 옆모습. `center` = 그림의 가로축에서 팁 가운데."""
+        at, half = self.place, self.place.tip.size_a / 2.0
+        box = view.box((center - half, center + half), (at.tip_low, at.tip_top))
         path = QPainterPath(box.topLeft())
         path.lineTo(box.topRight())
         radius = at.cap_radius
         front = QPainterPath()
-        if radius is None or radius < at.tip.size_a / 2.0:
+        if radius is None or radius < half:
             front.moveTo(box.bottomRight())
             front.lineTo(box.bottomLeft())
         else:                                                     # 둥근 끝: 꼭짓점이 `tip_low`에 닿는 원호
-            half = at.tip.size_a / 2.0
-            rise = radius - (radius ** 2 - half ** 2) ** 0.5
-            front.moveTo(view.at(at.tip.a + half, at.tip_low + rise))
-            for k in range(1, 25):
-                x = half * (1.0 - k / 12.0)
-                front.lineTo(view.at(at.tip.a + x, at.tip_low + radius - max(radius ** 2 - x ** 2, 0.0) ** 0.5))
+            for k, x in enumerate(self.cap_points(half, radius)):
+                height = at.tip_low + radius - max(radius ** 2 - x ** 2, 0.0) ** 0.5
+                spot = view.at(center + x, min(height, at.tip_top))     # 둥근 끝이 팁의 길이보다 높으면 팁의 뒤쪽에서 자른다
+                (front.lineTo if k else front.moveTo)(spot)
         path.connectPath(front)
         path.closeSubpath()
         self._fill(p, path, TIP, self._is("tip.material"))
