@@ -142,7 +142,7 @@ def wave_time(asm: CompressionAssembly, law: CompressionLaw) -> float:
 
 def element_time(asm: CompressionAssembly, law: CompressionLaw) -> float:
     """시편 요소 시간 간격 어림 [s] = 가장 짧은 변 · √(ρ/E). 가장 짧은 변은 `min_edge_mm`(원기둥·원뿔대는 O-그리드 중심 칸이라
-    요소 크기의 약 0.45배, 직육면체는 요소 크기)."""
+    요소 크기의 약 0.45배, 직육면체는 세 변 L/ceil(L/크기) 중 작은 것)."""
     size = float(asm.jig.mesh.size_mm)
     edge = size if asm.specimen is None else min_edge_mm(asm.specimen, size)
     return edge * math.sqrt(law.rho / law.e_mpa)

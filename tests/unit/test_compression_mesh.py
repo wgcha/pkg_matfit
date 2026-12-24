@@ -63,17 +63,42 @@ def test_mesh_passes_its_checks(name):
     assert mesh.element_ids.size == estimate_elements(asm)                     # 어림이 정확하다(계약은 ±10 %)
 
 
+def shortest_specimen_edge(mesh) -> float:  # noqa: ANN001
+    """실제로 만든 시편 요소(육면체 12변)의 가장 짧은 변 mm."""
+    conn = mesh.elements[mesh.element_part_ids == PART_IDS["specimen"]] - 1
+    edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
+    return min(float(np.linalg.norm(mesh.nodes[conn[:, a]] - mesh.nodes[conn[:, b]], axis=1).min()) for a, b in edges)
+
+
 @pytest.mark.parametrize("name", ["cylinder", "frustum", "wide_top"])
 @pytest.mark.parametrize("size", [0.3, 0.5, 1.0])
 def test_min_edge_estimate_matches_the_mesh(name, size):
     """계산 단계 수 어림의 가장 짧은 변(분할식)이 실제 시편 요소의 가장 짧은 변과 같다(O-그리드 중심 칸, 약 0.45 × 크기)."""
     asm, mesh = built(name, size)
-    conn = mesh.elements[mesh.element_part_ids == PART_IDS["specimen"]] - 1
-    edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
-    shortest = min(float(np.linalg.norm(mesh.nodes[conn[:, a]] - mesh.nodes[conn[:, b]], axis=1).min()) for a, b in edges)
+    shortest = shortest_specimen_edge(mesh)
     assert min_edge_mm(asm.specimen, size) == pytest.approx(shortest, rel=1e-9)
     assert shortest < 0.5 * size
-    assert min_edge_mm(SPECS["box"], size) == size                              # 직육면체는 요소 크기 그대로
+
+
+@pytest.mark.parametrize("dims", [(15.0, 10.0, 8.0), (7.0, 9.3, 4.1), (3.0, 2.0, 2.5), (6.2, 6.2, 6.2)])
+@pytest.mark.parametrize("size", [0.3, 0.7, 1.0])
+def test_box_min_edge_matches_the_mesh(dims, size):
+    """직육면체는 각 변 L을 ceil(L/크기)칸으로 고르게 나누므로 가장 짧은 변은 세 변의 L/칸 수 중 최소다(크기보다 짧을 수 있다).
+    돌려준 값이 실제로 만든 메쉬의 가장 짧은 변과 같다."""
+    h, length, width = dims
+    spec = CompressionSpecimen("box", h, length_mm=length, width_mm=width, material="al")
+    asm = build_assembly(spec, CompressionJig(mesh=CompressionMeshSpec(size)))
+    got = min_edge_mm(spec, size)
+    assert got == pytest.approx(shortest_specimen_edge(mesh_assembly(asm)), rel=1e-9)
+    assert got <= size + 1e-12
+    assert got == pytest.approx(min(v / math.ceil(v / size - 1e-9) for v in dims), rel=1e-12)
+
+
+def test_box_min_edge_example():
+    """9.3×4.1×7 mm, 크기 1 → 폭 4.1을 5칸으로 나눠 0.82 mm(예전처럼 크기 1을 돌리면 시간 간격을 약 22 % 크게 어림한다)."""
+    spec = CompressionSpecimen("box", 7.0, length_mm=9.3, width_mm=4.1, material="al")
+    assert min_edge_mm(spec, 1.0) == pytest.approx(0.82, rel=1e-12)
+    assert min_edge_mm(SPECS["box"], 1.0) == 1.0                                # 나누어떨어지면 크기 그대로
 
 
 @pytest.mark.parametrize("name", list(SPECS))
