@@ -192,6 +192,7 @@ overrides:                     # 아래 층의 family 값 바꾸기
 ### 3.8 씨앗 카탈로그 (K1이 채움)
 - family ID(이 9개는 builtin에 반드시 있음, 시험): `polymer.emc`, `laminate.substrate`, `semiconductor.si_die`, `polymer.die_attach`, `polymer.underfill`, `polymer.solder_resist`, `metal.copper`, `metal.solder`, `ceramic_glass.glass`.
 - 숫자 값은 별도 조사 결과를 K1에서 넣는다. 계약은 형식·검사만 정한다. 조건: 공개 출처만(`sources.yaml`), 모든 숫자에 `src`, 응력 MPa·밀도 t/mm³, 상온. 값을 못 정한 파라미터는 항목을 만들지 않는다(빈 칸 금지, 추정값 금지 — 예외는 `estimate: true`로 표시한 추정 항목뿐, §3.10). `ceramic_glass.glass`는 params 없이 별칭만이어도 된다.
+- 2026-12-25 추가: `metal.aluminum`(알루미늄 합금)·`metal.stainless_steel`(304 계열), EMC·솔더의 압축 시험용 값. 규칙은 §3.11.
 - 2026-12-22 추가: `polymer.psa`(점접착제·양면테이프), `polymer.edt`(전기박리 테이프 — 전압을 걸면 떨어지는 점접착제, '전기분해 테이프'로도 부름). 규칙은 §3.9.
 - `limit`은 "이 계열 재료에서 나올 수 없는 값"의 경계다(`range`의 몇 배 같은 기계적 규칙이 아니라 출처 또는 물리 규칙). `limit_basis: rule` 예: 포아송비 < 0.5, 밀도·계수 > 0.
 
@@ -224,6 +225,29 @@ overrides:                     # 아래 층의 family 값 바꾸기
 
   이름·단위는 단계 26(`coh_*`)·단계 28(테이프 고속, 후보 `coh_t1`·`coh_g1c_inf`, 기준 속도 2 /s)과 같다. 모드 II(`coh_s0`·`coh_g2c`·속도 값)는 문헌을 찾지 못해 두지 않는다. 조사 정리: 프로젝트 문서 "PU·PET 계열 PSA 테이프 속도별 파괴에너지 문헌 조사"(공개 저장소에는 결론과 출처만).
 - 시험: `tests/unit/test_knowledge_estimates.py`, `tests/unit/test_cohesive_knowledge.py::test_only_published_values_are_listed_and_notes_say_so`, `tests/integration/test_agent_tools_knowledge_verify.py::test_builtin_family_details_fit_with_room`(새 family 상세도 ≤ 7300 B).
+
+### 3.11 압축 시험용 값과 속도 항 (2026-12-25)
+사용자 요청(12-24 "압축시험 전문가 문서도 보충해"): 압축 시험(단계 29)의 시작값·탐색 범위를 재료 추천과 에이전트가 쓰게 한다. 시험 쪽 지식(마찰·높이/지름 비·장비 휨·속도 항을 켤 때)과 근거 링크는 [COMPRESSION_TEST.md](../reference/COMPRESSION_TEST.md).
+- 새 family: `metal.aluminum`(별칭 aluminum·aluminium·al_alloy·al_1100·al_5052·al_6061·al_6063·al_7075·알루미늄, not_aliases = 알루미나·산화/질화알루미늄), `metal.stainless_steel`(별칭 stainless·stainless_steel·sus·sus_304·sts_304·스테인리스(강)). 짧은 `al`은 별칭이 아니다(`al2o3` → `al`·`2`·`o`·`3`). `steel`·`metal`(압축 시편 처음 이름)도 별칭이 아니다. 권장 모델(`models`)은 두지 않는다 — 구리와 같이 자동 층의 카드 종류를 바꾸지 않는다.
+- 추정 항목(§3.10)으로 더한 값:
+
+| family | 파라미터 | typical | range | 근거(요약) |
+| --- | --- | --- | --- | --- |
+| `polymer.emc` | `sigma_y` MPa | 160 | 115 ~ 350 | EMC 21등급 압축 항복 평균 161·최고 350, 순수 에폭시(RTM6) 116~146 |
+| `polymer.emc` | `cs_c` 1/s · `cs_p` | 5000 · 6.6 | 1500 ~ 20000 · 5 ~ 9 | RTM6 압축 0.001~1018 /s 6점에 맞춤(σs 110 MPa, 오차 4 % 안). σs를 100~116으로 바꾸면 C 1500~7200·p 5.3~8.6 |
+| `metal.solder` | `etan` MPa | 540 | 390 ~ 1350 | 홉킨슨 봉 논문 경화식 B·εⁿ의 평균 기울기 |
+| `metal.solder` | `cs_c` · `cs_p` | 1000 · 10 | 1 ~ 1e6 · 5 ~ 15 | Johnson–Cook C 0.0713을 환산. 문헌이 약 1000 /s에서 정적의 1.2~4배로 갈려 범위를 100 /s 배율 1.4~2.6에 맞춤 |
+| `metal.aluminum` | `etan` MPa | 750 | 300 ~ 1650 | 항복–인장 강도(진응력) 기울기: 1100-O 310, 6061-T6 750, 7075-T6 1630 |
+| `metal.aluminum` | `cs_c` · `cs_p` | 1.288e6 · 4 | 6500 ~ 1e8 · 3 ~ 10 | 6061-T6 여러 시험 평균. 교과서 6500·4는 범위 끝, 6063-T6은 118 /s까지 5 %만 상승 |
+| `metal.stainless_steel` | `etan` MPa | 1700 | 1500 ~ 5400 | 어닐링 1700, 경질 5400(같은 방법), 0.2~2 % 구간 3300 |
+| `metal.stainless_steel` | `cs_c` · `cs_p` | 100 · 10 | 50 ~ 1000 · 3.5 ~ 12 | 어닐링 304 맞춤, 이중상 100~900·약 4 |
+
+- 솔더 `sigma_y`(추정 아님): range 20~32 → 20~43(준정적 압축 38·43), limit [10, 64] → [10, 172](상한 = 43 × 4, 홉킨슨 봉 강도가 정적의 약 4배). 기본인 한 속도 카드는 충격 곡선 하나로 σy를 맞추므로 예전 상한 64에서는 정상 결과가 비물리로 막힌다. 이제 43 위는 주의, 172 위만 비물리다.
+- **속도 항은 제안의 값으로 채우지 않는다**(`proposal._plan_params`): 재료에 `cs_c`·`cs_p` 가운데 하나라도 값이 있거나 에이전트가 그 값을 줄 때만 값·범위를 낸다. 그 밖의 탄소성 층에는 메모 한 줄 "속도 항 참고값(cs_c …, cs_p …)은 넣지 않았습니다 — …"만 단다. 값이 있으면 카드에 바로 들어가는 키라(단계 29 17b), 채우면 기본(속도 항 없는 한 속도 카드, 사용자 결정 12-24)이 깨진다.
+- **추정 항복·경화 값은 탄소성 + 파단(`plastic_erosion`) 층에서 그 값을 이미 쓰는 재료에만 채운다**: EMC의 탄성 + 파단 카드가 추천을 적용한 것만으로 탄소성 카드로 바뀌지 않게 한다. 탄소성(`plastic`) 층(압축 시편)에는 채운다.
+- 두지 않은 것: 구리의 `cs_*`(상세 크기 7300 B 제한에 자리가 없다. 환산값은 참고 문서), EMC `etan`(근거 없음), 언더필·다이 접착의 압축 항복(근거 없음), 연강(PKG에 쓰지 않음, 참고 문서에만).
+- `models[].tests`·`identifiable_by`에 `compression.static@1`·`compression.impact@1`은 아직 적지 않는다 — 시험이 등록되는 C3 마지막 커밋에서 더한다(등록 안 된 시험 ID는 `_parse_family`가 거절).
+- 도구 모양은 그대로다(toolset 버전 안 올림). 시험: `tests/unit/test_compression_knowledge.py`, `tests/unit/test_knowledge_estimates.py`.
 
 ## 4. 재료 분류 manifest (K1)
 - `ProjectManifest.material_families: tuple[MaterialFamily, ...] = ()`(OMIT_DEFAULT, 재료 키 정렬). `MaterialFamily(material: str, family_id: str, by: str = "user")` — `by` ∈ {`user`, `agent`}, `"user"`이면 JSON에서 빠진다(OMIT_DEFAULT). `agent` = 에이전트 제안 행을 사람이 GUI에서 그대로 적용한 분류(K5). 에이전트가 직접 manifest 분류를 쓰는 도구는 없다.

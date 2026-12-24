@@ -11,6 +11,9 @@
   하나라도)이면 그 범위 대신 제안 값 기준 자동 규칙(×0.5~×2 로그·±0.3 분율, `search_bounds.key_bounds`, 유효 한계로
   자름)을 낸다(출처 "auto" — 적용하면 그 키의 사용자 지정 범위를 지우고 자동으로 둔다) + `notes`에 이유.
   **절대 한계는 쓰지 않는다**(분류하면 카탈로그 한계가 기본으로 적용된다).
+- 속도 항(`cs_c`·`cs_p`, 단계 22 §3.11): 재료가 이미 둘 중 하나를 갖고 있거나 에이전트가 값을 줄 때만 채운다. 기본은 속도
+  항이 없는 한 속도 카드라, 그 밖에는 참고값을 `notes` 한 줄로만 알린다. 추정인 항복·경화 값도 탄소성+파단 층에서는 그 값을
+  이미 쓰는 재료에만 채운다(탄성 + 파단 카드가 탄소성 카드로 바뀌지 않게).
 - 층 `material_model`은 바꾸지 않는다. 층 모드가 명시되어 권장과 다르면 그 모드에 유효한 파라미터만 채우고 `notes`에
   적는다. 다른 경화 형식의 기준값은 `clears`로 지운다(`HARDENING_PARAMS`).
 - 원본 카드 재료: 분류만(값·범위 없음). 값 카드 재료: 값을 적용하면 카드 값과 달라진다는 `notes`.
@@ -27,6 +30,7 @@ from dataclasses import dataclass, field, replace
 from typing import Iterable, Mapping, Sequence
 
 from ..cohesive import COH_REQUIRED, COHESIVE, uses_param
+from ..hardening import RATE_KEYS
 from ..materials import ParameterSpec
 from ..search_bounds import (Limit, auto_rule_text, key_bounds, legacy_log, limit_conflict, limit_text, merge_limit,
                              model_lower, norm_limit)
@@ -206,14 +210,34 @@ def mode_allows(mode: str, param: str) -> bool:
     return True
 
 
-def _plan_params(family: Family, inp: MaterialInput, specs: Mapping[str, ParameterSpec]
-                 ) -> tuple[list[str], tuple[str, ...], str, str, list[str]]:
-    """(채울 파라미터, 지울 파라미터, 권장 모드, 권장 경화 형식, 메모)."""
+def _is_estimate(family: Family, param: str) -> bool:
+    e = family.param(param)
+    return e is not None and e.estimate
+
+
+def _rate_note(family: Family) -> str:
+    """속도 항을 쓰지 않는 재료에 보일 참고값 한 줄(값으로는 채우지 않는다)."""
+    got = [f"{p} {e.typical:g}" for p in RATE_KEYS if (e := family.param(p)) is not None]
+    return (f"속도 항 참고값({', '.join(got)})은 넣지 않았습니다 — 속도가 다른 충격 곡선이 2개 이상이고 속도 항까지 맞출 때만 "
+            "시작값으로 쓰세요")
+
+
+def _plan_params(family: Family, inp: MaterialInput, specs: Mapping[str, ParameterSpec],
+                 given: Iterable[str] = ()) -> tuple[list[str], tuple[str, ...], str, str, list[str]]:
+    """(채울 파라미터, 지울 파라미터, 권장 모드, 권장 경화 형식, 메모). `given` = 에이전트가 값을 준 파라미터."""
     hint = family.models[0] if family.models else None
     layer = inp.mode if inp.mode in MODE_KO else "auto"
     notes: list[str] = []
     have = inp.value_map()
     entries = [p for p in specs if family.param(p) is not None and uses_param(layer, p)]
+    if not set(RATE_KEYS) & (set(have) | set(given)):
+        # 속도 항은 값이 있으면 카드에 바로 들어간다(단계 29 §17) — 쓰지 않는 재료에는 채우지 않는다
+        if layer in ("plastic", "plastic_erosion") and set(RATE_KEYS) & set(entries):
+            notes.append(_rate_note(family))
+        entries = [p for p in entries if p not in RATE_KEYS]
+    if layer == "plastic_erosion":
+        # 추정 항복·경화 값은 탄성 + 파단 카드를 탄소성 카드로 바꾸므로, 그 값을 이미 쓰는 재료에만 채운다(§3.11)
+        entries = [p for p in entries if p not in ALL_HARDENING or p in have or p in given or not _is_estimate(family, p)]
     if hint is None:
         # 권장 모델이 없으면 층 모드에 유효한 카탈로그 값만. 자동 모드는 기본 물성 + 이미 값이 있는 파라미터만
         # (새 경화·침식 값을 더하면 자동 모드의 실제 모델이 바뀐다).
@@ -326,7 +350,7 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
     history = history or {}
     limits = limits or {}
     overrides = overrides or {}
-    want, clears, mode_hint, hardening, notes = _plan_params(family, inp, specs)
+    want, clears, mode_hint, hardening, notes = _plan_params(family, inp, specs, overrides)
     have = inp.value_map()
     if inp.mode == COHESIVE:
         need = [p for p in COH_REQUIRED if family.param(p) is None and p not in have and p not in overrides]
