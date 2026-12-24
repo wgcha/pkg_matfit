@@ -4,7 +4,8 @@
 재료 필드는 `plastic_erosion@1` 결과(`MaterialState.materials`)의 이름이다: e·pr·ro·sigy·etan과 경화식이면 hr_*.
 해석식은 피팅 흐름 시험용이다(실제 해석과 값을 비교하지 않는다): 탄성 컴플라이언스 + 부피 일정 + 마찰 보정(Siebel).
 하중 계획은 두 방식이다: 처방 속도(준정적, 위 평판이 같은 속도로 계속 내려옴)와 처음 속도(충격, 질량 m·닿는 속도 v₀의 위 평판이
-시편을 누르며 느려지다 되튐 — Mock은 1자유도 m·ü = −F(δ)를 적분한다).
+시편을 누르며 느려지다 되튐 — Mock은 1자유도 m·ü = −F(δ)를 적분한다). 재료에 속도 항(필드 c·p, Cowper–Symonds, §17)이 있으면
+충격 적분만 흐름 하중에 배율 β(ε̇)를 건다(준정적 곡선은 정적 값, 실제 준정적 덱도 static으로 풀어 C·P가 없다).
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import numpy as np
 
 from .compression_spec import MAX_REDUCTION, CompressionAssembly, elastic_length, min_edge_mm, volume
 from .errors import ErrorCode, Issue, MatfitError
-from .hardening import HardeningLaw, law_from_fields
+from .hardening import RATE_FIELDS, HardeningLaw, law_from_fields, rate_factor
 from .hashing import OMIT_DEFAULT
 
 LoadKind = Literal["prescribed_velocity", "initial_velocity"]     # = `tests.LoadSpec.kind`
@@ -34,13 +35,21 @@ IMPACT_SAMPLES = 1001          # Mock 곡선 점 수(충격 F–t, 종료 시간
 
 @dataclass(frozen=True, slots=True)
 class CompressionLaw:
-    """시편 재료(탄소성). `hardening`이 있으면 흐름 응력은 경화식, 없으면 이선형(σy + E·Et/(E − Et)·εp)."""
+    """시편 재료(탄소성). `hardening`이 있으면 흐름 응력은 경화식, 없으면 이선형(σy + E·Et/(E − Et)·εp).
+    `rate_c`·`rate_p`: Cowper–Symonds 속도 항 C 1/s·p(0 = 속도 항 없음, `rated`). payload에 싣지 않는다(Mock은 재료 필드에서
+    다시 읽는다)."""
     e_mpa: float
     nu: float
     rho: float
     sigma_y: float
     etan: float = 0.0
     hardening: HardeningLaw | None = None
+    rate_c: float = 0.0
+    rate_p: float = 0.0
+
+    @property
+    def rated(self) -> bool:
+        return self.rate_c > 0.0 and self.rate_p > 0.0
 
     def flow_stress(self, eps_p: np.ndarray) -> np.ndarray:
         e = np.maximum(np.asarray(eps_p, dtype=float), 0.0)
@@ -68,7 +77,8 @@ class CompressionLoad:
 
 def law_of(fields: Mapping[str, float]) -> CompressionLaw:
     """시편 재료 필드 → 법칙. 탄성 값·항복 응력(경화식이 없을 때)이 없으면 INVALID_INPUT(시편 설계 탭에서 넣으라는 글).
-    경화식(hr_*)이 있으면 항복 응력은 경화식의 εp = 0 값이다(덱 카드와 같은 규칙)."""
+    경화식(hr_*)이 있으면 항복 응력은 경화식의 εp = 0 값이다(덱 카드와 같은 규칙). 속도 항 필드 c·p는 충격(dynamic)으로 푼
+    재료에만 있다(`plastic_erosion.resolve`)."""
     try:
         hardening = law_from_fields(fields)
     except ValueError as e:
@@ -78,8 +88,9 @@ def law_of(fields: Mapping[str, float]) -> CompressionLaw:
     if missing:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"압축 시편 재료의 {'·'.join(missing)} 값이 없습니다 — 시편 설계 탭에서 넣으세요")
     sigma_y = hardening.initial_yield() if hardening is not None else float(fields["sigy"])
+    c, p = (float(fields.get(field, 0.0)) for _param, field in RATE_FIELDS)
     return CompressionLaw(float(fields["e"]), float(fields["pr"]), float(fields["ro"]), sigma_y,
-                          float(fields.get("etan", 0.0)), hardening)
+                          float(fields.get("etan", 0.0)), hardening, c, p)
 
 
 def laws_of(asm: CompressionAssembly, materials: Mapping[str, Mapping[str, float]]) -> CompressionLaw:
@@ -219,21 +230,27 @@ def resistance(asm: CompressionAssembly, law: CompressionLaw, delta: np.ndarray)
     k = E / ∫dz/A(z), 참변형률 ε = ln(H / (H − δ)), εp = max(0, ε − σy/E), 현재 단면 A = V / (H − δ),
     마찰 보정 f = 1 + μ·d / (3(H − δ)), d = √(4A/π), μ = 정지 마찰. 모양 차이는 V·A(z)로만 들어간다.
     준정적 곡선(`curve_of`)과 충격 적분(`impact_history`)이 같이 쓴다."""
+    delta = np.asarray(delta, dtype=float)
+    return np.minimum(law.e_mpa / elastic_length(_specimen(asm)) * delta, flow_load(asm, law, delta))
+
+
+def flow_load(asm: CompressionAssembly, law: CompressionLaw, delta: np.ndarray) -> np.ndarray:
+    """`resistance`의 소성 갈래 σf(εp)·A·f N(정적 값, 속도 항 배율 없음)."""
     spec = _specimen(asm)
     h = float(asm.height_mm)
     delta = np.asarray(delta, dtype=float)
     left = h - delta
-    k = law.e_mpa / elastic_length(spec)
     eps_p = np.maximum(np.log(h / left) - law.sigma_y / law.e_mpa, 0.0)
     area = volume(spec) / left
     friction = 1.0 + float(asm.jig.friction_static) * np.sqrt(4.0 * area / math.pi) / (3.0 * left)
-    return np.minimum(k * delta, law.flow_stress(eps_p) * area * friction)
+    return law.flow_stress(eps_p) * area * friction
 
 
 def curve_of(asm: CompressionAssembly, law: CompressionLaw, load: CompressionLoad,
              samples: int = SAMPLES) -> tuple[np.ndarray, np.ndarray]:
     """준정적(처방 속도) 곡선 (위 평판 변위 δ mm, 아래 평판 하중 F N) = (δ, `resistance`(δ)).
-    δ는 0 ~ 끝 변위를 제곱 간격으로 나눈다(탄성 구간이 끝 변위의 몇 %뿐이라 같은 간격이면 처음 기울기를 잴 수 없다)."""
+    δ는 0 ~ 끝 변위를 제곱 간격으로 나눈다(탄성 구간이 끝 변위의 몇 %뿐이라 같은 간격이면 처음 기울기를 잴 수 없다).
+    속도 항(`law.rated`)은 쓰지 않는다(준정적 = 정적 값)."""
     _specimen(asm)
     if load.kind != PRESCRIBED:
         raise MatfitError(ErrorCode.INVALID_INPUT, "처음 속도(충격) 하중의 곡선은 impact_history로 구합니다")
@@ -298,7 +315,9 @@ def _integrate(asm: CompressionAssembly, law: CompressionLaw, load: CompressionL
     """m·ü = −F, 처음 u = 0·u̇ = v₀. 속도를 먼저 고치는 반암시 오일러, 고정 간격 Δt = min(t_y / 20, t_stop / 4000),
     t_y = F_y / (k·v₀). 누름(u̇ > 0) F = `resistance`(표를 선형 보간), 되돌기(u̇가 처음 0 이하가 된 뒤)
     F = max(0, F_max − k_u·(δ_max − δ)), k_u = k·(H / (H − δ_max))²(원기둥·직육면체는 눌려 짧고 굵어진 시편의 E·A_now/(H − δ_max)),
-    F가 0이 되면 떨어짐(그 뒤 0, 다시 닿지 않음 — 중력 없음). 반환 (결과, δ가 ESTIMATE_REACH·H를 넘어 멈췄는가)."""
+    F가 0이 되면 떨어짐(그 뒤 0, 다시 닿지 않음 — 중력 없음). 반환 (결과, δ가 ESTIMATE_REACH·H를 넘어 멈췄는가).
+    속도 항(`law.rated`)이 있으면 누름 F = min(k·u, β(ε̇)·`flow_load`(u)), ε̇ = u̇ / (H − u)(위 평판 속도로 본 시편의
+    참변형률 속도), β = `rate_factor`. 없으면 위의 표 그대로(C1b와 같은 연산)."""
     m, v0, k, f_y = _impact_values(asm, law, load)
     h = float(asm.height_mm)
     dt = min(f_y / (k * v0) / YIELD_STEPS, t_stop / IMPACT_STEPS)
@@ -306,7 +325,10 @@ def _integrate(asm: CompressionAssembly, law: CompressionLaw, load: CompressionL
     dt = t_stop / steps
     reach = ESTIMATE_REACH * h
     cell = reach / (TABLE_POINTS - 1)
-    table = resistance(asm, law, np.linspace(0.0, reach, TABLE_POINTS)).tolist()
+    grid = np.linspace(0.0, reach, TABLE_POINTS)
+    rated = law.rated
+    table = (flow_load(asm, law, grid) if rated else resistance(asm, law, grid)).tolist()
+    c, p = law.rate_c, law.rate_p
     times, forces, moved = [0.0], [0.0], [0.0]
     u, v, f = 0.0, v0, 0.0
     back, separated, deep = False, None, False
@@ -329,6 +351,8 @@ def _integrate(asm: CompressionAssembly, law: CompressionLaw, load: CompressionL
             x = u / cell
             j = min(int(x), TABLE_POINTS - 2)
             f = table[j] + (table[j + 1] - table[j]) * (x - j)
+            if rated:                                   # 표 = 정적 흐름 하중: 속도 배율을 건 뒤 탄성 선과 견준다
+                f = min(k * u, rate_factor(v / (h - u), c, p) * f)
         times.append(i * dt)
         forces.append(f)
         moved.append(u)
@@ -361,7 +385,8 @@ def impact_estimate(asm: CompressionAssembly, law: CompressionLaw, load: Compres
 
 __all__ = ["FOLD_MSG", "GPU_NOTE", "IMPACT_SAMPLES", "INITIAL", "LARGE_REDUCTION", "MASS_KEY", "MASS_REQUIRED_MSG", "MAX_STEPS",
            "PRESCRIBED", "QUASI_STATIC_PERIODS", "SAMPLES", "TOO_DEEP_MSG", "CompressionLaw", "CompressionLoad",
-           "ImpactHistory", "LoadKind", "curve_of", "element_time", "estimate_steps", "impact_estimate", "impact_history",
+           "ImpactHistory", "LoadKind", "curve_of", "element_time", "estimate_steps", "flow_load", "impact_estimate",
+           "impact_history",
            "impact_issues", "law_of", "laws_of", "load_issues", "load_of", "platen_density", "platen_mass", "require_valid",
            "resistance",
            "wave_time"]
