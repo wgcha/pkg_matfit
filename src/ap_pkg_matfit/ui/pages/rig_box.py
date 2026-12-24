@@ -367,8 +367,11 @@ class RigBox(QWidget):
         else:
             force = replace(ifc.force, contact=contact, entity_id=int(eid), component=axis[1],
                             section_plane=ifc.force.section_plane if contact == "section" else ())
+        # 칸은 소수 셋째 자리까지만 보인다: 고치지 않은 칸은 보인 값이 아니라 원래 값을 그대로 둔다
+        center = tuple(v if s.value() == round(v, s.decimals()) else float(s.value())
+                       for s, v in zip(self.center_spins, ifc.mount_center))
         new = replace(ifc, impact_axis=axis, mount_pid=int(self.mount_combo.currentData() or 0),
-                      mount_center=tuple(float(s.value()) for s in self.center_spins), force=force)
+                      mount_center=center, force=force)
         try:
             self.rigs.set_interface(rec.model.rig_id, new)
         except Exception as e:  # noqa: BLE001

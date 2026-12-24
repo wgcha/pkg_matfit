@@ -83,6 +83,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
     def __init__(self, ctx: PanelContext, parent: QWidget | None = None) -> None:
         super().__init__(ctx.label or "시험", DESCRIPTION, parent, titles=cm.step_titles(self.noun))
         self.init_flow(ctx)
+        self._rigs: dict[str, tuple[Any, Any]] = {}               # 방법 ID → 그 시험기의 (설정, 파트)
         self._drawn: Any = None                                   # 3D에 지금 그려 둔 미리보기 모델(시험기만 보일 때는 None)
         self.new_btn.setToolTip("시험기 탭에서 고른 시험기와 처음 지그 값으로 새 시험 레시피를 만들고 듀폰 프레임 시편 전부에 적용합니다.")
         self.issue_field_btn.setToolTip("이 실패를 고칠 입력 칸(시험기, 지그·치수 또는 시편 설계 탭)으로 이동합니다.")
@@ -161,6 +162,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
         self.applies.blockSignals(blocked)
         self._fill_matrix()
         self.refresh_steps()
+        self.refresh_diagram()                                       # 받침이 스테이지 위에 있는지 다시 본다
 
     def _rig_imported(self) -> None:
         self.reload_project()
@@ -200,10 +202,13 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
 
     def after_read(self) -> None:
         """방법의 시험기 설정 사본을 지금 설정으로 본다: 미리보기와 확정은 지금 설정으로 만든다."""
+        self._rigs = {}
         for mid, m in self._methods.items():
             rig = self.svc.current_rig_config(m.rig.rig_id)
             if rig is not None and rig != m.rig:
                 self._methods[mid] = replace(m, rig=rig)
+            if rig is not None:
+                self._rigs[mid] = rig, self._app.rigs.get(rig.rig_id).model.parts
         self._empty_row.setVisible(not self._packages)
         self._estimate_timer.start()
 
@@ -313,7 +318,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
         """도식과 폼의 검사는 오른쪽에 고른 시편(없으면 첫 시편)으로 한다."""
         shown = self._shown_pkg or next((p.package_id for p in self._packages), "")
         frame = self._frame(shown)
-        self.method_editor.set_frame(shown, frame)
+        self.method_editor.set_frame(shown, frame, self._rigs.get(self._method_id or ""))
         if isinstance(self.diagram, TapeImpactDiagram):
             self.diagram.show_setup(self.method_editor.spec(), frame, self.method_editor.values())
 
