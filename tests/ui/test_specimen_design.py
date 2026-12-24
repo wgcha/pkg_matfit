@@ -60,7 +60,7 @@ def test_pkg_saved_without_an_id_gets_one(make_window, project):
     assert {s.package_id for s in ps.load().specimens} == {"pkg_b"} and mp.pkg_combo.currentText() == "pkg_b"
 
 
-def test_empty_id_is_refused_on_every_way_in(project):
+def test_service_refuses_an_empty_id(project):
     ps = project.app().project_service
     pkg = ps.load().packages[0]
     for bad in ("", "  "):
@@ -126,11 +126,10 @@ def test_save_and_its_result_are_on_the_first_screen(make_window, project, qapp,
         mp.side_buttons[side].click()
         mp.pkg_save_btn.click()
         qapp.processEvents()
-        view = QRect(w.mapToGlobal(QPoint(0, 0)), w.size())
-        save, *above = (QRect(b.mapToGlobal(QPoint(0, 0)), b.size()) for b in (mp.pkg_save_btn, *mp.side_buttons.values()))
-        said = QRect(mp.pkg_message.mapToGlobal(QPoint(0, 0)), mp.pkg_message.size())
+        view, save, said, *sides = (QRect(x.mapToGlobal(QPoint(0, 0)), x.size())
+                                    for x in (w, mp.pkg_save_btn, mp.pkg_message, *mp.side_buttons.values()))
         assert "저장됨" in mp.pkg_message.text() and view.contains(save) and view.contains(said)
-        assert not any(save.intersects(b) for b in above) and said.top() - save.bottom() < 20
+        assert not any(save.intersects(b) for b in sides) and said.top() - save.bottom() < 20
 
 
 # ------------------------------------------------------------------------------ 창을 닫을 때
@@ -166,3 +165,24 @@ def test_closing_without_edits_or_by_the_program_does_not_ask(make_window, proje
         if edit:
             w.pages["model"].package_editor.length_spin.setValue(9.0)
         assert close(w)
+
+
+# ------------------------------------------------------------------------------ 시험 탭과 오가기
+@pytest.mark.parametrize("key, side", [("bending", "pkg"), ("impact", "pkg"), ("tape", "tape")])
+def test_step_two_leads_to_the_design_tab_and_the_first_specimen_becomes_the_target(make_window, project, key, side):
+    """대상이 없는 채 만든 시험 레시피: ②는 시편 설계 탭으로 보내고, 처음 만든 시편이 대상으로 켜진다."""
+    mp = make_window(_empty(project)).pages["model"]
+    p = mp.test_panels[key]
+    p.new_btn.click()
+    mp.sub_tabs.setCurrentIndex(mp.tab_index[key])
+    noun = "PKG" if side == "pkg" else "시편"
+    assert p.method().applies_to == () and p.steps.steps[1].text().endswith(f": {noun} 없음")
+    p.steps.clicked.emit(1)
+    assert mp.sub_tabs.currentIndex() == mp.pkg_tab_index and mp._tape_side() == (side == "tape")     # noqa: SLF001
+    new = mp.pkg_copy_btn if side == "pkg" else mp.coupon_editor.new_btn
+    new.click()
+    first = ("pkg_a" if side == "pkg" else "dcb",)
+    assert p.method().applies_to == first
+    mp.pkg_new_id.setText("pkg_b")
+    new.click()                                                              # 대상이 이미 있으면 건드리지 않는다
+    assert len(p._packages) == 2 and p.method().applies_to == first          # noqa: SLF001

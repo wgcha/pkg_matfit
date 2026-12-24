@@ -104,6 +104,7 @@ class CouponEditor(QWidget):
         # 페이지가 붙이는 것
         self.leave: Callable[[str], bool] = lambda _to: True  # 지금 편집을 떠나도 되는가(미저장이면 묻는다)
         self.unsaved: Callable[[], bool] = lambda: False
+        self.created: Callable[[str], str] = lambda _id: ""   # 새 시편을 저장했다. 반환 = 결과 글에 덧붙일 말
         self.confirm_delete: Callable[[str], bool] = lambda text: ask(self, "시편 삭제", text)
 
         # ---------------------------------------------------------- 시편 종류
@@ -467,8 +468,9 @@ class CouponEditor(QWidget):
             return None
         self.new_id_edit.clear()
         self._open[self.kind] = coupon_id
+        note = self.created(coupon_id)
         self.opened.emit()
-        self.tell(done, "success")
+        self.tell(f"{done}{note}", "success")
         return coupon_id
 
     def _made(self, taken: set[str]) -> TapeCoupon | Frame:

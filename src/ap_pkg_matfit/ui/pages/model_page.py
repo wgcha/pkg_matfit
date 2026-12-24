@@ -303,7 +303,7 @@ class ModelPage(QWidget):
         self.package_editor.block_selected.connect(lambda _k: self._update_preview())
         self.pkg_preview.block_clicked.connect(self.package_editor.select_block)
         ce = self.coupon_editor
-        ce.leave, ce.unsaved = self._leave, self.unsaved_package
+        ce.leave, ce.unsaved, ce.created = self._leave, self.unsaved_package, self._aim_recipes
         ce.edited.connect(lambda: self._pkg_edited())
         ce.checked.connect(lambda: self._pkg_issues_changed() if self._tape_side() else None)
         ce.materials_changed.connect(self._coupon_materials_changed)
@@ -482,11 +482,27 @@ class ModelPage(QWidget):
 
     def _import_changed(self) -> None:
         """상세 모델을 가져왔거나 그 연결·장착면·배치를 고쳤다(바로 저장)."""
+        cb = self.pkg_combo
+        seen = {cb.itemData(i) for i in range(cb.count())}
+        self._fill_pkg_combo()
+        self._has["pkg"] = cb.count() > 0
+        self._sync_side()
+        for i in range(cb.count()):
+            if cb.itemData(i) not in seen and (note := self._aim_recipes(cb.itemData(i))):
+                say(self.pkg_message, f"PKG {cb.itemData(i)}을(를) 가져왔습니다.{note}", "success")
         self._each("packages_changed")
         self.refresh_materials()
-        self._fill_pkg_combo()
-        self._has["pkg"] = self.pkg_combo.count() > 0
-        self._sync_side()
+
+    def _aim_recipes(self, package_id: str) -> str:
+        """새로 저장한 PKG·시편을 대상이 하나도 없는 시험 레시피의 대상으로 켠다(시험 레시피를 먼저 만들었을 때). 반환 = 안내 글."""
+        if getattr(self._app, "recipe_links", None) is None:
+            return ""
+        try:
+            package = self._app.project_service.load().package(package_id)
+            done = [mid for p in self.test_panels.values() if hasattr(p, "aim") for mid in p.aim(package)]
+        except Exception as e:  # noqa: BLE001 - PKG·시편은 이미 저장됐다
+            return f" 시험 레시피의 대상으로 켜지 못했습니다 — {describe_error(e)}"
+        return f" 시험 레시피 {', '.join(done)}의 대상으로 켰습니다." if done else ""
 
     def _reload_side(self) -> None:
         """프로젝트를 다시 읽어 시편 설계 탭만 채운다(시험 패널은 그대로)."""
@@ -751,6 +767,7 @@ class ModelPage(QWidget):
         self._pkg_id = self.package_editor.package_id = new
         self.package_editor.package_label.setText(new)
         self.pkg_new_id.clear()
+        self._aim_recipes(new)
         self._fill_pkg_combo()
 
     def save_package(self) -> bool:
@@ -888,7 +905,7 @@ class ModelPage(QWidget):
             say(self.pkg_message, f"PKG {src.package_id} 편집을 먼저 [PKG 저장]하세요(복사는 저장본 기준).", "danger")
             return None
         return self._add_package(m, replace(src, package_id=new),
-                                 f"PKG 복사: {src.package_id} → {new}(저장됨). 시험 탭 '대상 PKG'에서 켜세요.")
+                                 f"PKG 복사: {src.package_id} → {new}(저장됨).", " 시험 탭 '대상 PKG'에서 켜세요.")
 
     def new_package(self) -> str | None:
         """[새로 만들기](PKG가 하나도 없을 때): 처음 치수의 두 층 PKG를 만들어 저장하고 편집기에 연다."""
@@ -901,8 +918,8 @@ class ModelPage(QWidget):
         return self._add_package(m, replace(NEW_PACKAGE, package_id=new),
                                  f"PKG {new}을(를) 만들었습니다. 치수와 재료 값을 확인하고 [PKG 저장]을 누르세요.")
 
-    def _add_package(self, m: Any, pkg: Any, done: str) -> str | None:
-        """새 적층 PKG를 저장하고 연다. 쓸 수 없는 ID면 이유를 보이고 None."""
+    def _add_package(self, m: Any, pkg: Any, done: str, hint: str = "") -> str | None:
+        """새 적층 PKG를 저장하고 연다. 쓸 수 없는 ID면 이유를 보이고 None. `hint` = 대상으로 켠 시험 레시피가 없을 때의 안내."""
         why = check_package_id(pkg.package_id, {p.package_id for p in m.packages if not is_tape(p)})
         if why:
             say(self.pkg_message, why, "danger")
@@ -915,8 +932,9 @@ class ModelPage(QWidget):
         self.pkg_new_id.clear()
         self._pkg_id = pkg.package_id
         self.kind_combo.setCurrentIndex(self.kind_combo.findData("layered"))
+        note = self._aim_recipes(pkg.package_id)
         self.reload_project()
-        say(self.pkg_message, done, "success")
+        say(self.pkg_message, done + (note or hint), "success")
         return pkg.package_id
 
     def _save_families(self, ps: Any) -> None:

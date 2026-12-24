@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButt
                                QWidget)
 
 from ap_pkg_matfit.application.method_fields import merge_edits
+from ap_pkg_matfit.application.recipe_combos import combo_id
+from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.geometry import is_imported, is_tape
 from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
@@ -363,6 +365,7 @@ class ComboLinkState:
     남으면 [시험 레시피 확정]·[선택 조합 확정]·[모두 확정]이 잇는다(`RecipeLinkService.relink_combos`). 잇기를 해 봤는데
     남은 케이스(케이스 조건이 확정본과 다름)는 같은 확정본에서는 다시 세지 않는다(버튼이 할 일 없이 켜져 있지 않게)."""
     noun = "PKG"                                         # 시험 대상을 부르는 말(테이프 패널은 "시편")
+    design_hint = "시편 설계 탭에서 PKG를 만드세요"      # 대상이 프로젝트에 하나도 없을 때 단계 ②의 안내
 
     def init_link_state(self) -> None:
         self._unlinked: dict[str, tuple[str, ...]] = {}       # 조합 ID → 확정인데 연결 안 된 케이스(셀 것만)
@@ -423,6 +426,38 @@ class ComboLinkState:
             shown, mine = (replace(now, applies_to=tuple(x))
                            for x in (self.applies.applies, packages))  # type: ignore[attr-defined]
             return links.set_applies_to(kind, method_id, list(merge_edits(shown, mine, now)[0].applies_to))
+
+    def valid_targets(self, method_id: str, packages: Sequence[Any]) -> tuple[str, ...]:
+        """새 방법에 처음 켤 대상: `packages` 중 조합 ID를 만들 수 있는 것."""
+        out = []
+        for p in packages:
+            try:
+                combo_id(method_id, p.package_id)
+            except MatfitError:
+                continue
+            out.append(p.package_id)
+        return tuple(out)
+
+    def aim(self, package: Any) -> list[str]:
+        """새로 저장한 PKG·시편을, 대상이 하나도 없는 이 탭의 시험 레시피에 켠다(시험 레시피를 먼저 만들었을 때). 대상이 이미
+        있으면 건드리지 않는다. 반환 = 켠 시험 레시피."""
+        if not self.takes(package):  # type: ignore[attr-defined]
+            return []
+        app, kind = self._app, self.link_kind  # type: ignore[attr-defined]
+        ps, links = app.project_service, app.recipe_links
+        done = []
+        with ps.hold_lock():
+            known = [p for p in ps.load().packages if self.takes(p)]  # type: ignore[attr-defined]
+            for mid in links.service(kind).methods():
+                try:
+                    now = links.service(kind).method(mid)
+                except MatfitError:                       # 읽을 수 없는 시험 레시피는 조합 현황이 까닭을 보인다
+                    continue
+                targets = self.valid_targets(mid, [package])
+                if targets and not cm.keep_known({mid: now}, (), known)[0][mid].applies_to:
+                    links.set_applies_to(kind, mid, targets)
+                    done.append(mid)
+        return done
 
     def pending_links(self, statuses: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
         """PKG → 확정인데 연결 안 된 케이스(`statuses` = PKG → ComboStatus, 이 방법 행)."""

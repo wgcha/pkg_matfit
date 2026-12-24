@@ -213,7 +213,8 @@ class PackageEditor(QWidget):
         self._stash: dict[int, tuple[dict[str, Any], list[Layer]]] = {}   # 줄인 블록(저장 전 다시 늘리면 되살림)
         self._quiet = 0                  # >0: 코드가 칸을 채우는 중(편집 신호 없음)
         self._card_notes: dict[str, str] = {}   # 재료 키 → 재료 모델 칸 툴팁(재료카드 연결, 단계 18 L2)
-        self.setStyleSheet(f"QAbstractSpinBox:disabled,QTableView:disabled{{color:{theme.TEXT_FAINT};}}")   # PKG가 없을 때 흐리게
+        # PKG가 없어 끈 숫자 칸과 표도 흐리게
+        self.setStyleSheet(f"QAbstractSpinBox:disabled,QTableView:disabled{{color:{theme.TEXT_FAINT};}}")
         self.package_label = QLabel("-")
         self.package_label.setObjectName("cardTitle")
         self.length_spin = _dspin(0.1, 1000.0)

@@ -19,7 +19,6 @@ from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui.pages.combo_tabs import ComboLinkState
 from ap_pkg_matfit.ui.pages.method_flow import MethodFlow, ModelEntry
 from ap_pkg_matfit.ui.pages.recipe_library_actions import RecipeLibraryActions
-from ap_pkg_matfit.ui.pages.recipe_steps import TODO
 from ap_pkg_matfit.ui.pages.tape_jig_editor import TapeJigEditor
 from ap_pkg_matfit.ui.pages.test_panel import PanelContext, TestPanelFrame, say
 from ap_pkg_matfit.ui.tape_jig_diagram import TapeJigDiagram
@@ -52,11 +51,10 @@ _FIELD_OF = {"friction": "friction_static"}
 
 class SpecimenFlow(MethodFlow):
     """테이프 시편을 시험하는 두 화면(정적·고속)이 함께 쓰는 흐름: `MethodFlow`에 만들지 못한 시편의 고칠 칸, 고친 뒤 지난 오류
-    내리기, 시편이 없을 때의 안내, 지그 폼과 변수 도식을 더했다.
+    내리기, 지그 폼과 변수 도식을 더했다.
 
     패널은 `init_flow` → `add_form_tab(지그 폼)` → `add_flow_tabs` 순서로 부르고 아래를 채운다. 지그 폼에는 `MethodFlow`가 쓰는 것에
     더해 `values`(칸 이름 → 값)·`key_of`(칸 → 이름)·`focus_key`(이름 → 초점)가 있다."""
-    design_hint = ""                          # 시편이 없을 때 단계 ②의 글
     design_kinds: tuple[str, ...] = ()        # 이 시험이 쓰는 시편 종류(`coupon_editor.KINDS`). 시편이 없으면 첫 종류를 연다
     form_paths = ""                           # 값 오류 경로의 앞부분: 지그 폼의 칸
     specimen_paths = ""                       # 값 오류 경로의 앞부분: 시편의 칸
@@ -180,15 +178,9 @@ class SpecimenFlow(MethodFlow):
         if self.load_message.property("tone") == "danger":
             say(self.load_message, "")
 
-    # ================================================================ 시편이 없을 때: ②가 시편 설계 탭으로 보낸다
     def refresh_steps(self) -> None:
         self._drop_fixed_failures()
         super().refresh_steps()
-        if self.method() is not None and not self._packages:
-            self.steps.set(1, TODO, f"{self.noun} 없음", self.design_hint)
-
-    def needs_design(self) -> bool:
-        return not self._packages or super().needs_design()
 
     # ================================================================ 변수 도식
     def diagram_key(self, widget: QWidget) -> str | None:
