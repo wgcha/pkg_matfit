@@ -91,16 +91,20 @@ def make_impact_project(tmp_path: Path, *, confirm: bool = True) -> tuple[Impact
     for cid, (package_id, velocity) in CASES.items():
         case = svc.case_for_condition(METHOD, cid, f"spec_{package_id}")
         ps.add_case(replace(case, load=tuple({**dict(case.load), "velocity": velocity}.items())), join_stages=False)
-        curve = measured(package_id, velocity)
-        app.project_service._register_dataset(cid, [                                    # noqa: SLF001 - 시험 보조
-            CurveSeries(curve.time, curve.force * s, AxisKind.TIME, AxisKind.FORCE, "s", "N", source_sha256=None,
-                        synthetic=True, label=f"r{k + 1:02d}") for k, s in enumerate((0.99, 1.01))], BandSpec())
+        add_measured_dataset(app, cid, measured(package_id, velocity))
     if confirm:
         for r in app.recipe_links.confirm_combos(TAPE_IMPACT_LINK.kind, METHOD, (FRAME_A, FRAME_B)):
             assert r.error is None, r.error
         for cid in CASES:
             ps.apply_auto_end_time(cid)
     return fx, app
+
+
+def add_measured_dataset(app: App, case_id: str, curve: ImpactCurve) -> None:
+    """센서 힘으로 만든 반복 곡선 2개(±1 %, 합성)를 등록한다."""
+    app.project_service._register_dataset(case_id, [                                     # noqa: SLF001 - 시험 보조
+        CurveSeries(curve.time, curve.force * s, AxisKind.TIME, AxisKind.FORCE, "s", "N", source_sha256=None,
+                    synthetic=True, label=f"r{k + 1:02d}") for k, s in enumerate((0.99, 1.01))], BandSpec())
 
 
 def measured(package_id: str, velocity: float, *, rated: bool = True, end_time: float = 4.0e-4) -> ImpactCurve:
@@ -152,5 +156,6 @@ stages:
     return RECIPE
 
 
-__all__ = ["BASELINE", "CASES", "FRAME_A", "FRAME_B", "METHOD", "RATE_KEYS", "RECIPE", "STATIC_KEYS", "ImpactProject", "frames",
-           "make_impact_project", "measured", "stage_text", "tape_impact_registered", "write_impact_recipe"]
+__all__ = ["BASELINE", "CASES", "FRAME_A", "FRAME_B", "METHOD", "RATE_KEYS", "RECIPE", "STATIC_KEYS", "ImpactProject",
+           "add_measured_dataset", "frames", "make_impact_project", "measured", "stage_text", "tape_impact_registered",
+           "write_impact_recipe"]
