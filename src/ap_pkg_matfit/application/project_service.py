@@ -22,9 +22,10 @@ from ap_pkg_matfit.domain.curves import (
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import is_compression, is_specimen
 from ap_pkg_matfit.domain.geometry import (
-    PackageSpec, is_tape, material_modes, package_test_issue, validate_package, validate_setup,
+    PackageSpec, is_tape, material_modes, package_test_issue, tape_material_of, validate_package, validate_setup,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
+from ap_pkg_matfit.domain.impact_record import from_first_load, record_notes
 from ap_pkg_matfit.domain.material_cards import (
     MaterialCardLink, check_card_id, check_material_key, effective_material_modes, link_of,
 )
@@ -33,7 +34,6 @@ from ap_pkg_matfit.domain.knowledge.catalog import BoundOrigin, MaterialFamily
 from ap_pkg_matfit.domain.search_bounds import KeyBounds, Limit, key_bounds
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec, ObservationSet, Specimen
-from ap_pkg_matfit.domain.tape_coupon import TapeCoupon
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 from ap_pkg_matfit.domain.tests import DT2MS_KEY, JigProfile, apply_jig_overrides, auto_end_time_s
 
@@ -178,12 +178,15 @@ def check_package_slot(old: PackageSpec | None, package: PackageSpec, *, allow_d
                        f"이하여야 한다({len(package.package_id)}자) — 시험 모델 이름 규칙", "package.package_id")
 
 
-def _coupon_card_issue(coupon: TapeCoupon, material: str, card_kind: str) -> str:
-    """테이프 시편 `coupon`의 재료 `material`에 그 종류(value|raw)의 카드를 쓸 수 없는 이유. 쓸 수 있거나 시편에 없는 재료면 "".
-    카드가 재료 모델을 정하므로 테이프는 점착 요소가 아니게 되고, 원본 카드 판은 E·밀도를 읽을 수 없다."""
-    if material == coupon.tape_material:
+def _coupon_card_issue(package: PackageSpec, material: str, card_kind: str) -> str:
+    """테이프 시편 `package`의 재료 `material`에 그 종류(value|raw)의 카드를 쓸 수 없는 이유. 쓸 수 있거나 시편에 없는 재료, 테이프
+    시편이 아닌 PKG면 "". 카드가 재료 모델을 정하므로 테이프는 점착 요소가 아니게 되고, 원본 카드 판은 E·밀도를 읽을 수 없다."""
+    tape = tape_material_of(package)
+    if tape is None:
+        return ""
+    if material == tape:
         return "테이프 재료에는 재료카드를 쓸 수 없습니다 — 값을 직접 넣으세요"
-    if material == coupon.arm_material and card_kind == "raw":
+    if card_kind == "raw" and any(la.material == material for la in package.layers):
         return "시편의 판에는 원본 카드를 쓸 수 없습니다 — 값 카드를 고르거나 값을 직접 넣으세요"
     return ""
 
@@ -212,6 +215,12 @@ def _test_kind(test_id: str) -> TestKind:
     if k is None:
         raise _invalid(f"알 수 없는 시험 종류: {test_id!r}", "test_id")
     return k
+
+
+def _impact_record(case: CaseSpec) -> bool:
+    """데이터를 충격 기록으로 정리하고 검사하는 시험인가(`domain/impact_record`)."""
+    kind = TEST_KINDS.get(case.test_id)
+    return kind is not None and kind.impact_record
 
 
 def _load_fixed(case: CaseSpec) -> bool:
@@ -411,6 +420,7 @@ class ProjectService:
         self.last_recipe_joins: tuple[tuple[str, tuple[str, ...]], ...] = ()
         self._retarget_profiles: object | None = None  # (files, old, new) → 바꾼 레시피 경로, bootstrap이 붙인다
         self.last_end_time_kept: tuple[str, ...] = ()   # 마지막 시험 레시피 연결에서 직접 정한 종료 시간을 지킨 케이스
+        self.last_data_notes: tuple[str, ...] = ()     # 마지막 표 등록에서 사용자가 고쳐야 할 데이터 문제(파일마다)
         self.last_load_gap = ""         # 마지막 데이터 등록에서 하중을 데이터에 맞추지 못한 이유(맞췄으면 빈 글)
         self.last_profile_retargets: tuple[str, ...] = ()
         self._cards: MaterialCardLibrary | None = None   # 전역 재료카드 라이브러리(단계 18), bootstrap이 붙인다
@@ -582,6 +592,11 @@ class ProjectService:
         for c in curves:
             if c.y_unit != U.FORCE:
                 raise MatfitError(ErrorCode.INVALID_INPUT, "힘 단위는 N이어야 한다")
+        starts: list[float] = []
+        if _impact_record(case) and curves[0].x_kind == AxisKind.TIME:
+            tidy = [from_first_load(c) for c in curves]
+            curves, starts = [c for c, _ in tidy], [s for _, s in tidy]
+            band_spec = replace(band_spec, n_points=max(band_spec.n_points, *(c.x.size for c in curves)))
         band = build_band(curves, band_spec)
         target = band.target_curve(band_spec.target)
         first = curves[0]
@@ -611,6 +626,8 @@ class ProjectService:
             "curves_sha256": sha256_bytes(curves_csv), "band_sha256": sha256_bytes(band_csv),
             "target_sha256": sha256_bytes(target_csv),
         }
+        if starts:                                    # 정리하기 전 기록에서 하중이 걸리기 시작한 시각
+            meta["first_load_s"] = starts
         if import_meta is not None:
             meta["import"] = to_jsonable(dict(import_meta))
         dataset_id = "ds-" + content_hash(meta)[:12]
@@ -880,11 +897,12 @@ class ProjectService:
         def fn(m: ProjectManifest) -> ProjectManifest:
             old = m.package(package.package_id)
             check_package_slot(old, package, allow_drop_blocks=allow_drop_blocks)
-            for lk in m.material_cards if package.tape is not None else ():
-                if _coupon_card_issue(package.tape, lk.material, lk.kind):
-                    field = "tape_material" if lk.material == package.tape.tape_material else "arm_material"
+            for lk in m.material_cards:
+                if _coupon_card_issue(package, lk.material, lk.kind):
+                    part, metal = ("tape", "arm") if package.frame is None else ("frame", "panel")
+                    field = "tape" if lk.material == tape_material_of(package) else metal
                     raise _invalid(f"재료 {lk.material}에 재료카드가 연결돼 있습니다 — 다른 재료 이름을 쓰세요",
-                                   f"package.tape.{field}")
+                                   f"package.{part}.{field}_material")
             if old is None:
                 return replace(m, packages=m.packages + (package,))
             return replace(m, packages=tuple(package if p.package_id == package.package_id else p
@@ -910,8 +928,9 @@ class ProjectService:
                 raise _invalid(f"시편 {package_id}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {', '.join(methods)}. "
                                "압축 탭의 대상 시편에서 먼저 끄세요", "package_id")
             if methods:
+                tab = "테이프 정적" if pkg.frame is None else "테이프 고속"
                 raise _invalid(f"시편 {package_id}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {', '.join(methods)}. "
-                               "테이프 정적 탭의 대상 시편에서 먼저 끄세요", "package_id")
+                               f"{tab} 탭의 대상 시편에서 먼저 끄세요", "package_id")
             return replace(m, packages=tuple(p for p in m.packages if p.package_id != package_id),
                            specimens=tuple(s for s in m.specimens if s.specimen_id not in linked))
         return self._mutate(fn)
@@ -1168,7 +1187,7 @@ class ProjectService:
                               f"{LIBRARY_DAMAGED}: 다시 가져오기 ({card_id}: 재료 모델에 없는 파라미터 {unknown})",
                               issues=(Issue(ErrorCode.INVALID_STATE, f"materials.{card_id}", LIBRARY_DAMAGED),))
         for p in m.packages:
-            why = _coupon_card_issue(p.tape, material, entry.kind) if p.tape is not None else ""
+            why = _coupon_card_issue(p, material, entry.kind)
             if why:
                 raise _invalid(why, "material")
         return entry, data, meta
@@ -1431,15 +1450,15 @@ class ProjectService:
 
     def preview_table(self, source: Path, mapping: curve_table.TableMapping | None = None,
                       case_id: str | None = None) -> curve_table.TablePreview:
-        prefer = "displacement"
+        prefer, impact = "displacement", False
         if case_id is not None:
             case = self.load().case(case_id)
             if case is None:
                 raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
             k = TEST_KINDS.match(case.test_id)
             if k is not None:
-                prefer = k.x_axis
-        return curve_table.preview(Path(source).read_bytes(), mapping, prefer)
+                prefer, impact = k.x_axis, k.impact_record
+        return curve_table.preview(Path(source).read_bytes(), mapping, prefer, impact)
 
     def import_table(self, sources: Sequence[Path], mapping: curve_table.TableMapping, case_id: str,
                      end_indices: Sequence[int | None] = (), band: BandSpec = BandSpec(),
@@ -1447,8 +1466,9 @@ class ProjectService:
         """시험 표 파일을 케이스 데이터셋으로 등록한다. append=True면 기존 반복 곡선 뒤에 덧붙인 새 데이터셋을,
         False면 새 파일만으로 된 데이터셋을 만들어 케이스에 연결한다(이전 데이터셋 파일은 지우지 않는다).
         복제로 다른 케이스의 데이터셋을 공유 중인 케이스는 append여도 새 파일만으로 된 데이터셋을 만든다.
-        등록한 뒤 하중(종료 시간·속도)을 데이터에 맞추지 못하면 등록은 그대로 끝내고 이유를 `last_load_gap`에 남긴다."""
-        self.last_load_gap = ""
+        등록한 뒤 하중(종료 시간·속도)을 데이터에 맞추지 못하면 등록은 그대로 끝내고 이유를 `last_load_gap`에 남긴다.
+        충격 기록(`TestKind.impact_record`)에서 사용자가 고쳐야 할 것은 `last_data_notes`에 남긴다."""
+        self.last_load_gap, self.last_data_notes = "", ()
         case = self.load().case(case_id)
         if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
@@ -1461,12 +1481,17 @@ class ProjectService:
         trims: list[curve_table.TrimInfo] = []
         encodings: list[str] = []
         delimiters: list[str] = []
+        impact = _impact_record(case)
         for i, src in enumerate(sources):
             data = Path(src).read_bytes()
             sha = sha256_bytes(data)
             sniff = curve_table.sniff_table(data)
             end = end_indices[i] if i < len(end_indices) else None
-            curve, trim = curve_table.build_curve(data, mapping, end, sha, f"r{i + 1:02d}")  # append면 아래서 재명명
+            # 이름(r01…)은 append면 아래서 다시 붙인다
+            curve, trim = curve_table.build_curve(data, mapping, end, sha, f"r{i + 1:02d}", sniff, impact)
+            if impact and curve.x_kind == AxisKind.TIME:
+                name = f"{Path(src).name}: " if len(sources) > 1 else ""
+                self.last_data_notes += tuple(name + n for n in record_notes(curve.x, curve.y))
             ref = self._files.write_bytes_atomic(f"inputs/raw/in-{sha[:12]}/{Path(src).name}", data,
                                                  kind="raw_curve")
             raw_refs.append(ref)

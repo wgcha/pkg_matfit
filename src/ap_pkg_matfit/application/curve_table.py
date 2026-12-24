@@ -16,6 +16,7 @@ from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries, FailureRule, detect_failure
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import sha256_bytes
+from ap_pkg_matfit.domain.impact_record import first_impact_end, first_load, record_notes
 
 Delimiter = Literal[",", "\t", "whitespace"]
 XKind = Literal["displacement", "time"]
@@ -206,8 +207,9 @@ def _unit_of(header: str, dimension: str) -> str | None:
     return None
 
 
-def recommend_mapping(sniff: TableSniff, prefer_x: Literal["displacement", "time"] = "displacement"
-                      ) -> TableMapping | None:
+def recommend_mapping(sniff: TableSniff, prefer_x: Literal["displacement", "time"] = "displacement",
+                      impact: bool = False) -> TableMapping | None:
+    """`impact` = 쉬는 구간이 긴 충격 기록: 하중 부호를 중앙값(쉬는 구간의 잡음)이 아니라 처음 걸리는 하중으로 정한다."""
     low = [h.lower() for h in sniff.header]
     load = next((i for i, h in enumerate(low) if _RE_LOAD.search(h)), None)
     if load is None:
@@ -230,7 +232,7 @@ def recommend_mapping(sniff: TableSniff, prefer_x: Literal["displacement", "time
         x_unit = _unit_of(sniff.header[xi], "time") or U.TIME
     y_unit = _unit_of(sniff.header[load], "force") or U.FORCE
     col_x, col_y = sniff.data[:, xi], sniff.data[:, load]
-    sign_y = -1.0 if float(np.median(col_y)) < 0 else 1.0
+    sign_y = -1.0 if float(col_y[first_load(col_y)] if impact else np.median(col_y)) < 0 else 1.0
     sign_x = -1.0 if col_x[-1] < col_x[0] else 1.0
     return TableMapping(sniff.header[xi], sniff.header[load], kind, x_unit, y_unit,   # type: ignore[arg-type]
                         sign_x=sign_x, sign_y=sign_y)
@@ -267,14 +269,17 @@ def monotonic_end_index(x: np.ndarray) -> int:
 # ---------------------------------------------------------------- 곡선 생성
 
 def build_curve(data: bytes, mapping: TableMapping, end_index: int | None, source_sha256: str,
-                label: str) -> tuple[CurveSeries, TrimInfo]:
-    sniff = sniff_table(data)
+                label: str, sniff: TableSniff | None = None, impact: bool = False) -> tuple[CurveSeries, TrimInfo]:
+    """`end_index` None = 추천 끝점, `sniff` = `data`를 이미 읽은 결과(없으면 읽는다), `impact` = `preview`와 같다."""
+    sniff = sniff_table(data) if sniff is None else sniff
     x, y = convert_columns(sniff, mapping)
     n_raw = int(x.size)
-    rec = monotonic_end_index(x)
+    rec = longest = monotonic_end_index(x)
+    if impact and mapping.x_kind == "time" and longest >= _MIN_END_INDEX:
+        rec = first_impact_end(x[: longest + 1], y[: longest + 1])
     end = rec if end_index is None else int(end_index)
-    if end > rec:
-        raise _invalid(f"끝점 {end}이 추천 끝점 {rec}(엄격 증가 마지막 지점)을 넘는다", "end_index")
+    if end > longest:
+        raise _invalid(f"끝점 {end}이 추천 끝점 {longest}(엄격 증가 마지막 지점)을 넘는다", "end_index")
     if end < _MIN_END_INDEX:
         raise _invalid(f"끝점은 {_MIN_END_INDEX} 이상이어야 한다: {end}", "end_index")
     kind = AxisKind.DISPLACEMENT if mapping.x_kind == "displacement" else AxisKind.TIME
@@ -292,12 +297,14 @@ def build_curve(data: bytes, mapping: TableMapping, end_index: int | None, sourc
     return curve, TrimInfo(n_raw, rec, end, fidx, failed)
 
 
-def preview(data: bytes, mapping: TableMapping | None = None, prefer_x: str = "displacement") -> TablePreview:
+def preview(data: bytes, mapping: TableMapping | None = None, prefer_x: str = "displacement",
+            impact: bool = False) -> TablePreview:
+    """`impact` = 충격 기록(`TestKind.impact_record`): 첫 충격이 끝난 곳을 끝점으로 추천하고, 고칠 것이 있으면 경고 `Issue`로 알린다."""
     sniff = sniff_table(data)
     issues: list[Issue] = []
     used = mapping
     if used is None:
-        used = recommend_mapping(sniff, prefer_x)    # type: ignore[arg-type]
+        used = recommend_mapping(sniff, prefer_x, impact)    # type: ignore[arg-type]
     empty = np.zeros(0)
     if used is None:
         issues.append(Issue(ErrorCode.INVALID_INPUT, "mapping", "헤더에서 열을 추천하지 못했다: 열을 직접 지정한다"))
@@ -313,9 +320,13 @@ def preview(data: bytes, mapping: TableMapping | None = None, prefer_x: str = "d
         kind = AxisKind.DISPLACEMENT if used.x_kind == "displacement" else AxisKind.TIME
         unit = U.LENGTH if kind == AxisKind.DISPLACEMENT else U.TIME
         try:
+            if impact and kind == AxisKind.TIME:
+                rec = first_impact_end(x[: rec + 1], y[: rec + 1])
             c = CurveSeries(x[: rec + 1], y[: rec + 1], kind, AxisKind.FORCE, unit, U.FORCE, source_sha256=None)
             failed, fidx = detect_failure(c, FailureRule())
             trim = TrimInfo(int(x.size), rec, rec, fidx, failed)
+            if impact and kind == AxisKind.TIME:
+                issues.extend(Issue(ErrorCode.INVALID_INPUT, "데이터", n, "warning") for n in record_notes(c.x, c.y))
         except MatfitError as e:
             issues.extend(e.issues or (Issue(e.code, "table", e.message),))
     else:
