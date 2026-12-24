@@ -3,6 +3,10 @@
 두 그림은 같은 배율로 시편의 실제 비율대로 그린다(너무 가늘거나 납작하면 알아볼 만큼 키운다). 시편만 그린다(평판은 압축 탭의
 미리보기가 보인다). 칸 키 = `CompressionSpecimen`의 필드 이름(`shape`·`height_mm`·`diameter_mm`·`top_diameter_mm`·`length_mm`·
 `width_mm`·`material`)이고, 누른 칸의 치수선이 빨갛다. 원뿔대는 윗면이 넓어도 그대로 그린다.
+
+`CompressionJigDiagram`은 압축 탭 '지그·치수'의 도식이다(§9.2): 같은 시편 그림에 두 평판(아래 고정·위 내려옴)과 닿는 두 면의
+마찰, 요소 크기 격자, 위 평판의 속도·질량(케이스별 하중)을 더한다. 칸 키 = `CompressionJigEditor`의 칸 이름(`friction_static`·
+`friction_dynamic`·`friction_decay`·`mesh.size_mm`). 시편 치수는 오른쪽에 고른 시편(없으면 처음 원기둥)으로 그린다.
 """
 from __future__ import annotations
 
@@ -12,8 +16,8 @@ from typing import Any
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen, QPolygonF
 
-from ap_pkg_matfit.domain.compression_spec import SHAPE_LABELS
-from ap_pkg_matfit.ui.variable_diagram import ACCENT, CAPTION_HEIGHT, FAINT, INK, VariableDiagram
+from ap_pkg_matfit.domain.compression_spec import PLATEN_SCALE, SHAPE_LABELS
+from ap_pkg_matfit.ui.variable_diagram import ACCENT, CAPTION_HEIGHT, COL, FAINT, INK, VariableDiagram
 
 BODY_COLOR = QColor("#A3B5C9")           # 시편(금속)
 TOP_COLOR = QColor("#C9D6E3")            # 위에서 본 면의 윗면(원뿔대)
@@ -203,4 +207,124 @@ class CompressionDiagram(VariableDiagram):
         self._across(p, r, c.x() - bp / 2, c.x() + bp / 2, c.y() + big / 2 + 10, "diameter_mm", "아랫면 지름", above=False)
 
 
-__all__ = ["BODY_COLOR", "DESCRIPTIONS", "CompressionDiagram"]
+JIG_DESCRIPTIONS: Mapping[str, str] = {
+    "friction_static": "정적 마찰 μs: 위·아래 평판이 시편에 닿는 두 면(굵은 선)에 같은 값을 씁니다. 크면 옆면이 불룩해지고 하중이 "
+                       "커집니다.",
+    "friction_dynamic": "동적 마찰 μd: 두 면이 미끄러지는 동안의 마찰입니다. 비우면 정적 μs와 같습니다.",
+    "friction_decay": "감쇠 DC: 미끄러지는 속도에 따라 μs에서 μd로 바뀌는 빠르기입니다. μd가 μs와 다를 때만 씁니다.",
+    "mesh.size_mm": "요소 크기: 시편 요소 한 변의 크기입니다(격자). 평판 면의 요소도 같은 크기입니다.",
+}
+PLATEN_NOTE = f"평판: 시편의 {PLATEN_SCALE:g}배, 자동"
+LOAD_NOTE = "속도 v · 질량 m (케이스별 하중)"
+PLATEN_PX = 9.0                          # 평판 두께[px](설명용, 실제 두께와 무관)
+
+
+class CompressionJigDiagram(CompressionDiagram):
+    """압축 지그 도식: 왼쪽 = 옆에서 본 평판·시편·마찰·위 평판 하중, 오른쪽 = 위에서 본 평판과 시편 바닥. `set_values`에는
+    시편 칸(`CompressionSpecimen` 필드)과 지그 칸을 함께 준다."""
+
+    titles = ("옆에서 본 평판·시편", "위에서 본 평판")
+
+    def describe(self, key: str) -> str:
+        return JIG_DESCRIPTIONS.get(key, "") or super().describe(key)
+
+    def value_text(self, key: str) -> str:
+        if key == "friction_dynamic" and self.values.get(key) is None:
+            return "= μs"
+        if key == "mesh.size_mm":
+            text = VariableDiagram.value_text(self, key)
+            return f"{text} mm" if text else ""
+        return super().value_text(key)
+
+    def view_rects(self, w: float, h: float) -> tuple[QRectF, QRectF]:
+        """좌우로 놓는다(옆면 58 %, 위에서 본 면 42 %)."""
+        top, height = 22, h - 22 - CAPTION_HEIGHT
+        cut = round(w * 0.58)
+        return QRectF(8, top, cut - 16, height), QRectF(cut + 8, top, w - cut - 16, height)
+
+    def _jig_scale(self, side: QRectF, top: QRectF) -> float:
+        h, bottom, top_w, fx, fy = self._sizes()
+        plate = PLATEN_SCALE * max(fx, fy)
+        fits = ((side.width() - 150.0, max(bottom, top_w)), (side.height() - 2 * PLATEN_PX - 44.0, h),
+                (top.width() - 24.0, plate), (top.height() - 34.0, plate))
+        return max(min((room / mm for room, mm in fits if mm > 0), default=1.0), 1e-9)
+
+    def paint_views(self, p: QPainter, left: QRectF, right: QRectF) -> None:
+        scale = self._jig_scale(left, right)
+        for draw, rect in ((self._jig_side, left), (self._jig_top, right)):
+            p.save()
+            draw(p, rect, scale)
+            p.restore()
+
+    def _jig_side(self, p: QPainter, r: QRectF, scale: float) -> None:
+        h, bottom, top, fx, fy = self._sizes()
+        hp, bp, tp = self._px(h, scale), self._px(bottom, scale), self._px(top, scale)
+        plate = min(PLATEN_SCALE * max(fx, fy) * scale, r.width() - 150.0)
+        cx = r.left() + 30.0 + max(plate, max(bp, tp)) / 2
+        cy = r.top() + 30.0 + PLATEN_PX + hp / 2
+        y0, y1 = cy - hp / 2, cy + hp / 2                              # 시편 윗면·아랫면 = 평판 면
+        body = QPolygonF([QPointF(cx - tp / 2, y0), QPointF(cx + tp / 2, y0),
+                          QPointF(cx + bp / 2, y1), QPointF(cx - bp / 2, y1)])
+        p.setPen(QPen(INK, 1.0))
+        p.setBrush(BODY_COLOR)
+        p.drawPolygon(body)
+        size = self._num("mesh.size_mm")                              # 요소 격자(가로줄: 층, 세로줄: 단면 칸)
+        on = self._is("mesh.size_mm")
+        step = size * scale
+        if step >= 3.0:
+            pen = QPen(ACCENT if on else FAINT, 1.0 if on else 0.6)
+            p.setPen(pen)
+            n = int(hp / step)
+            for k in range(1, n + 1):
+                y = y1 - k * step
+                if y <= y0 + 0.5:
+                    break
+                half = (bp + (tp - bp) * (y1 - y) / max(hp, 1e-9)) / 2
+                p.drawLine(QPointF(cx - half, y), QPointF(cx + half, y))
+        self._dim(p, QPointF(cx + max(bp, tp) / 2 + 6, y1), QPointF(cx + max(bp, tp) / 2 + 6, y1 - max(step, 6.0)), "", on)
+        self._text(p, QRectF(cx + max(bp, tp) / 2 + 12, y1 - 18, 120, 17), f"요소 {self.value_text('mesh.size_mm')}", on,
+                   Qt.AlignLeft | Qt.AlignVCenter)
+        # 두 평판: 아래는 고정(해칭), 위는 내려온다(화살표)
+        for y, fixed in ((y1, True), (y0 - PLATEN_PX, False)):
+            p.setPen(QPen(INK, 1.0))
+            p.setBrush(COL["fixture"])
+            p.drawRect(QRectF(cx - plate / 2, y, plate, PLATEN_PX))
+            if fixed:
+                self._hatch(p, cx - plate / 2, cx + plate / 2, y + PLATEN_PX)
+        # 닿는 두 면의 마찰(굵은 선)과 이름
+        f_on = self._is("friction_static", "friction_dynamic", "friction_decay")
+        p.setPen(QPen(ACCENT if f_on else INK, 3.0 if f_on else 1.8))
+        p.drawLine(QPointF(cx - tp / 2, y0), QPointF(cx + tp / 2, y0))
+        p.drawLine(QPointF(cx - bp / 2, y1), QPointF(cx + bp / 2, y1))
+        mu = f"μs {self.value_text('friction_static')}"
+        if self.values.get("friction_dynamic") is not None:
+            mu += f" · μd {self.value_text('friction_dynamic')}"
+        x_text = cx + plate / 2 + 8
+        for y in (y0 - PLATEN_PX / 2, y1 + PLATEN_PX / 2):
+            self._text(p, QRectF(x_text, y - 9, r.right() - x_text, 18), mu, f_on, Qt.AlignLeft | Qt.AlignVCenter)
+        # 위 평판의 하중(속도·질량은 케이스마다)
+        ya = y0 - PLATEN_PX
+        p.setPen(QPen(INK, 1.6))
+        p.drawLine(QPointF(cx, ya - 22), QPointF(cx, ya - 2))
+        p.drawLine(QPointF(cx, ya - 2), QPointF(cx - 4, ya - 9))
+        p.drawLine(QPointF(cx, ya - 2), QPointF(cx + 4, ya - 9))
+        self._text(p, QRectF(cx + 8, ya - 26, r.right() - cx - 8, 18), LOAD_NOTE, False, Qt.AlignLeft | Qt.AlignVCenter)
+
+    def _jig_top(self, p: QPainter, r: QRectF, scale: float) -> None:
+        _h, bottom, top, fx, fy = self._sizes()
+        plate = PLATEN_SCALE * max(fx, fy) * scale
+        c = QPointF(r.center().x(), r.top() + 4 + plate / 2)
+        p.setPen(QPen(INK, 1.0))
+        p.setBrush(COL["fixture"])
+        p.drawRect(QRectF(c.x() - plate / 2, c.y() - plate / 2, plate, plate))
+        p.setBrush(BODY_COLOR)
+        if self.shape == "box":
+            w, d = self._px(fx, scale), self._px(fy, scale)
+            p.drawRect(QRectF(c.x() - w / 2, c.y() - d / 2, w, d))
+        else:
+            big = self._px(max(bottom, top), scale)
+            p.drawEllipse(c, big / 2, big / 2)
+        self._text(p, QRectF(r.left(), c.y() + plate / 2 + 4, r.width(), 18), PLATEN_NOTE, False, Qt.AlignCenter)
+
+
+__all__ = ["BODY_COLOR", "DESCRIPTIONS", "JIG_DESCRIPTIONS", "PLATEN_NOTE", "CompressionDiagram", "CompressionJigDiagram"]

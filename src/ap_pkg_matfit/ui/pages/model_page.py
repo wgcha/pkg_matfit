@@ -7,8 +7,9 @@ T2-1 · 압축 시편 `CompressionEditor`, 단계 29 C2 — 압축 시편을 받
 상태·저장·열기를 `PanelContext`로 준다.
 
 시험 탭 목록·이름 = `TEST_KINDS.model_tabs`, 탭 내용 = 그 탭 시험의 `TestKind.input_panel`로 고른 패널
-(`PANEL_FACTORIES`): "jig" = 공용 지그 패널(`JigTestPanel`: 3점굽힘, 새 인장·압축 …), "chit" = 소형충격 시험기
-패널(`ChitPanel`), "tape" = 테이프 정적 패널(`TapePanel`), "tape_impact" = 테이프 고속 패널(`TapeImpactPanel`). 모든 시험 패널은 2단계 공통 틀(`TestPanelFrame`)을 쓴다: 단계 표시줄 ① PKG → ② 미리보기·검사 →
+(`PANEL_FACTORIES`): "jig" = 공용 지그 패널(`JigTestPanel`: 3점굽힘, 새 인장 …), "chit" = 소형충격 시험기
+패널(`ChitPanel`), "tape" = 테이프 정적 패널(`TapePanel`), "tape_impact" = 테이프 고속 패널(`TapeImpactPanel`), "compression" =
+압축 패널(`CompressionPanel`: 준정적·충격 압축이 한 탭). 모든 시험 패널은 2단계 공통 틀(`TestPanelFrame`)을 쓴다: 단계 표시줄 ① PKG → ② 미리보기·검사 →
 ③ 시험 레시피 확정, 같은 하위 탭 순서·버튼·상태 배지·3D 미리보기·메쉬 검사. 새 시험이 "jig"이면 이 파일을
 고치지 않는다(docs/contracts/test-kind.md §6). 이 페이지는 시험 키로 분기하지 않고 패널에 `PanelContext`
 (① PKG 상태·PKG 저장·다시 읽기)를 준다.
@@ -38,6 +39,7 @@ from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.compression_editor import CompressionEditor, CompressionPreview
+from ap_pkg_matfit.ui.pages.compression_panel import CompressionPanel
 from ap_pkg_matfit.ui.pages.coupon_editor import DELETE, FRAME, CouponEditor, CouponPreview
 from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo, CardPickDialog, card_fail_text
 from ap_pkg_matfit.ui.pages.material_table import CARD_MODE_TIP, MaterialTable
@@ -59,6 +61,7 @@ PANEL_FACTORIES: dict[str, Callable[[PanelContext], QWidget]] = {
     "chit": lambda ctx: ChitPanel(ctx.app, ctx),
     "tape": TapePanel,
     "tape_impact": TapeImpactPanel,
+    "compression": CompressionPanel,
 }
 
 
@@ -191,7 +194,7 @@ class ModelPage(QWidget):
         super().__init__(parent)
         self._app = app
         self._side = "pkg"                     # 지금 보는 쪽(`SIDES`)
-        self._has = {"pkg": False, "tape": False}      # 저장된 PKG·테이프 시편이 있는가
+        self._has = {side: False for side in SIDES}    # 저장된 PKG·테이프 시편·압축 시편이 있는가(프로젝트가 없어도 쪽마다 칸)
         self._no_project = NO_PROJECT          # 프로젝트를 아직 한 번도 읽지 못한 까닭(읽었으면 "")
         self.package_editor = PackageEditor()
         self.pkg_preview = PkgPreview()        # 파라미터 적층(블록 수 1~4)에서 보이는 오른쪽 미리보기·배치 검사
