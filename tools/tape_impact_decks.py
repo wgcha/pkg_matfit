@@ -197,7 +197,7 @@ def _mapping(recipe: TapeImpactRecipe, mesh: MeshResult, deck: OutputMapping, su
     pairs = next(s for s in mesh.node_sets if s.name == "tape_pairs").node_ids.tolist()
     nodes = {f"panel_{k}": n for k, n in enumerate(pairs[0::2])} | {f"plate_{k}": n for k, n in enumerate(pairs[1::2])}
     nodes |= {f"support_{k}": n for k, n in enumerate(support)}
-    channels = (*deck.channels, ChannelMap("plate_force", "rcforc", recipe.ids.contact + K_SEAT, axis[1], sign),
+    channels = (*deck.channels, ChannelMap("seat_force", "rcforc", recipe.ids.contact + K_SEAT, axis[1], sign),
                 *(ChannelMap(name, "nodout", node, axis[1], sign) for name, node in nodes.items()))
     return OutputMapping(channels, tuple((c.channel, "time", c.channel) for c in channels))
 
@@ -287,6 +287,16 @@ def _check_body(files: LocalProjectFiles) -> dict[str, Any]:
     return d
 
 
+def _cases(files: LocalProjectFiles) -> list[dict[str, Any]]:
+    if not files.exists(CHECK_FILE):
+        raise MatfitError(ErrorCode.NOT_FOUND, f"{CHECK_FILE}이 없습니다: {files.root} — deck으로 만든 폴더를 주세요")
+    cases = _check_body(files).get("cases")
+    need = {"name", "velocity_mm_s", "end_time_s", "mass_t", "mapping", "expected"}
+    if not isinstance(cases, list) or not all(isinstance(c, dict) and need <= set(c) for c in cases):
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"{CHECK_FILE}에 빠진 값이 있습니다 — deck으로 다시 만드세요")
+    return cases
+
+
 def _binout(files: LocalProjectFiles, name: str) -> list[str]:
     return [n for n in files.list_names(name, "binout") if not n.endswith((".tmp", ".lock"))]
 
@@ -315,6 +325,9 @@ class _Late:
     def mean(self, t: np.ndarray, y: np.ndarray) -> float:
         at = np.linspace(*self.span, 2001)
         return float(np.interp(at, t, y).mean())
+
+    def impulse(self, t: np.ndarray, force: np.ndarray) -> float:
+        return self.mean(t, np.concatenate(([0.0], np.cumsum(np.diff(t) * (force[1:] + force[:-1]) / 2.0))))
 
     def speed(self, t: np.ndarray, x: np.ndarray) -> float:
         a, b = np.interp(self.span, t, x)
@@ -347,7 +360,7 @@ def _rows(files: LocalProjectFiles, case: dict[str, Any]) -> tuple[list[Row], fl
         return found[0][0], np.stack([np.interp(found[0][0], t, x) for t, x in found])
 
     (t_panel, panel), (t_plate, plate), (t_support, support) = nodes("panel"), nodes("plate"), nodes("support")
-    f_time, force = curve["plate_force"]
+    f_time, force = curve["seat_force"]
     top, peak = int(force.argmax()), float(force.max())
     out: list[Row] = []
 
@@ -360,9 +373,8 @@ def _rows(files: LocalProjectFiles, case: dict[str, Any]) -> tuple[list[Row], fl
              "plate": late.speed(t_plate, plate.mean(axis=0))}
     start = mass["tip"] * case["velocity_mm_s"]
     lost = start - sum(mass[k] * v for k, v in speed.items())
-    pushed = np.concatenate(([0.0], np.cumsum(np.diff(f_time) * (force[1:] + force[:-1]) / 2.0)))
-    impulse = late.mean(f_time, pushed)
-    out.append(_judged("충격량", f"{impulse:.4g} N·s", f"운동량 변화 {lost:.4g} ± {IMPULSE_TOLERANCE * start:.2g} N·s",
+    impulse, felt = late.impulse(f_time, force), late.impulse(*curve["contact_force"])
+    out.append(_judged("지그 판 힘의 충격량", f"{impulse:.4g} N·s", f"운동량 변화 {lost:.4g} ± {IMPULSE_TOLERANCE * start:.2g} N·s",
                        abs(impulse - lost) <= IMPULSE_TOLERANCE * start,
                        "지그 판 힘의 기록이 0입니다 — 붙임 접촉의 힘이 rcforc에 나오지 않는지 확인하세요" if not force.any() else
                        "접촉 하나가 빠졌거나 힘·질량·속도의 단위나 부호가 다릅니다"))
@@ -389,6 +401,7 @@ def _rows(files: LocalProjectFiles, case: dict[str, Any]) -> tuple[list[Row], fl
     off = peak / want["max_force_n"] - 1.0
     out.append(("지그 판 힘의 최대", f"{peak:.0f} N({off:+.0%})", f"계산기 {want['max_force_n']:.0f} N", SHOWN,
                 f"계산기와 {LOAD_NOTE:.0%} 넘게 다릅니다" if abs(off) > LOAD_NOTE else ""))
+    out.append(("센서 충격량", f"{felt:.4g} N·s", f"지그 판 힘의 충격량 {impulse:.4g} N·s", SHOWN, ""))
     down = [float(np.interp(f_time[top], t, x.mean(axis=0))) for t, x in ((t_plate, plate), (t_support, support))]
     sag = down[0] - down[1]
     out.append(("지그 판 강성", f"{peak / sag / 1e3:.0f} kN/mm" if sag > 0 else "-",
@@ -410,23 +423,18 @@ def _why_no_result(files: LocalProjectFiles, name: str) -> str:
 
 def compare(folder: Path) -> tuple[bool, list[str]]:
     files = LocalProjectFiles(folder)
-    if not files.exists(CHECK_FILE):
-        raise MatfitError(ErrorCode.NOT_FOUND, f"{CHECK_FILE}이 없습니다: {folder} — deck으로 만든 폴더를 주세요")
     table: list[tuple[str, Row]] = []
     peaks: dict[str, float] = {}
-    try:
-        for case in _check_body(files)["cases"]:
-            name = str(case["name"])
-            if not _ran(files, name):
-                table.append((name, ("-", "", "", NO_RESULT, _why_no_result(files, name))))
-                continue
-            try:
-                rows, peaks[name] = _rows(files, case)
-            except MatfitError as e:
-                rows = [("-", "", "", FAILED, e.message)]
-            table += [(name, row) for row in rows]
-    except (KeyError, TypeError, ValueError) as e:
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"{CHECK_FILE}을 읽을 수 없습니다({e!r}) — deck으로 다시 만드세요") from e
+    for case in _cases(files):
+        name = case["name"]
+        if not _ran(files, name):
+            table.append((name, ("-", "", "", NO_RESULT, _why_no_result(files, name))))
+            continue
+        try:
+            rows, peaks[name] = _rows(files, case)
+        except MatfitError as e:
+            rows = [("-", "", "", FAILED, e.message)]
+        table += [(name, row) for row in rows]
     if {"fast", "fast_static"} <= set(peaks):
         on, off = peaks["fast"], peaks["fast_static"]
         table.append(("fast·fast_static", _judged("속도 항", f"지그 판 힘의 최대 {on:.0f} / {off:.0f} N", "켠 덱 > 끈 덱", on > off,

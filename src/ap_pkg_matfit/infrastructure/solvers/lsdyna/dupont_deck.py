@@ -56,7 +56,7 @@ def _own_mids(recipe: TapeImpactRecipe) -> dict[str, int]:
 def _part_lines(recipe: TapeImpactRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, int], ...]) -> list[str]:
     """단면·아워글래스·파트와 받침·지그 판의 재료(팁은 질량을 알아야 해서 case.k)."""
     pids, own, layers = _part_ids(mesh), _own_mids(recipe), dict(mid_map)
-    missing = sorted({p.material for p in mesh.parts if p.role == "layer"} - set(layers))
+    missing = sorted({str(p.material) for p in mesh.parts if p.role == "layer"} - set(layers))
     if missing:
         raise MatfitError(ErrorCode.CARD_INVALID, f"재료 번호(MID)가 없는 재료가 있습니다: {', '.join(missing)}")
     solid = recipe.ids.secid
@@ -70,7 +70,7 @@ def _part_lines(recipe: TapeImpactRecipe, mesh: MeshResult, mid_map: tuple[tuple
     for p in mesh.parts:
         out += ["$# title", p.name, _hdr(("pid", "secid", "mid", "eosid", "hgid", "grav", "adpopt", "tmid")),
                 _row((pids[p.name], solid + 1 if p.name == "tape" else solid,
-                      layers[p.material] if p.role == "layer" else own[p.name], 0, hourglass.get(p.name, 0), 0, 0, 0))]
+                      layers[str(p.material)] if p.role == "layer" else own[p.name], 0, hourglass.get(p.name, 0), 0, 0, 0))]
     support = recipe.spec.supports.material
     for name, m in (("support_left", support), ("support_right", support), ("jig_plate", recipe.spec.jig_plate.material)):
         out += ["*MAT_ELASTIC_TITLE", f"matfit_{name}", _hdr(("mid", "ro", "e", "pr", "da", "db", "k")),

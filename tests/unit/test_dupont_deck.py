@@ -93,7 +93,8 @@ def test_lines_are_short_and_ids_do_not_overlap(built, name):
         assert max(map(len, texts[f].splitlines())) <= 80 and "\t" not in texts[f] and texts[f].isascii()
     found = [key for f in FILES for key in defined(texts[f])]
     assert len(found) == len(set(found)) > 40
-    assert {kind for kind, _id in found} >= {"*PART", "*SECTION", "*MAT", "*HOURGLASS", "*CONTACT", "*SET_SEGMENT", "*SET_PART_LIST"}
+    assert {kind for kind, _id in found} >= {"*PART", "*SECTION", "*MAT", "*HOURGLASS", "*CONTACT", "*SET_SEGMENT",
+                                             "*SET_PART_LIST"}
 
 
 def test_parts_sections_and_hourglass(built):

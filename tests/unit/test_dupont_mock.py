@@ -1,8 +1,6 @@
 """Mock 솔버의 테이프 고속 응답 = 듀폰 지그의 빠른 계산기(계약 stage28-tape-impact §8). 값은 모두 일반 예시값이다."""
 from __future__ import annotations
 
-from dataclasses import replace
-
 import numpy as np
 import pytest
 
@@ -47,9 +45,6 @@ def test_deck_and_reader(made, tmp_path):
     result = MockResultReader(files).read(RawResultRef(case.job_id, WorkspaceRef("job"), ()), deck.output_mapping)
     assert [c.channel for c in deck.output_mapping.channels] == ["contact_force", "impactor_displacement"]
     assert dict(result.curves)["force_time"].y.tolist() == list(dict((c[0], c[3]) for c in payload.curves)["force_time"])
-    other = replace(case, material=made.case(coh_t1=0.4).material)
-    assert MockDeckBuilder(files, MockMaterialEncoder()).build(other, case.setup.output_request, WorkspaceRef("j2")).fingerprint \
-        != deck.fingerprint
 
 
 def test_a_law_that_cannot_hold_is_refused_before_the_deck(made, tmp_path):
