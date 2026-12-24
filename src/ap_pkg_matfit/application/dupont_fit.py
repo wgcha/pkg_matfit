@@ -1,0 +1,417 @@
+"""테이프 고속(듀폰 지그) 케이스의 변수 판정과 초기값 추정(계약 stage28-tape-impact §8.5·§9).
+
+`tape_fit`과 같은 모양의 서비스라 변수 고르기 창·추정 창·[변수 추천]이 시험만 보고 골라 쓴다. 계산은 빠른 계산기
+(`dupont_identify`)만 쓴다: 판정은 케이스마다 0.1 s, 추정은 1~3 s. 아무것도 쓰지 않는다.
+
+- 확정값을 받는 단계(`rated`)는 고속 강도 기울기와 고속 파괴에너지를, 받지 않는 단계(정적 시험 대신 저속 케이스)는 속도 항 없이
+  수직 강도와 파괴에너지 I을 본다.
+- 추정은 재료 표가 정한다: 수직 강도와 파괴에너지 I이 있으면 고정하고 고속 값 둘을, 하나라도 비어 있으면 가장 느린 케이스로 그 둘을
+  찾는다. 비어 있는 기준 속도도 함께 제안한다.
+- 속도가 오를 때 파괴 에너지는 커지기도 줄기도 하므로 어느 쪽이든 그대로 제안한다.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from ap_pkg_matfit.domain.cohesive import ModeLaw
+from ap_pkg_matfit.domain.curves import AxisKind
+from ap_pkg_matfit.domain.dupont_calc import ImpactCase, ImpactCurve, simulate
+from ap_pkg_matfit.domain.dupont_case import case_of, offset_note
+from ap_pkg_matfit.domain.dupont_identify import (
+    RATED, STATIC, ImpactEstimate, ImpactJudgement, estimate, judge, speed_levels,
+)
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.geometry import PackageSpec
+from ap_pkg_matfit.domain.tape_frame import TapeFrame
+from ap_pkg_matfit.domain.tape_plan import ArmElastic
+from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT
+
+from .recipe_combos import specimen_package
+from .tape_fit import (
+    LABELS, PARAM_OF, SPREAD, TOO_FAR, CaseSenses, KeyNote, StartValue, TapeEstimate, case_curve, ready_cases,
+)
+from .tape_impact_recipes import TAPE_IMPACT_LINK, load_tape_impact_recipe
+
+if TYPE_CHECKING:
+    from ap_pkg_matfit.domain.specimens import CaseSpec
+
+    from .project_service import ProjectService
+    from .recipe_links import RecipeLinkService
+
+FRAME = "frame"
+_PARAMS = PARAM_OF[FRAME]
+# 고속 값 → 함께 있어야 하는 기준 속도(계산기의 이름, 재료 파라미터)
+_SPEED_OF = {"strength_rate": ("edot_strength", "coh_edot_t"), "energy_inf": ("edot_energy", "coh_edot_g1")}
+_ENERGIES = ("energy", "energy_inf")
+REFERENCE_RATE = 2.0                   # 비어 있는 기준 속도의 출발값 1/s(정적 시험의 속도 수준)
+EMPTY = "값이나 기준 속도가 비어 있어 판정하지 못함. 시편 설계 탭의 [초기값 추정]으로 먼저 넣으세요"
+ROUGH = "해석과 속도를 정하는 시점이 다를 수 있어 어림값입니다. 피팅의 시작값으로만 쓰세요"
+_WORDS = (("고속 파괴 에너지", LABELS["coh_g1c_inf"]), ("파괴 에너지", LABELS["coh_g1c"]), ("최대 응력", LABELS["coh_t0"]))
+_NEEDS = {"static_e": "탄성계수가", "nu": "푸아송비가", "rho": "밀도가"}
+_TAPE_NEEDS = {**_NEEDS, "coh_t0": "수직 강도가", "coh_s0": "전단 강도가", "coh_g1c": "파괴에너지 I이",
+               "coh_g2c": "파괴에너지 II가", "coh_edot_t": "강도의 기준 변형률 속도가",
+               "coh_edot_g1": "파괴에너지의 기준 변형률 속도가"}
+
+
+def _invalid(msg: str) -> MatfitError:
+    return MatfitError(ErrorCode.INVALID_INPUT, msg)
+
+
+@dataclass(frozen=True, slots=True)
+class FrameCase:
+    """추정에 넣는 케이스 하나. 값이 같으면 같은 것이라 화면은 계산하는 동안 무엇이 바뀌었는지 이것을 견주어 안다."""
+    case_id: str
+    material: str
+    impact: ImpactCase
+    law: ModeLaw                       # 지금 재료 값(비어 있는 값은 0·None)
+    curve: tuple[bytes, bytes]
+    remark: str = ""                   # 팁이나 시편이 가운데에서 벗어났을 때의 안내
+    kind: str = FRAME
+
+    @property
+    def keys(self) -> tuple[str, ...]:
+        """맞출 계수: 정적 값이 둘 다 있으면 고속 값, 아니면 정적 값."""
+        return RATED if self.law.strength > 0 and self.law.energy > 0 else STATIC
+
+
+# ---------------------------------------------------------------- 재료 값 → 계산기 입력
+
+def empty_value_text(frame: TapeFrame, key: str) -> str | None:
+    """시편 재료의 빈 기준값 `<재료>.<이름>`을 채우라는 글. 이 시편이 꼭 필요로 하는 값이 아니면 None."""
+    material, _, name = key.partition(".")
+    for who, own, names in (("테이프", frame.tape_material, _TAPE_NEEDS), ("창판", frame.panel_material, _NEEDS)):
+        if material == own and name in names:
+            return f"{who} 재료의 {names[name]} 비어 있습니다 — 시편 설계 탭에서 넣으세요"
+    return None
+
+
+def _value(values: Mapping[str, float], frame: TapeFrame, material: str, *names: str) -> float:
+    """처음으로 있는 값. 모두 비어 있으면 마지막 이름을 채우라는 INVALID_INPUT."""
+    for name in names:
+        if f"{material}.{name}" in values:
+            return float(values[f"{material}.{name}"])
+    key = f"{material}.{names[-1]}"
+    raise _invalid(empty_value_text(frame, key) or f"재료 값 {key}이(가) 비어 있습니다")
+
+
+def _law(values: Mapping[str, float], frame: TapeFrame) -> ModeLaw:
+    """두께 방향의 법칙. 비어 있는 강도·에너지·속도 값은 0(고속 파괴에너지는 None)으로 둔다."""
+    m = frame.tape_material
+
+    def of(name: str) -> float:
+        return float(values.get(f"{m}.{name}", 0.0))
+    inf = values.get(f"{m}.coh_g1c_inf")
+    return ModeLaw(_value(values, frame, m, "coh_e", "dynamic_e", "static_e"), of("coh_t0"), of("coh_g1c"), of("coh_fg1"),
+                   of("coh_t1"), of("coh_edot_t"), None if inf is None else float(inf), of("coh_edot_g1"))
+
+
+def _impact(case: CaseSpec, recipe: Any, values: Mapping[str, float]) -> ImpactCase:
+    frame, load = recipe.package.frame, dict(case.load)
+    m = frame.panel_material
+    panel = ArmElastic(_value(values, frame, m, "dynamic_e", "static_e"), _value(values, frame, m, "nu"),
+                       _value(values, frame, m, "rho"))
+    empty = [what for name, what in (("velocity", "팁의 속도"), ("mass", "팁의 질량"), ("end_time", "종료 시간"))
+             if not load.get(name, 0.0) > 0]
+    if empty:
+        raise _invalid(f"케이스 {case.case_id}의 {'·'.join(empty)} 값이 없습니다 — 2번 테이프 고속 탭의 케이스별 하중에서 넣으세요")
+    return case_of(frame, recipe.spec, panel, load["velocity"], load["mass"], load["end_time"])
+
+
+# ---------------------------------------------------------------- 계산(기억해 둔다)
+
+@lru_cache(maxsize=256)
+def _curve(case: ImpactCase, law: ModeLaw, rated: bool) -> ImpactCurve:
+    return simulate(case, law, rated=rated)
+
+
+@lru_cache(maxsize=256)
+def _judged(case: ImpactCase, law: ModeLaw, rated: bool) -> ImpactJudgement:
+    return judge(case, law, rated=rated)
+
+
+@lru_cache(maxsize=64)
+def _estimated(case: ImpactCase, law: ModeLaw, curve: tuple[bytes, bytes], keys: tuple[str, ...]) -> ImpactEstimate:
+    t, f = (np.frombuffer(b) for b in curve)
+    return estimate(case, law, t, f, keys)
+
+
+def _words(text: str) -> str:
+    """판정의 글을 재료 표의 이름으로(앞에 붙은 "이름: "은 뺀다)."""
+    text = text.partition(": ")[2]
+    for old, new in _WORDS:
+        text = text.replace(old, new)
+    return text
+
+
+def _key_notes(material: str, law: ModeLaw, rated: bool, found: ImpactJudgement | None) -> tuple[KeyNote, ...]:
+    """변수마다의 판정. 고속 값이나 그 기준 속도가 비어 있으면 판정할 수 없다."""
+    levels, why = (dict(found.levels), dict(found.notes)) if found is not None else ({}, {})
+    status = {s.name: s.status for s in found.senses} if found is not None else {}
+    out = []
+    for name in RATED if rated else STATIC:
+        key = f"{material}.{_PARAMS[name]}"
+        if name not in levels:
+            out.append(KeyNote(key, EMPTY, "empty"))
+        elif levels[name] == "no":
+            out.append(KeyNote(key, _words(why[name]), "weak" if status[name] == "fit" else status[name]))
+        else:
+            out.append(KeyNote(key, caution=_words(why[name]) if levels[name] == "caution" else ""))
+    return tuple(out)
+
+
+def _has_rated(law: ModeLaw) -> bool:
+    return any(getattr(law, name) and getattr(law, speed) > 0 for name, (speed, _key) in _SPEED_OF.items())
+
+
+def is_rated(key: str) -> bool:
+    """앞 단계의 확정값을 받는 단계에서 찾는 고속 값인가."""
+    return key.partition(".")[2] in {_PARAMS[name] for name in RATED}
+
+
+# ---------------------------------------------------------------- 속도 수준
+
+def speed_text(rates: Iterable[float | None]) -> str:
+    """고속 값을 맞추는 케이스들의 테이프 속도가 한 수준뿐이면 경고 글, 아니면 ""."""
+    known = [r for r in rates if r is not None]
+    if speed_levels(known) != 1:
+        return ""
+    about = float(f"{math.exp(sum(map(math.log, known)) / len(known)):.2g}")
+    return (f"이 값은 이 속도(약 {about:,.0f} /s)에서만 맞는 것이 확인됩니다. 다른 속도의 케이스를 하나 더 피팅하거나 검증 역할로 "
+            "넣으세요")
+
+
+def speed_note(found: Iterable[CaseSenses]) -> str:
+    """`speed_text`를 판정 결과로."""
+    return speed_text(c.rate for c in found if not c.error)
+
+
+def tape_rate(case: CaseSpec, recipe: Any, values: Mapping[str, float]) -> float | None:
+    """이 재료 값에서 계산기가 낸 테이프 속도 1/s. 항복하지 않거나 계산할 수 없으면 None."""
+    try:
+        return _curve(_impact(case, recipe, values), _law(values, recipe.package.frame), True).rate
+    except MatfitError:
+        return None
+
+
+# ---------------------------------------------------------------- 서비스
+
+class DupontFit:
+    def __init__(self, projects: ProjectService, links: RecipeLinkService) -> None:
+        self._projects = projects
+        self._links = links
+
+    def coupon_kinds(self, case_ids: Iterable[str] | None = None) -> dict[str, str]:
+        """테이프 고속 케이스 → 시편 종류("frame"). None = 프로젝트의 모든 케이스. 계산 없이 바로 나온다."""
+        m = self._projects.load()
+        want = None if case_ids is None else set(case_ids)
+        out: dict[str, str] = {}
+        for c in m.cases:
+            if c.test_id == TAPE_IMPACT.test_id and (want is None or c.case_id in want):
+                pkg = m.package(specimen_package(m, c) or "")
+                if pkg is not None and pkg.frame is not None:
+                    out[c.case_id] = FRAME
+        return out
+
+    def checks(self) -> tuple[str, ...]:
+        """검증 역할 케이스: 고속 단계가 있는 계획은 이 케이스들도 풀어 비교하므로 속도 수준에 함께 센다."""
+        return tuple(c.case_id for c in self._projects.load().cases if c.test_id == TAPE_IMPACT.test_id and c.role != "fit")
+
+    def judge(self, case_ids: Sequence[str], values: Mapping[str, float] | None = None, *, rated: bool = True
+              ) -> tuple[CaseSenses, ...]:
+        """케이스마다 이 재료 값에서 변수의 판정과 테이프 속도. `rated` = 앞 단계의 확정값을 받는 단계인가. 확정·재료 값이 없는
+        케이스는 이유(`error`)만 남긴다."""
+        env = self._links.env()
+        base = env.project.baseline.as_dict() if values is None else values
+        out = []
+        for cid in dict.fromkeys(case_ids):
+            case = env.project.case(cid)
+            if case is None or case.test_id != TAPE_IMPACT.test_id:
+                continue
+            try:
+                recipe = self._recipe(env, case)
+                frame = recipe.package.frame
+                impact, law = _impact(case, recipe, base), _law(base, frame)
+                for name in STATIC:
+                    _value(base, frame, frame.tape_material, _PARAMS[name])          # 비어 있으면 채우라는 오류
+                found = _judged(impact, law, rated) if not rated or _has_rated(law) else None
+                rate = (found.curve if found is not None else _curve(impact, law, rated)).rate
+            except MatfitError as e:
+                out.append(CaseSenses(cid, error=e.message))
+            else:
+                out.append(CaseSenses(cid, FRAME, frame.tape_material, rate=rate, remark=offset_note(recipe.spec),
+                                      notes=_key_notes(frame.tape_material, law, rated, found)))
+        return tuple(out)
+
+    def coupon_cases(self, package: PackageSpec, values: Mapping[str, float]) -> tuple[FrameCase, ...]:
+        """화면의 시편과 재료 값(저장 전 값 포함)으로 추정에 넣을 케이스. 추정할 수 없으면 이유를 담은 INVALID_INPUT."""
+        env = self._links.env()
+        return tuple(self._fit_case(env, c, values)
+                     for c in ready_cases(env, TAPE_IMPACT_LINK, package, "테이프 고속", "하중–시간"))
+
+    def fit_cases(self, case_ids: Sequence[str]) -> tuple[FrameCase, ...]:
+        """저장된 재료 값으로 추정에 넣을 케이스(에이전트). 확정·데이터가 없는 케이스는 뺀다."""
+        env = self._links.env()
+        base, out = env.project.baseline.as_dict(), []
+        for cid in dict.fromkeys(case_ids):
+            case = env.project.case(cid)
+            if case is None or case.test_id != TAPE_IMPACT.test_id:
+                continue
+            try:
+                out.append(self._fit_case(env, case, base))
+            except MatfitError:
+                continue
+        return tuple(out)
+
+    def _fit_case(self, env: Any, case: CaseSpec, values: Mapping[str, float]) -> FrameCase:
+        recipe = self._recipe(env, case)
+        t, f = case_curve(self._projects, case, AxisKind.TIME, "하중–시간")
+        frame = recipe.package.frame
+        return FrameCase(case.case_id, frame.tape_material, _impact(case, recipe, values), _law(values, frame),
+                         (t.tobytes(), f.tobytes()), offset_note(recipe.spec))
+
+    @staticmethod
+    def _recipe(env: Any, case: CaseSpec) -> Any:
+        pair = TAPE_IMPACT_LINK.linked(case)
+        if pair is None:
+            raise _invalid("확정한 시험 레시피가 없습니다")
+        return load_tape_impact_recipe(env.files, *pair, check_files=False)
+
+    @staticmethod
+    def estimate(cases: Sequence[FrameCase], stopped: Callable[[], bool] = lambda: False) -> TapeEstimate:
+        """케이스마다 추정해 재료 값마다 하나로 모은다. 정적 값이 비어 있으면 가장 느린 케이스만 쓴다. `stopped()`가 참이면 남은
+        케이스를 건너뛴다(결과를 버릴 때)."""
+        slow = min((c for c in cases if c.keys == STATIC), key=lambda c: c.impact.velocity_mm_s, default=None)
+        used = cases if slow is None else [slow]
+        found: list[tuple[FrameCase, ImpactEstimate]] = []
+        failed = []
+        for c in used:
+            if stopped():
+                break
+            law = c.law
+            for speed, _key in _SPEED_OF.values():
+                law = law if getattr(law, speed) > 0 else replace(law, **{speed: REFERENCE_RATE})
+            if c.keys == STATIC:
+                law = ModeLaw(law.modulus, 1.0, 1.0, law.fg)          # 맞출 값의 자리만 채운다
+            try:
+                found.append((c, _estimated(c.impact, law, c.curve, c.keys)))
+            except MatfitError as e:
+                failed.append(f"{c.case_id}: {e.message}")
+        values = _merged(found)
+        return TapeEstimate((*values, *_reference_rates(found)), _notes(found, values, slow, len(cases)), tuple(failed))
+
+    @staticmethod
+    def law_issue(cases: Sequence[FrameCase], values: Mapping[str, float], frame: TapeFrame) -> str:
+        """이 재료 값의 법칙이 이 테이프 두께와 케이스의 속도에서 성립하지 않으면 이유. 비어 있는 값이 있으면 ""."""
+        try:
+            law = _law(values, frame)
+        except MatfitError:
+            return ""
+        if not (law.strength > 0 and law.energy > 0):
+            return ""
+        why = law.issue(float(frame.tape_thickness_mm))
+        for c in cases if not why else ():
+            try:
+                _curve(c.impact, law, True)
+            except MatfitError as e:
+                return e.message
+        return why
+
+
+def _quality(found: ImpactEstimate, name: str) -> int:
+    """평균에 쓸 순서(작을수록 먼저). 0 = 믿을 만함, 1 = 파괴 에너지는 테이프가 떨어지지 않은 곡선(실제의 몇 분의 1로 나와도 곡선이
+    맞는다), 강도는 다른 값과 나뉘지 않은 곡선에서 나온 값, 2 = 곡선이 잘 맞지 않음, 3 = 정하기 어려움."""
+    levels = dict(found.judgement.levels)
+    if levels[name] == "no":
+        return 3
+    if found.reference_only:
+        return 2
+    return int(found.judgement.curve.break_time is None if name in _ENERGIES else "no" in levels.values())
+
+
+def _merged(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> tuple[StartValue, ...]:
+    """재료 값마다 케이스별 추정값과, 그 가운데 가장 믿을 만한 케이스들의 기하 평균. 케이스마다 `TOO_FAR`배 넘게 다르면 평균도 믿을
+    수 없으므로 정하기 어려운 값으로 둔다."""
+    rows: dict[str, list[tuple[int, str, float, str, ImpactEstimate]]] = {}
+    for c, e in found:
+        for name, value in e.values:
+            rows.setdefault(f"{c.material}.{_PARAMS[name]}", []).append((_quality(e, name), c.case_id, value, name, e))
+    out = []
+    for key, items in rows.items():
+        best = min(r[0] for r in items)
+        good = [r for r in items if r[0] == best]
+        _q, _cid, _v, name, e = good[0]
+        why = _words(dict(e.judgement.notes).get(name, ""))
+        spread = max(r[2] for r in good) / min(r[2] for r in good)
+        reason = why if best == 3 else f"케이스마다 {spread:.1f}배 다름" if spread > TOO_FAR else ""
+        intact = best == 1 and name in _ENERGIES              # 테이프가 떨어진 케이스가 없다
+        caution = ""
+        if not reason and best == 2:
+            caution = f"계산 곡선이 측정 곡선과 최대 하중의 {100 * max(r[4].error for r in good):.0f} %만큼 달라 참고용"
+        elif not reason and all(dict(r[4].judgement.levels)[name] == "caution" for r in good):
+            caution = why
+        elif not reason and intact:
+            caution = "테이프가 떨어진 케이스가 없어 값이 부정확할 수 있습니다. 팁의 속도나 질량을 올리세요"
+        out.append(StartValue(key, math.exp(sum(math.log(r[2]) for r in good) / len(good)), reason,
+                              tuple((r[1], r[2]) for r in items), caution, not reason and best < 2 and not intact, "어림값"))
+    return tuple(out)
+
+
+def _slow_rate(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> float | None:
+    """정적 값을 찾은 케이스의 테이프 속도(두 자리)."""
+    rate = next((e.judgement.curve.rate for c, e in found if c.keys == STATIC), None)
+    return None if rate is None else float(f"{rate:.2g}")
+
+
+def _reference_rates(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> tuple[StartValue, ...]:
+    """비어 있는 기준 속도의 제안. 정적 값을 이 시험의 저속 케이스로 찾았으면 그때의 테이프 속도, 아니면 `REFERENCE_RATE`."""
+    if not found:
+        return ()
+    c, slow = found[0][0], _slow_rate(found)
+    return tuple(StartValue(f"{c.material}.{key}", slow or REFERENCE_RATE, "", (), suggested=True,
+                            remark="비어 있어 " + ("이 케이스의 테이프 속도를" if slow else "정적 시험의 속도 수준을") + " 제안함")
+                 for speed, key in _SPEED_OF.values() if not getattr(c.law, speed) > 0)
+
+
+def _notes(found: Sequence[tuple[FrameCase, ImpactEstimate]], values: Sequence[StartValue], slow: FrameCase | None,
+           count: int) -> tuple[str, ...]:
+    """창에 보일 메모: 무엇을 고정했는지, 기준 속도, 속도 수준, 케이스마다 다른 값, 오프셋. `count` = 고른 케이스 수."""
+    if not found:
+        return ()
+    c = found[0][0]
+    out = []
+    if slow is not None:
+        rate = _slow_rate(found)
+        out.append(f"{LABELS['coh_t0']}나 {LABELS['coh_g1c']}이 비어 있어 " + (f"가장 느린 케이스 {slow.case_id}로 " if count > 1 else "")
+                   + "속도에 따른 변화 없이 두 값을 찾았습니다. 저장한 뒤 다시 누르면 고속 값을 찾습니다")
+        if rate is not None and any(0 < getattr(c.law, speed) < rate for speed, _key in _SPEED_OF.values()):
+            out.append(f"이 정적 값은 테이프 속도 약 {rate:,.0f} /s에서 잰 값인데 기준 속도가 그보다 낮아 서로 어긋납니다. "
+                       f"{LABELS['coh_edot_t']}와 {LABELS['coh_edot_g1']}를 {rate:,.0f} /s로 넣으세요")
+    else:
+        out.append(f"{LABELS['coh_t0']} {c.law.strength:.4g} MPa와 {LABELS['coh_g1c']} {c.law.energy:.4g} N/mm는 재료 표의 값에 "
+                   "고정했습니다. 느린 케이스로 이 둘을 찾으려면 두 칸을 비우고 다시 누르세요")
+        out.append("기준 속도는 정적 시험 때 테이프가 늘어난 속도와 같은 수준이어야 합니다. 그보다 낮으면 정적 값과 어긋납니다")
+    if text := speed_text(e.judgement.curve.rate for x, e in found if x.keys == RATED):
+        out.append(text)
+    for v in values:
+        spread = max(x for _c, x in v.by_case) / min(x for _c, x in v.by_case)
+        if spread > SPREAD and v.can_fit:
+            out.append(f"{LABELS[v.key.partition('.')[2]]}: 케이스마다 추정값이 {spread:.1f}배까지 다릅니다. 데이터의 하중과 케이스의 "
+                       "속도·질량을 확인하세요")
+    out += [f"{x.case_id}: {x.remark}" if count > 1 else x.remark for x, _e in found if x.remark]
+    return tuple(out)
+
+
+def dupont_fit_for(app: Any) -> DupontFit | None:
+    """`App`(또는 같은 모양)의 서비스로 만든다. 프로젝트·시험 레시피 서비스가 없으면 None."""
+    projects, links = getattr(app, "project_service", None), getattr(app, "recipe_links", None)
+    return None if projects is None or links is None else DupontFit(projects, links)
+
+
+__all__ = ["EMPTY", "REFERENCE_RATE", "ROUGH", "DupontFit", "FrameCase", "dupont_fit_for", "empty_value_text", "is_rated",
+           "speed_note", "speed_text", "tape_rate"]

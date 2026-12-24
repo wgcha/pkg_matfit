@@ -13,7 +13,7 @@ from ap_pkg_matfit.domain.dupont_spec import TapeImpactRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues
 from ap_pkg_matfit.domain.geometry import (
-    BLOCK_BEND_TESTS_MSG, PackageSpec, mixed_plan_text, package_test_issue, tape_material_of,
+    BLOCK_BEND_TESTS_MSG, FRAME_TESTS, PackageSpec, mixed_plan_text, package_test_issue, tape_material_of,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
@@ -32,6 +32,7 @@ from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.tape_case import empty_value_text
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
+from . import dupont_fit
 from .material_card_library import CardEntry, read_project_card
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
 from .project_service import (
@@ -198,25 +199,11 @@ def _single_code(issues: Sequence[Issue]) -> ErrorCode:
 BASELINE_OUT_OF_LIMIT = "기준값이 물리 한계 밖 — 이 값으로는 결과를 확정·승인할 수 없습니다"
 
 
-# 듀폰 프레임의 재료에서 비어 있으면 모델을 만들 수 없는 값
-_FRAME_PANEL = {"static_e": "탄성계수가", "nu": "푸아송비가", "rho": "밀도가"}
-_FRAME_TAPE = {**_FRAME_PANEL, "coh_t0": "수직 강도가", "coh_s0": "전단 강도가", "coh_g1c": "파괴에너지 I이",
-               "coh_g2c": "파괴에너지 II가", "coh_edot_t": "강도의 기준 변형률 속도가",
-               "coh_edot_g1": "파괴에너지의 기준 변형률 속도가"}
-
-
 def _empty_text(package: PackageSpec, key: str) -> str | None:
     """테이프 시편 재료의 빈 기준값 `<재료>.<이름>`을 채우라는 글. 이 시편이 꼭 필요로 하는 값이 아니면 None."""
     if package.tape is not None:
         return empty_value_text(package.tape, key)
-    if package.frame is None:
-        return None
-    material, _, name = key.partition(".")
-    for who, own, names in (("테이프", package.frame.tape_material, _FRAME_TAPE),
-                            ("창판", package.frame.panel_material, _FRAME_PANEL)):
-        if material == own and name in names:
-            return f"{who} 재료의 {names[name]} 비어 있습니다 — 시편 설계 탭에서 넣으세요"
-    return None
+    return None if package.frame is None else dupont_fit.empty_value_text(package.frame, key)
 
 
 def _restrict(basis: KnowledgeBasis | None, materials: Sequence[str]) -> KnowledgeBasis | None:
@@ -743,6 +730,17 @@ class RecipeCompiler:
                     seed=derive_seed(recipe.seed, VALIDATION_STAGE_ID), objective=None, gate=None,
                     lock_output=None, lock_source=None, result_dir="results/validation",
                     wave=(waves[-1] + 1) if waves else 0))
+
+        checked = [c for s in stages if s.kind == "validate" for c in s.cases]
+        for s in stages:                               # 고속 값을 맞추는 테이프 단계: 테이프 속도가 한 수준뿐이면 알린다
+            link = link_for(s.test_id)
+            if s.kind != "fit" or s.lock_source is None or s.test_id not in FRAME_TESTS or link is None:
+                continue
+            snaps = link_snaps.get(link.kind, {})
+            rates = [dupont_fit.tape_rate(c, snaps[pair], self._project.baseline.as_dict())
+                     for c in (*s.cases, *checked) if c.test_id == s.test_id and (pair := link.linked(c)) in snaps]
+            if text := dupont_fit.speed_text(rates):
+                warn(f"stages[{s.index}].cases", f"단계 {s.stage_id}: {text}")
 
         if mode in ("model_only", "verify"):           # verify: 케이스마다 모델 행(관측·검증 행 없음, 단계 19)
             wanted = list(case_ids) if case_ids else list(dict.fromkeys(all_stage_cases))

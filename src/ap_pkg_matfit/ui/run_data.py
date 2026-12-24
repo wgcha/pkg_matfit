@@ -16,12 +16,11 @@ import numpy as np
 from ap_pkg_matfit.domain import labels as _labels
 from ap_pkg_matfit.domain.curves import ABSORBED_ENERGY
 from ap_pkg_matfit.domain.energy_check import FLAG_NOTES
-from ap_pkg_matfit.domain.geometry import TAPE_TESTS
 from ap_pkg_matfit.domain.run_view import (  # noqa: F401 - 화면 모듈·시험이 이 이름들을 run_data에서 import한다
     AlignedCurve, Candidate, Observation, ParamRow, StageLive, align_for_display, as_float, best_of, best_so_far,
     candidates_of, case_of_job, curve_from_result, param_rows, plan_stage, stage_live_from,
 )
-from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import TAPE_STATIC, TEST_KINDS
 from ap_pkg_matfit.ui import _files
 
 FIVE_METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
@@ -400,7 +399,7 @@ def kpis(rows: Sequence[Mapping[str, str]]) -> list[Kpi]:
 # ---------------------------------------------------------------- 테이프 정적 시험의 결과
 
 def is_tape_run(plan: Mapping[str, Any] | None) -> bool:
-    return any(st.get("kind") == "fit" and st.get("test_id") in TAPE_TESTS for st in (plan or {}).get("stages", []))
+    return any(st.get("kind") == "fit" and st.get("test_id") == TAPE_STATIC.test_id for st in (plan or {}).get("stages", []))
 
 
 def tape_rows(rows: Sequence[Mapping[str, str]]) -> list[Mapping[str, str]]:

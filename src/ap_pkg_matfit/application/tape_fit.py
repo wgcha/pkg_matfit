@@ -2,6 +2,7 @@
 
 - `key_notes(case_ids)`: 피팅 변수마다 이 케이스들의 하중 곡선으로 정할 수 있는지(`tape_identify.identify`).
 - `coupon_cases(package, values)` → `estimate(cases)`: 등록한 측정 곡선으로 재료 시작값을 추정한다(`tape_identify.estimate`).
+- 결과 자료형·이름표·케이스 고르기는 테이프 고속(`dupont_fit`)도 함께 쓴다.
 
 판정은 케이스마다 0.2~0.7 s, 추정은 2~8 s 걸리므로 화면에서는 배경 작업으로 부른다. 결과는 확정한 시편·재료 값·데이터로 기억해
 창을 다시 열거나 에이전트가 같은 것을 물으면 바로 나온다. 아무것도 쓰지 않는다: 값은 사람이 재료 표에서 저장한다.
@@ -20,13 +21,14 @@ import numpy as np
 from ap_pkg_matfit.domain.cohesive import ModeLaw
 from ap_pkg_matfit.domain.curves import AxisKind
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import TAPE_TESTS, PackageSpec
+from ap_pkg_matfit.domain.geometry import PackageSpec
 from ap_pkg_matfit.domain.tape_beam import BeamCase
 from ap_pkg_matfit.domain.tape_case import empty_value_text
 from ap_pkg_matfit.domain.tape_coupon import TapeCoupon
 from ap_pkg_matfit.domain.tape_identify import DRIFT_BEND, DRIFT_ZERO, BeamEstimate, ParamDrift, ParamSense, estimate, identify
 from ap_pkg_matfit.domain.tape_plan import ArmElastic, beam_case
 from ap_pkg_matfit.domain.tape_static import build_assembly
+from ap_pkg_matfit.domain.test_kinds import TAPE_STATIC
 
 from .recipe_combos import specimen_package
 from .tape_recipes import TAPE_LINK
@@ -35,13 +37,14 @@ if TYPE_CHECKING:
     from ap_pkg_matfit.domain.specimens import CaseSpec
 
     from .project_service import ProjectService
-    from .recipe_links import RecipeLinkService
+    from .recipe_links import RecipeLink, RecipeLinkService
 
-KIND_TEXT = {"dcb": "DCB", "enf": "ENF"}
+KIND_TEXT = {"dcb": "DCB", "enf": "ENF", "frame": "듀폰 프레임"}
 # 시편 종류 → 계산기의 계수 이름(`ModeLaw`) → 재료 파라미터
 PARAM_OF: Mapping[str, Mapping[str, str]] = {
     "dcb": {"modulus": "coh_e", "strength": "coh_t0", "energy": "coh_g1c", "fg": "coh_fg1"},
-    "enf": {"modulus": "coh_g", "strength": "coh_s0", "energy": "coh_g2c", "fg": "coh_fg2"}}
+    "enf": {"modulus": "coh_g", "strength": "coh_s0", "energy": "coh_g2c", "fg": "coh_fg2"},
+    "frame": {"strength": "coh_t0", "energy": "coh_g1c", "strength_rate": "coh_t1", "energy_inf": "coh_g1c_inf"}}
 # 재료 표 머리글과 같은 이름(시험이 확인한다)
 LABELS: Mapping[str, str] = {
     "coh_e": "수직 강성", "coh_t0": "수직 강도", "coh_g1c": "파괴에너지 I", "coh_fg1": "평탄 비율 I",
@@ -49,7 +52,9 @@ LABELS: Mapping[str, str] = {
     "coh_t1": "고속 강도 기울기", "coh_edot_t": "강도 기준 속도", "coh_g1c_inf": "고속 파괴에너지 I",
     "coh_edot_g1": "파괴에너지 기준 속도"}
 _DOMAIN_WORDS = {"modulus": "강성 계수", "strength": "최대 응력", "energy": "파괴 에너지", "fg": "평탄 구간 비율 fg"}
-_KIND_OF_KEY = {PARAM_OF[kind][name]: kind for kind in PARAM_OF for name in ("strength", "energy")}
+# 피팅 변수 → 그 값을 정하는 시편 종류
+_KINDS_OF_KEY: Mapping[str, tuple[str, ...]] = {"coh_t0": ("dcb", "frame"), "coh_g1c": ("dcb", "frame"), "coh_s0": ("enf",),
+                                                "coh_g2c": ("enf",), "coh_t1": ("frame",), "coh_g1c_inf": ("frame",)}
 _ONE_AT_A_TIME = Lock()                # 닫았다 바로 다시 연 창이 앞 창이 하던 계산을 기다려 그 결과를 쓴다
 SPREAD = 1.5                           # 케이스별 추정값이 이 비를 넘게 다르면 알린다
 TOO_FAR = 4.0                          # 이 비를 넘으면 평균의 자동 탐색 범위(1/2~2배)가 모든 케이스의 값을 담지 못한다
@@ -63,10 +68,12 @@ def _invalid(msg: str) -> MatfitError:
 
 @dataclass(frozen=True, slots=True)
 class KeyNote:
-    """변수 하나의 판정. `reason` = 정하기 어려운 이유(정할 수 있으면 ""), `status` = `ParamSense.status`."""
+    """변수 하나의 판정. `reason` = 정하기 어려운 이유(정할 수 있으면 ""), `status` = `ParamSense.status`(판정할 값이 비어 있으면
+    "empty"), `caution` = 정할 수 있어도 조심할 이유."""
     key: str
     reason: str = ""
     status: str = "fit"
+    caution: str = ""
 
     @property
     def can_fit(self) -> bool:
@@ -75,12 +82,15 @@ class KeyNote:
 
 @dataclass(frozen=True, slots=True)
 class CaseSenses:
-    """케이스 하나의 판정 결과. 판정하지 못했으면 `error`에 이유."""
+    """케이스 하나의 판정 결과. 판정하지 못했으면 `error`에 이유. 테이프 고속은 `senses` 대신 `notes`에 변수마다의 판정을 담는다."""
     case_id: str
     kind: str = ""
     material: str = ""
     senses: tuple[ParamSense, ...] = ()
     error: str = ""
+    notes: tuple[KeyNote, ...] = ()
+    rate: float | None = None          # 테이프 고속: 계산기가 낸 테이프 속도 1/s(항복하지 않으면 None)
+    remark: str = ""                   # 케이스 전체에 붙는 안내
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +115,7 @@ class StartValue:
     by_case: tuple[tuple[str, float], ...]
     caution: str = ""                  # 정할 수 있어도 조심할 이유: 변위 오차에 약하거나 자료가 이상함("" = 없음)
     suggested: bool = False            # 창에서 처음부터 체크해 둘 값인가
+    remark: str = ""                   # 정할 수 있는 값에 붙이는 설명
 
     @property
     def can_fit(self) -> bool:
@@ -208,25 +219,29 @@ def _suggested(estimated: BeamEstimate, drift: ParamDrift) -> bool:
 
 
 def suggested_params(kinds: Iterable[str]) -> frozenset[str]:
-    """이 종류의 시편들이 있으면 기본으로 고를 변수 이름(DCB = 수직 방향, ENF = 전단 방향)."""
+    """이 종류의 시편들이 있으면 기본으로 고를 변수 이름(DCB·듀폰 프레임 = 수직 방향, ENF = 전단 방향)."""
     return frozenset(PARAM_OF[k][n] for k in kinds if k in PARAM_OF for n in ("strength", "energy"))
 
 
 def missing_coupon(key: str, kinds: Iterable[str]) -> str:
     """그 변수를 정하는 시편이 없으면 이유, 있거나 접착 변수가 아니면 ""."""
-    kind = _KIND_OF_KEY.get(key.partition(".")[2])
-    return "" if kind is None or kind in set(kinds) else f"{KIND_TEXT[kind]} 시편 케이스가 있어야 정할 수 있음"
+    need = _KINDS_OF_KEY.get(key.partition(".")[2], ())
+    return "" if not need or not set(need).isdisjoint(kinds) else f"{KIND_TEXT[need[0]]} 시편 케이스가 있어야 정할 수 있음"
 
 
 def is_fit_param(key: str) -> bool:
-    """테이프 정적 시험으로 정하는 변수(최대 응력·파괴 에너지)인가."""
-    return key.partition(".")[2] in _KIND_OF_KEY
+    """테이프 시험으로 정하는 변수(최대 응력·파괴 에너지와 그 고속 값)인가."""
+    return key.partition(".")[2] in _KINDS_OF_KEY
 
 
 def combine_senses(found: Iterable[CaseSenses]) -> dict[str, KeyNote]:
     """케이스별 판정 → 변수마다 하나. 같은 변수를 보는 케이스 가운데 하나라도 정할 수 있으면 정할 수 있다."""
     out: dict[str, KeyNote] = {}
     for c in found:
+        for n in c.notes:
+            old = out.get(n.key)
+            if old is None or (bool(n.reason), bool(n.caution)) < (bool(old.reason), bool(old.caution)):
+                out[n.key] = n
         for s in c.senses:
             if s.name not in ("strength", "energy"):
                 continue
@@ -237,6 +252,39 @@ def combine_senses(found: Iterable[CaseSenses]) -> dict[str, KeyNote]:
 
 
 # ---------------------------------------------------------------- 서비스
+
+def ready_cases(env: Any, link: RecipeLink, package: PackageSpec, tab: str, data: str) -> list[CaseSpec]:
+    """추정에 넣을 케이스: 화면의 시편(저장 전 값 포함)으로 확정했고 데이터가 있는 피팅 케이스. 하나도 없으면 이유를 담은
+    INVALID_INPUT. `tab` = 확정하는 2번 하위 탭 이름, `data` = 등록할 곡선의 이름."""
+    mine = [c for c in env.project.cases if link.handles(c) and specimen_package(env.project, c) == package.package_id]
+    fit = [c for c in mine if c.role == "fit"]
+    if not fit:
+        what = "검증용뿐입니다 — 3번 탭에서 역할을 피팅으로 바꾸세요" if mine else f"없습니다 — 2번 {tab} 탭에서 만드세요"
+        raise _invalid(f"이 시편을 쓰는 케이스가 {what}")
+    linked = [c for c in fit if link.linked(c) is not None]
+    if not linked:
+        raise _invalid(f"이 시편의 시험 레시피를 확정하지 않았습니다 — 2번 {tab} 탭에서 [시험 레시피 확정]을 누르세요")
+    with_data = [c for c in linked if c.dataset_id]
+    if not with_data:
+        raise _invalid(f"이 시편의 케이스에 시험 데이터가 없습니다 — 3번 탭에서 {data} 데이터를 등록하세요")
+    screen = replace(env.project, cases=tuple(with_data), packages=tuple(
+        package if p.package_id == package.package_id else p for p in env.project.packages))
+    stale = link.stale(replace(env, project=screen))
+    ready = [c for c in with_data if c.case_id not in stale]
+    if not ready:
+        raise _invalid(f"{stale[with_data[0].case_id]} — 저장한 뒤 2번 {tab} 탭에서 [시험 레시피 확정]을 다시 하세요")
+    return ready
+
+
+def case_curve(projects: ProjectService, case: CaseSpec, x_kind: AxisKind, data: str) -> tuple[np.ndarray, np.ndarray]:
+    """케이스에 등록한 목표 곡선(가로축이 `x_kind`가 아니면 INVALID_INPUT)."""
+    if not case.dataset_id:
+        raise _invalid("시험 데이터가 없습니다")
+    target = projects.observation(case.case_id).target
+    if target.x_kind != x_kind:
+        raise _invalid(f"케이스 {case.case_id}의 데이터가 {data} 곡선이 아닙니다 — 3번 탭에서 다시 등록하세요")
+    return np.asarray(target.x, dtype=np.float64), np.asarray(target.y, dtype=np.float64)
+
 
 class TapeFit:
     def __init__(self, projects: ProjectService, links: RecipeLinkService) -> None:
@@ -250,7 +298,7 @@ class TapeFit:
         want = None if case_ids is None else set(case_ids)
         out: dict[str, str] = {}
         for c in m.cases:
-            if c.test_id in TAPE_TESTS and (want is None or c.case_id in want):
+            if c.test_id == TAPE_STATIC.test_id and (want is None or c.case_id in want):
                 pkg = m.package(specimen_package(m, c) or "")
                 if pkg is not None and pkg.tape is not None:
                     out[c.case_id] = pkg.tape.kind
@@ -263,7 +311,7 @@ class TapeFit:
         out = []
         for cid in dict.fromkeys(case_ids):
             case = env.project.case(cid)
-            if case is None or case.test_id not in TAPE_TESTS:
+            if case is None or case.test_id != TAPE_STATIC.test_id:
                 continue
             try:
                 recipe = self._recipe(env, case)
@@ -285,25 +333,7 @@ class TapeFit:
         """화면의 시편과 재료 값(저장 전 값 포함)으로 추정에 넣을 케이스: 이 시편으로 확정했고 데이터가 있는 피팅 케이스.
         추정할 수 없으면 이유를 담은 INVALID_INPUT."""
         env = self._links.env()
-        mine = [c for c in env.project.cases
-                if c.test_id in TAPE_TESTS and specimen_package(env.project, c) == package.package_id]
-        fit = [c for c in mine if c.role == "fit"]
-        if not fit:
-            what = "검증용뿐입니다 — 3번 탭에서 역할을 피팅으로 바꾸세요" if mine else "없습니다 — 2번 테이프 정적 탭에서 만드세요"
-            raise _invalid(f"이 시편을 쓰는 케이스가 {what}")
-        linked = [c for c in fit if TAPE_LINK.linked(c) is not None]
-        if not linked:
-            raise _invalid("이 시편의 시험 레시피를 확정하지 않았습니다 — 2번 테이프 정적 탭에서 [시험 레시피 확정]을 누르세요")
-        with_data = [c for c in linked if c.dataset_id]
-        if not with_data:
-            raise _invalid("이 시편의 케이스에 시험 데이터가 없습니다 — 3번 탭에서 하중–변위 데이터를 등록하세요")
-        screen = replace(env.project, cases=tuple(with_data), packages=tuple(
-            package if p.package_id == package.package_id else p for p in env.project.packages))
-        stale = TAPE_LINK.stale(replace(env, project=screen))
-        ready = [c for c in with_data if c.case_id not in stale]
-        if not ready:
-            raise _invalid(f"{stale[with_data[0].case_id]} — 저장한 뒤 2번 테이프 정적 탭에서 [시험 레시피 확정]을 다시 하세요")
-        return tuple(self._fit_case(env, c, values) for c in ready)
+        return tuple(self._fit_case(env, c, values) for c in ready_cases(env, TAPE_LINK, package, "테이프 정적", "하중–변위"))
 
     def fit_cases(self, case_ids: Sequence[str]) -> tuple[FitCase, ...]:
         """저장된 재료 값으로 추정에 넣을 케이스(에이전트). 확정·데이터가 없는 케이스는 뺀다."""
@@ -311,7 +341,7 @@ class TapeFit:
         base, out = env.project.baseline.as_dict(), []
         for cid in dict.fromkeys(case_ids):
             case = env.project.case(cid)
-            if case is None or case.test_id not in TAPE_TESTS:
+            if case is None or case.test_id != TAPE_STATIC.test_id:
                 continue
             try:
                 out.append(self._fit_case(env, case, base))
@@ -341,12 +371,7 @@ class TapeFit:
         return recipe
 
     def _curve(self, case: CaseSpec) -> tuple[np.ndarray, np.ndarray]:
-        if not case.dataset_id:
-            raise _invalid("시험 데이터가 없습니다")
-        target = self._projects.observation(case.case_id).target
-        if target.x_kind != AxisKind.DISPLACEMENT:
-            raise _invalid(f"케이스 {case.case_id}의 데이터가 하중–변위 곡선이 아닙니다 — 3번 탭에서 다시 등록하세요")
-        return np.asarray(target.x, dtype=np.float64), np.asarray(target.y, dtype=np.float64)
+        return case_curve(self._projects, case, AxisKind.DISPLACEMENT, "하중–변위")
 
     @staticmethod
     def estimate(cases: Sequence[FitCase], stopped: Callable[[], bool] = lambda: False) -> TapeEstimate:
@@ -421,5 +446,6 @@ def tape_fit_for(app: Any) -> TapeFit | None:
     return None if projects is None or links is None else TapeFit(projects, links)
 
 
-__all__ = ["KIND_TEXT", "LABELS", "PARAM_OF", "CaseSenses", "FitCase", "KeyNote", "StartValue", "TapeEstimate", "TapeFit",
-           "combine_senses", "is_fit_param", "missing_coupon", "mode_law", "suggested_params", "tape_fit_for"]
+__all__ = ["KIND_TEXT", "LABELS", "PARAM_OF", "SPREAD", "TOO_FAR", "CaseSenses", "FitCase", "KeyNote", "StartValue",
+           "TapeEstimate", "TapeFit", "case_curve", "combine_senses", "is_fit_param", "missing_coupon", "mode_law",
+           "ready_cases", "suggested_params", "tape_fit_for"]
