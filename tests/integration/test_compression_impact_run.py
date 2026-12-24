@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -329,6 +330,14 @@ def test_static_then_impact_pass_lock_and_publish(flow_a):
 
 # ---------------------------------------------------------------- C1 불변
 
+# 계획 해시에는 확정본의 메쉬 지문(원기둥·사다리꼴 O-그리드 절점 좌표를 cos·sin으로 만든 실수 바이트의 sha256)과 메쉬 검사
+# 실수(야코비안·종횡비), 합성 측정 곡선(log·pow)의 내용 해시인 dataset_id가 그대로 들어간다. 이 끝자리는 OS·numpy 판마다 달라
+# Windows CI에서 계획 해시가 갈렸다(12-24: fb1befdb… ≠ a7ddcb08…). 메쉬 값은 프로그램이 형상에서 만드는 것이라 시험 입력(곡선)을
+# 반올림해도 막을 수 없다 — 같은 _disk 메쉬의 바이트 지문을 레거시 골든도 같은 환경에서만 비교한다(`unit/test_legacy_goldens.py`).
+# 코드 변경을 잡는 시험이므로 Linux CI에서 돌고, 준정적 곡선·Mock payload·메쉬(1e-9 mm 반올림 지문)가 C1과 같은지는 Windows에서도
+# `unit/test_compression_impact_case.py`·`integration/test_compression_impact_solver.py`가 본다.
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="메쉬 좌표(cos·sin)·합성 곡선의 부동소수 끝자리가 Windows numpy에서 달라 계획 해시가 다름")
 def test_quasi_static_plan_hash_is_unchanged(tmp_path, monkeypatch):
     """C1 프로젝트(세 모양 준정적, 직육면체 위 평판 질량)의 계획 해시: 충격 압축을 더한 뒤에도 같다."""
     _isolated(monkeypatch, tmp_path)
