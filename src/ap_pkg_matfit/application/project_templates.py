@@ -262,8 +262,11 @@ def _fill_tape(service: ProjectService, links: "RecipeLinkService", tpl: Project
 # ---------------------------------------------------------------- 테이프 정적 → 고속(단계 28)
 
 FAST_METHOD_ID = "dupont_std"           # 듀폰 프레임의 시험 레시피(방법): 내장 표준 시험기, 시험 조건은 처음 값
-_FAST_DCB = replace(default_coupon("dcb"), tape_thickness_mm=new_frame().tape_thickness_mm)      # 세 시편은 같은 테이프다
-_FAST_COUPONS = (("dcb_demo", _FAST_DCB), ("enf_demo", new_coupon("enf", like=_FAST_DCB)))
+# 세 시편은 같은 테이프다. 균열이 짧고 판이 두꺼워야 테이프가 벌어지는 몫이 커져 정적 강도가 곡선에서 정해진다(처음 치수의 균열 60,
+# 판 두께 3이면 합격한 강도가 참값의 0.65 ~ 1.5배까지 흩어지고, 그 어긋남이 고속 강도 기울기로 옮겨 간다)
+_FAST_DCB = replace(default_coupon("dcb"), tape_thickness_mm=new_frame().tape_thickness_mm, crack_length_mm=25.0,
+                    arm_thickness_mm=5.0)
+_FAST_COUPONS = (("dcb_demo", _FAST_DCB), ("enf_demo", replace(new_coupon("enf", like=_FAST_DCB), crack_length_mm=30.0)))
 _FAST_FRAME = "frame_demo"
 # 예시 재료: 얇은 점착 테이프 수준의 일반값. coh_*는 탐색 시작값이고 기준 속도(coh_edot_*)는 찾지 않는다
 _FAST_BASELINE = {
@@ -275,9 +278,11 @@ _FAST_BASELINE = {
 FAST_EXAMPLE_VALUES = {"coh_t0": 3.0, "coh_g1c": 0.15, "coh_s0": 6.0, "coh_g2c": 0.5, "coh_t1": 0.3, "coh_g1c_inf": 0.25}
 # 듀폰 케이스 → (팁 속도 mm/s, 역할). 1 m/s는 테이프가 떨어지지 않아 피팅에서 빼 두고 맞춘 값을 견주는 데 쓴다
 _FAST_CASES = {"frame_1": (1000.0, "validation"), "frame_2": (2000.0, "fit"), "frame_3": (3000.0, "fit")}
-# 정적 곡선의 끝 = 균열이 자라기 시작한 직후(더 길면 강도가 결과를 거의 바꾸지 않아 되찾지 못하고, 그 어긋남이 고속 강도 기울기로
-# 옮겨 간다), 고속 곡선의 끝 = 센서 힘이 최대의 5 % 아래로 잦아든 뒤
-_FAST_CURVES = (("dcb_1", 2.5), ("enf_1", 1.75), ("frame_1", 1.0e-3), ("frame_2", 6.0e-4), ("frame_3", 6.0e-4))
+# 정적 곡선의 끝 = 균열이 자라기 시작한 직후(더 길면 강도가 결과를 거의 바꾸지 않아 되찾지 못한다), 고속 곡선의 끝 = 센서 힘이
+# 최대의 5 % 아래로 잦아든 뒤
+_FAST_CURVES = (("dcb_1", 0.38), ("enf_1", 0.8), ("frame_1", 1.0e-3), ("frame_2", 6.0e-4), ("frame_3", 6.0e-4))
+# 한 단계에서 네 값을 찾으므로 40회로는 강도가 덜 좁혀진 채 합격한다
+_FAST_STATIC_STAGE = _TAPE_STAGE.replace("max_evaluations: 40", "max_evaluations: 120")
 _FAST_STAGE = """  - id: fast_fit
     test: tape.impact@1
     cases: [frame_2, frame_3]
@@ -285,7 +290,7 @@ _FAST_STAGE = """  - id: fast_fit
     material_keys: [tape.coh_t1, tape.coh_g1c_inf]
     optimizer:
       id: adaptive_lhs@3
-      max_evaluations: 40
+      max_evaluations: 60
     objective: tape_impact_v1
     gate: {policy: stop, profile: tape_impact_qualification_v1}
     outputs: {lock: fast_properties}
@@ -339,7 +344,7 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
             fast[0], tuple(Specimen(f"spec_{p.package_id}", p.package_id) for p in fast),
             (*(_tape_case(cid, pid) for cid, (pid, _) in zip(("dcb_1", "enf_1"), _FAST_COUPONS)), *map(_fast_case, _FAST_CASES)),
             ParameterSet.of(_FAST_BASELINE), _BOUNDS_ALL,
-            _recipe("tape_static_fast", _TAPE_STAGE + _FAST_STAGE, TAPE_PROFILE, package=fast[0].package_id),
+            _recipe("tape_static_fast", _FAST_STATIC_STAGE + _FAST_STAGE, TAPE_PROFILE, package=fast[0].package_id),
             packages=fast, curves=_FAST_CURVES, answer=_answer(FAST_EXAMPLE_VALUES), profile=TAPE_PROFILE),
     )
 
