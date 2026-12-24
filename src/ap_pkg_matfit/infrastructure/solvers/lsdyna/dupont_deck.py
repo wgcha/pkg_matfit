@@ -148,7 +148,7 @@ def load_recipe(files: LocalProjectFiles, case: SimulationCase) -> TapeImpactRec
         raise MatfitError(ErrorCode.NOT_FOUND, f"확정 시험 레시피 없음: {rid}@{rh[:12]}", detail=(("path", rel),))
     recipe = decode(TapeImpactRecipe, files.read_json(rel))
     if (recipe.recipe_id, recipe.recipe_hash) != (rid, rh):
-        raise _changed(f"시험 레시피 {rid}", rid)
+        raise _changed("recipe.json", rid)
     return recipe
 
 
