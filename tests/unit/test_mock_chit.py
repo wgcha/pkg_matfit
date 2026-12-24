@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import copy
+import json
 import math
+from pathlib import Path
 
+import numpy as np
 import pytest
 
 from ap_pkg_matfit.domain.chit_spec import (
@@ -173,19 +176,39 @@ def _legacy(kind: str, impactor: dict | None = None) -> dict:
     }
 
 
-# 단계 8 이전 mock.py(HEAD deb8a0c)로 계산한 곡선 지문
+# 단계 8 이전 mock.py(HEAD deb8a0c)로 계산한 곡선 지문(굽힘: 사칙연산뿐이라 어느 PC에서나 바이트가 같다)
 _LEGACY_DIGESTS = {
     "three_point": "7f0f5966d5bae699462a72842272c8805f1c66f0e0febeff559c8ffa7a762b02",
     "four_point": "ebae331af16e48639a964218bcc43d9edd0c8ac6bba0d6a836943d654b1e2d5d",
-    "compact_impact": "74a1d832d8831acde524e51537737f23f2a221461164a5bfbdf87bafefda266b",
-    "compact_urethane": "f1c091a6908a3b4fa78c0a6a93650538882f5b917ae3a1c12009cffd0d6afdd1",
 }
+# 소형충격 곡선은 sin·exp 같은 초월함수를 써서 numpy 버전·CPU(SIMD)에 따라 끝자리(1e-16 수준)가 달라진다.
+# 그래서 바이트 지문 대신 같은 deb8a0c 코드로 계산한 곡선 값을 두고 상대 1e-9 안에서 비교한다.
+_LEGACY_IMPACT = Path(__file__).resolve().parents[1] / "fixtures" / "mock_legacy_impact_curves.json"
+
+
+def _legacy_input(key: str) -> dict:
+    return _legacy("compact_impact", {"material": "urethane"}) if key == "compact_urethane" else _legacy(key)
 
 
 @pytest.mark.parametrize("key", sorted(_LEGACY_DIGESTS))
-def test_non_chit_curves_unchanged(key):
-    d = _legacy("compact_impact", {"material": "urethane"}) if key == "compact_urethane" else _legacy(key)
-    assert content_hash(_respond(d).curves) == _LEGACY_DIGESTS[key]
+def test_non_chit_bending_curves_byte_unchanged(key):
+    assert content_hash(_respond(_legacy_input(key)).curves) == _LEGACY_DIGESTS[key]
+
+
+@pytest.mark.parametrize("key", ["compact_impact", "compact_urethane"])
+def test_non_chit_impact_curves_unchanged(key):
+    ref = json.loads(_LEGACY_IMPACT.read_text(encoding="utf-8"))[key]
+    got = to_jsonable(_respond(_legacy_input(key)).curves)
+    assert len(got) == len(ref)
+    for g, r in zip(got, ref):
+        assert len(g) == len(r)
+        for gv, rv in zip(g, r):
+            if isinstance(rv, list):
+                assert len(gv) == len(rv)
+                rv_arr = np.asarray(rv, dtype=float)
+                np.testing.assert_allclose(gv, rv_arr, rtol=1e-9, atol=1e-12 * float(np.max(np.abs(rv_arr))))
+            else:
+                assert gv == rv
 
 
 def test_tests_tuple_has_chit():
