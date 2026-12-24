@@ -19,3 +19,20 @@ recipes:
       conditions:
         - {key: front, orientation: front}
         - {key: rear, orientation: rear}
+  - recipe_id: tape_static_std
+    kind: tape
+    body:
+      jig:
+        dcb: {load_mode: block, block_length_mm: 20.0, block_height_mm: 12.0, pin_height_mm: 6.0, material: steel}
+        enf:
+          span_mm: 100.0
+          support_radius_mm: 5.0
+          load_radius_mm: 5.0
+          roller_length_mm: 30.0
+          specimen_offset_mm: 0.0
+          material: rigid
+        mesh: {size_x_mm: 1.0, size_y_mm: 2.0, arm_elements: 2}
+        friction_static: 0.0
+        friction_dynamic: null
+        friction_decay: 0.0
+        crack_friction: 0.0

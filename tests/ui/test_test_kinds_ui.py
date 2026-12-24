@@ -12,6 +12,7 @@ from ap_pkg_matfit.ui.pages.stage_page import C_TEST
 
 # 리팩터 전 하드코딩 값(스냅샷)
 OLD_TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1", "impact.chit@1")
+NEW_TESTS = ("tape.static@1",)                                      # 리팩터 뒤에 더한 내장 시험(단계 27c) — 목록 끝에만 붙는다
 OLD_TEST_SHORT = {"bending.3point@1": "3점 굽힘", "bending.4point@1": "4점 굽힘",
                   "impact.compact@1": "소형 충격", "impact.chit@1": "CHIT 충격"}
 OLD_GROUP_TITLES = ["3점 굽힘 지그", "4점 굽힘 지그", "소형 충격 지그·충격체"]
@@ -54,9 +55,10 @@ def test_screens_show_same_lists_as_before(make_window):
     assert [d for _t, d in _items(model.bend.method_editor.test_combo)] == ["bending.3point@1", "bending.4point@1"]
     assert [d for _t, d in _items(model.bend.loads.new_test)] == ["bending.3point@1", "bending.4point@1"]
     assert [d for _t, d in _items(model.chit.loads.new_test)] == ["impact.chit@1"]
-    assert _stage_tests(win) == list(OLD_TESTS)
+    assert _stage_tests(win) == [*OLD_TESTS, *NEW_TESTS]
     model = win.pages["model"]
-    assert [model.sub_tabs.tabText(i) for i in range(model.sub_tabs.count())] == ["시편 설계", "3점굽힘", "소형충격"]
+    assert [model.sub_tabs.tabText(i) for i in range(model.sub_tabs.count())] == ["시편 설계", "3점굽힘", "소형충격",
+                                                                                          "테이프 정적"]
     assert (model.bend_tab_index, model.impact_tab_index) == (1, 2)
     # 묶음 제목 = 예전 제목 + 단위(칸마다 [mm] 대신 묶음 제목에 한 번, 2단계 공통 칸 모양)
     # (굽힘 = 시험 레시피 편집기, 예전 소형충격 = 케이스 단위 지그 편집기)
@@ -92,7 +94,7 @@ def test_new_kind_appears_without_touching_screens(tension, make_window, project
     app = project.app()
     win = make_window(app)
     # 4번 시험 콤보
-    assert _stage_tests(win) == [*OLD_TESTS, "tension.uniaxial@1"]
+    assert _stage_tests(win) == [*OLD_TESTS, *NEW_TESTS, "tension.uniaxial@1"]
     # 2번 모델 하위 탭(input_panel "jig" → 공용 지그 패널, 공통 틀) — 프로젝트에 없으니 숨김, [+ 시험] 메뉴에 나온다
     model = win.pages["model"]
     i = model.test_tabs._index["tension"]

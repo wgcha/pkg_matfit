@@ -28,6 +28,7 @@ from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.migrate_v1 import MigrationProgress, plan_lines, progress_text, result_lines
 from ap_pkg_matfit.application.ports import CardMeta, ImportSpec, MaterialQuery
 from ap_pkg_matfit.application.project_service import PROJECT_FILE
+from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS, link_for
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
 from ap_pkg_matfit.bootstrap import (
@@ -299,6 +300,17 @@ def _cmd_recipe_validate(args: argparse.Namespace, out: _Out) -> int:
     return 0
 
 
+def _refresh_data_loads(app: App, req: RunRequest) -> tuple[str, ...]:
+    """하중을 시험 데이터의 끝 변위로 정하는 케이스(테이프)만 실행 전에 하중을 다시 맞춘다(화면·에이전트와 같게): 판의 재료 값을
+    고치면 진동 주기가 바뀐다. 굽힘·소형충격 케이스는 저장한 하중 그대로다. 그런 케이스가 없으면 아무것도 하지 않는다."""
+    auto = {c.case_id for c in app.project_service.load().cases if (lk := link_for(c)) is not None and lk.auto_velocity}
+    if not auto:
+        return ()
+    plan, _, _ = app.run_service.compile_plan(req.recipe_path, req.profile_id, req.case_ids, req.mode,  # type: ignore[arg-type]
+                                              req.lsdyna_verify)
+    return app.project_service.refresh_auto_end_times([c.case_id for st in plan.stages for c in st.cases if c.case_id in auto])
+
+
 def _cmd_run_submit(args: argparse.Namespace, out: _Out) -> int:
     root = _project_root(args)
     app = build_app(root, args.profile)
@@ -306,6 +318,7 @@ def _cmd_run_submit(args: argparse.Namespace, out: _Out) -> int:
     req = RunRequest("model_only" if args.model_only else "recipe", _rel_recipe(root, args.recipe),
                      profile_id=args.profile, case_ids=cases,
                      lsdyna_verify=not getattr(args, "no_lsdyna_verify", False))
+    _refresh_data_loads(app, req)
     run_id = app.run_service.submit(req)
     if args.start_worker:
         app.run_service.ensure_worker()
@@ -470,8 +483,9 @@ def _cmd_recipe_combo_confirm(args: argparse.Namespace, out: _Out) -> int:
     app = build_app(_project_root(args), args.profile)
     links = app.recipe_links
     svc = links.service(args.kind)
+    noun = RECIPE_LINKS.require(args.kind).noun
     if svc is None or not callable(getattr(svc, "applies_to", None)):
-        raise MatfitError(ErrorCode.NOT_FOUND, f"PKG별 확정을 지원하지 않는 시험 종류입니다: {args.kind!r}")
+        raise MatfitError(ErrorCode.NOT_FOUND, f"{noun}별 확정을 지원하지 않는 시험 종류입니다: {args.kind!r}")
     pkgs = list(dict.fromkeys(args.package or ()))
     if not pkgs:
         pkgs = [p for p in svc.applies_to(args.method)
@@ -490,7 +504,7 @@ def _cmd_recipe_combo_confirm(args: argparse.Namespace, out: _Out) -> int:
         else:
             lines.append(f"{r.combo_id}\t실패\t{r.error.code}: {r.error.message}")
     if not results:
-        lines.append(f"확정할 PKG 없음: 시험 레시피 {args.method}의 대상 PKG가 모두 확정되어 있습니다")
+        lines.append(f"확정할 {noun} 없음: 시험 레시피 {args.method}의 대상 {noun}{"가" if noun == "PKG" else "이"} 모두 확정되어 있습니다")
     out.emit({"kind": args.kind, "method_id": args.method, "results": rows}, lines)
     failed = [r.error for r in results if r.error is not None]
     if not failed:
@@ -1316,10 +1330,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = leaf(group("recipe-combo", "시험 레시피(방법) × PKG별 확정"), "confirm", _cmd_recipe_combo_confirm,
               "PKG별 확정(→ 조건별 케이스에 확정 모델 반영)")
-    sp.add_argument("--kind", required=True, choices=("bend", "rig"), help="시험 종류(bend = 굽힘, rig = CHIT)")
+    sp.add_argument("--kind", required=True, choices=RECIPE_LINKS.kinds(),
+                    help="시험 종류(bend = 굽힘, rig = CHIT, tape = 테이프 정적)")
     sp.add_argument("method", metavar="METHOD", help="시험 레시피(방법) ID")
     sp.add_argument("--package", action="append", default=None, metavar="P",
-                    help="PKG ID(여러 번). 없으면 대상 PKG 중 확정이 안 된 것")
+                    help="PKG 또는 테이프 시편 ID(여러 번). 없으면 대상 중 확정이 안 된 것")
 
     pk = group("package", "가져온 패키지(.k)")
     sp = leaf(pk, "import", _cmd_package_import, "패키지 상세 .k 가져오기(kind=imported)")

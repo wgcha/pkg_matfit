@@ -6,7 +6,8 @@
 - `RecipeUpdateDialog` — 지금 시험 레시피 값을 라이브러리의 다른 버전으로 바꾸기 전에 바뀌는 값·재확정할 조합을 확인한다.
 
 창은 서비스(`App.recipe_library`, 계약 §7)만 부르고 시험 종류를 모른다. 글과 값 이름은 `ui/recipe_library_model.py`. 고르기·확인
-메서드가 공개라 시험은 `exec` 없이 창을 만들어 다룬다. 결과는 `results`·`registered`·`updated`(취소면 비어 있다). 삭제 기능은 없다(숨기기만).
+`subject` = 시험 대상을 부르는 말(기본 "PKG", 테이프는 "시편"). 메서드가 공개라 시험은 `exec` 없이 창을 만들어 다룬다. 결과는
+`results`·`registered`·`updated`(취소면 비어 있다). 삭제 기능은 없다(숨기기만).
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
 from ap_pkg_matfit.application.recipe_library import LoadPick
 from ap_pkg_matfit.ui import recipe_library_model as rm
 from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.combo_model import josa
 from ap_pkg_matfit.ui.pages.test_panel import SHORT_ROLE, ElideCombo, FitTable, ask, say
 
 LOAD_COLUMNS = ("", "시험 레시피", "시험", "방향", "버전", "구분", "프로젝트에 있음")
@@ -144,13 +146,19 @@ class ChangeTable(WrapTable):
         self.viewport().update()
 
 
+def _applies_name(subject: str) -> str:
+    """적용 대상을 고르는 칸과 하위 탭의 이름."""
+    return "적용 PKG" if subject == "PKG" else f"대상 {subject}"
+
+
 class RigChoice(QFrame):
     """시험기 설정이 다를 때 고르기: [새 시험기로 추가](기본) / [지금 시험기 설정 바꾸기 — PKG별 시험 모델 n개 다시 확정]. 두 창이 같이
     쓴다. 바꾸기를 고르면 시험기 설정이 함께 바뀌는 다른 시험 레시피와 다시 확정해야 하는 조합을 이름으로 보인다."""
     changed = Signal(str)                                # "add" | "replace"
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, subject: str = "PKG") -> None:
         super().__init__(parent)
+        self.subject = subject
         self.setObjectName("rigChoice")
         self.setStyleSheet(f"QFrame#rigChoice {{ background:{CHOICE_BG}; border:1px solid {CHOICE_BORDER}; }}")
         self.reason = _wrapped()
@@ -182,7 +190,7 @@ class RigChoice(QFrame):
     def show_match(self, match: Any, affected: Sequence[str], choice: str, shared: Sequence[str] = ()) -> None:
         """match = `RigMatch`(conflict), affected = 설정을 바꾸면 재확정이 필요해지는 조합, shared = 고른 대로 하면 시험기
         설정이 함께 바뀌는 다른 시험 레시피(계획의 `shared`)."""
-        more = (rm.shared_text(shared), rm.affected_text(affected)) if choice == "replace" else ()
+        more = (rm.shared_text(shared), rm.affected_text(affected, self.subject)) if choice == "replace" else ()
         self.reason.setText("\n".join([rm.rig_diff_text(match), *filter(None, more)]))
         self.replace_radio.setText(rm.replace_rig(affected))
         for b in (self.add_radio, self.replace_radio):
@@ -258,6 +266,7 @@ class RecipeLoadDialog(_FitDialog):
         self._svc = service
         self.kind = kind
         self.subject = subject
+        self.applies_name = _applies_name(subject)
         self.results: tuple[Any, ...] = ()
         self.rows: dict[str, Any] = {}                   # 보이는 레시피 ID → RecipeRow
         self.plans: dict[str, Any] = {}                  # 고른 레시피 ID → LoadPlan
@@ -319,7 +328,7 @@ class RecipeLoadDialog(_FitDialog):
         lay.addLayout(row)
         lay.addWidget(self.rig_box)
         prow = QHBoxLayout()
-        plab = QLabel(f"적용 {subject}")
+        plab = QLabel(self.applies_name)
         plab.setContentsMargins(0, 9, 0, 0)              # 첫 줄 글과 높이를 맞춘다
         prow.addWidget(plab, 0, Qt.AlignTop)
         prow.addWidget(self.package_list, 1)
@@ -362,7 +371,7 @@ class RecipeLoadDialog(_FitDialog):
             self.package_list.addItem(it)
         self.package_list.blockSignals(False)
         if not ids:
-            it = QListWidgetItem(f"적용할 {self.subject}가 없습니다. 불러온 뒤 적용 {self.subject} 탭에서 고르세요.")
+            it = QListWidgetItem(f"적용할 {josa(self.subject, '이/가')} 없습니다. 불러온 뒤 {self.applies_name} 탭에서 고르세요.")
             it.setFlags(Qt.ItemIsEnabled)
             self.package_list.addItem(it)
 
@@ -628,7 +637,7 @@ class RecipeLoadDialog(_FitDialog):
             for rid in clash:
                 w = self._choice_widgets.get(rid)
                 if w is None:
-                    w = self._choice_widgets[rid] = RigChoice()
+                    w = self._choice_widgets[rid] = RigChoice(subject=self.subject)
                     w.changed.connect(lambda choice, i=rid: self._choice_changed(i, choice))
                     self.table.insert_below(rid, w)
                     added = w
@@ -655,8 +664,8 @@ class RecipeLoadDialog(_FitDialog):
         if not ids:
             return False
         affected = self.affected()
-        if affected and not self.confirm(f"시험기 설정을 바꾸면 확정한 PKG별 시험 모델을 다시 확정해야 합니다.\n\n"
-                                         f"{rm.affected_text(affected)}\n\n바꾸고 불러올까요?"):
+        if affected and not self.confirm(f"시험기 설정을 바꾸면 확정한 {self.subject}별 시험 모델을 다시 확정해야 합니다.\n\n"
+                                         f"{rm.affected_text(affected, self.subject)}\n\n바꾸고 불러올까요?"):
             return False
         try:
             results = tuple(self._svc.load(self.kind, [self._pick(i) for i in ids], self.packages(),
@@ -691,7 +700,7 @@ class RecipeRegisterDialog(_FitDialog):
     `registered` = 등록·연결한 버전(`LibraryVersion`), `recipe_id` = 그 레시피, `linked` = 새 버전 없이 연결만 했는지."""
 
     def __init__(self, service: Any, kind: str, method_id: str, ref_id: str = "",
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, subject: str = "PKG") -> None:
         super().__init__(parent)
         self._svc = service
         self.kind = kind
@@ -736,7 +745,7 @@ class RecipeRegisterDialog(_FitDialog):
 
         lay = _dialog_layout(self)
         lay.addWidget(_title("라이브러리에 등록"))
-        lay.addWidget(_wrapped(f"시험 레시피 {method_id}의 조건을 라이브러리에 넣습니다. PKG 형상과 하중은 넣지 않습니다.",
+        lay.addWidget(_wrapped(f"시험 레시피 {method_id}의 조건을 라이브러리에 넣습니다. {subject} 형상과 하중은 넣지 않습니다.",
                                muted=True))
         urow = QHBoxLayout()
         urow.setSpacing(6)
@@ -869,8 +878,9 @@ class RecipeUpdateDialog(_FitDialog):
     최신 버전. 확인하면 `updated` = `LoadResult`."""
 
     def __init__(self, service: Any, kind: str, method_id: str, rev: int | None = None,
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, subject: str = "PKG") -> None:
         super().__init__(parent)
+        self.subject = subject
         self._svc = service
         self.kind = kind
         self.method_id = method_id
@@ -883,7 +893,7 @@ class RecipeUpdateDialog(_FitDialog):
         self.resize(660, 440)
         self.title = _title("")
         self.table = ChangeTable("")
-        self.rig_choice = RigChoice()
+        self.rig_choice = RigChoice(subject=subject)
         self.rig_note = _wrapped(muted=True)
         self.notes = _wrapped()                          # 시험기 원본·메쉬 설정이 등록 때와 다르다는 안내
         self.affected_label = _wrapped()
@@ -893,7 +903,7 @@ class RecipeUpdateDialog(_FitDialog):
         theme.set_role("primary", self.update_btn)
         lay = _dialog_layout(self)
         lay.addWidget(self.title)
-        lay.addWidget(_wrapped("이 시험 레시피의 값을 라이브러리 값으로 바꿉니다. 이름·적용 PKG·하중은 그대로 둡니다.",
+        lay.addWidget(_wrapped(f"이 시험 레시피의 값을 라이브러리 값으로 바꿉니다. 이름·{_applies_name(subject)}·하중은 그대로 둡니다.",
                                muted=True))
         lay.addWidget(self.table, 1)
         lay.addWidget(self.rig_choice)
@@ -946,7 +956,7 @@ class RecipeUpdateDialog(_FitDialog):
         _tell(self.rig_note, f"{rm.rig_apply_text(rig)}." if rig is not None and rig.action == "apply" else "")
         _tell(self.notes, "\n".join(p.warnings) if p is not None and not p.error else "", "warning")
         affected = p.affected if p is not None else ()
-        _tell(self.affected_label, rm.affected_text(affected), "warning")
+        _tell(self.affected_label, rm.affected_text(affected, self.subject), "warning")
         if p is not None and p.error:
             _tell(self.message, p.error, "danger")
         self.update_btn.setText(f"{target}로 바꾸기")

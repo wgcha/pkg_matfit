@@ -7,7 +7,7 @@ from __future__ import annotations
 import dataclasses
 import re
 from dataclasses import dataclass
-from typing import Callable, Literal, Mapping
+from typing import Any, Callable, Literal, Mapping
 
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import (
@@ -31,7 +31,7 @@ from .ports import (
     Clock, ExecutionProfile, MaterialLibrary, ProfileCatalog, ProjectFiles, ReportRenderer, SolverComponents,
 )
 from .project_service import ProjectManifest, dataset_meta_path, load_observation
-from .recipe_links import RECIPE_LINKS, RecipeLink, link_for
+from .recipe_links import RECIPE_LINKS, RecipeLink, SnapshotKey, link_for, snapshot_key
 from .registry import Registry
 
 STUDY_DIR = "design_studies"
@@ -302,7 +302,8 @@ class VirtualTestService:
                     impact = impact_features(c)
             except MatfitError:
                 continue
-        values = tuple((m, feature_value(m, summary, impact)) for m in spec.metrics)
+        moved = next((c for _, c in result.curves if c.x_kind == AxisKind.DISPLACEMENT), None)
+        values = tuple((m, feature_value(m, summary, impact, moved)) for m in spec.metrics)
         ev: Evaluation | None = None
         case = built.case
         if objective is not None and case.dataset_id is not None \
@@ -373,7 +374,7 @@ class VirtualTestService:
         """한 패키지의 케이스별 모델·카드 컨텍스트. 스냅샷 연결 케이스(예: CHIT)는 패키지마다 시험 레시피를
         파생·확정한다(`RecipeLink.for_package`)."""
         cases: list[CaseSpec] = [project.case(cid) for cid in spec.case_ids]  # type: ignore[misc]
-        recipes = {}
+        recipes: dict[SnapshotKey, Any] = {}
         ctxs = []
         base_ctx = _mid_card_context(profile.solver_ref, package)
         for i, c in enumerate(cases):
@@ -381,7 +382,7 @@ class VirtualTestService:
             svc = self._link_service(link) if link is not None and link.builds_model else None
             if link is not None and svc is not None:
                 cases[i], r = link.for_package(svc, c, package.package_id)
-                recipes[r.recipe_hash] = r
+                recipes[snapshot_key(r)] = r
                 ctxs.append(link.card_context(base_ctx, r))
             else:
                 ctxs.append(base_ctx)

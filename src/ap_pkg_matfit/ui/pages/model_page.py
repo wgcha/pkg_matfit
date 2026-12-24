@@ -2,11 +2,12 @@
 
 시편 설계 탭은 두 쪽이다: PKG(파라미터 적층 또는 상세 .k 가져오기)와 테이프 시편(`CouponEditor`, 단계 27 T2-1). 재료 표·저장
 단추·안내 글을 함께 쓰고 어느 쪽인지는 `_tape_side()` 하나로 묻는다. 한쪽을 떠날 때 저장 안 한 편집을 정리하므로(`_leave`) 두
-쪽이 함께 미저장일 수 없다. 두 종류가 있을 때만 [PKG | 테이프 시편] 단추가 보인다. 시험 패널에는 PKG 쪽만 준다.
+쪽이 함께 미저장일 수 없다. 두 종류가 있을 때만 [PKG | 테이프 시편] 단추가 보인다. 시험 탭은 두 쪽 중 하나만 쓴다(`tab_side`):
+그 쪽의 상태·저장·열기를 `PanelContext`로 준다.
 
 시험 탭 목록·이름 = `TEST_KINDS.model_tabs`, 탭 내용 = 그 탭 시험의 `TestKind.input_panel`로 고른 패널
 (`PANEL_FACTORIES`): "jig" = 공용 지그 패널(`JigTestPanel`: 3점굽힘, 새 인장·압축 …), "chit" = 소형충격 시험기
-패널(`ChitPanel`). 모든 시험 패널은 2단계 공통 틀(`TestPanelFrame`)을 쓴다: 단계 표시줄 ① PKG → ② 미리보기·검사 →
+패널(`ChitPanel`), "tape" = 테이프 정적 패널(`TapePanel`). 모든 시험 패널은 2단계 공통 틀(`TestPanelFrame`)을 쓴다: 단계 표시줄 ① PKG → ② 미리보기·검사 →
 ③ 시험 레시피 확정, 같은 하위 탭 순서·버튼·상태 배지·3D 미리보기·메쉬 검사. 새 시험이 "jig"이면 이 파일을
 고치지 않는다(docs/contracts/test-kind.md §6). 이 페이지는 시험 키로 분기하지 않고 패널에 `PanelContext`
 (① PKG 상태·PKG 저장·다시 읽기)를 준다.
@@ -24,9 +25,10 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QHBoxLayout, QLabel, QLi
 
 from ap_pkg_matfit.application.project_service import material_modes_in_use
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
-from ap_pkg_matfit.domain.geometry import is_imported, is_layered, is_tape, package_test_issue, tape_package
-from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS, default_coupon
+from ap_pkg_matfit.domain.geometry import TAPE_TESTS, is_imported, is_layered, is_tape
+from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
+from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
@@ -37,6 +39,7 @@ from ap_pkg_matfit.ui.pages.method_panel import jig_test_panel
 from ap_pkg_matfit.ui.pages.model_editors import PKG_ID_TIP, PackageEditor, check_package_id, issue_summary
 from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
+from ap_pkg_matfit.ui.pages.tape_panel import TapePanel
 from ap_pkg_matfit.ui.pages.test_panel import PanelContext, say
 from ap_pkg_matfit.ui.pages.test_tabs import TestTabs
 from ap_pkg_matfit.ui.pkg_preview import PkgPreview
@@ -47,12 +50,12 @@ from ap_pkg_matfit.ui.view_models import describe_error
 PANEL_FACTORIES: dict[str, Callable[[PanelContext], QWidget]] = {
     "jig": jig_test_panel,
     "chit": lambda ctx: ChitPanel(ctx.app, ctx),
+    "tape": TapePanel,
 }
 
 
 SIDES = {"pkg": "PKG", "tape": "테이프 시편"}      # 시편 설계 탭의 두 쪽
 TAPE_HINT = "판 두 장 사이에 테이프를 붙인 시편의 치수와 재료를 정합니다."
-NO_TEST_TEXT = ("이 시편을 쓰는 시험(테이프 정적)은 아직 없습니다. 치수와 재료를 저장해 두면 시험이 추가될 때 그대로 씁니다.")
 
 
 def _pending_panel(label: str) -> QWidget:
@@ -70,6 +73,11 @@ def _pending_panel(label: str) -> QWidget:
 def panel_kind(kinds: tuple[TestKind, ...]) -> str:
     """탭의 입력 화면 종류: 전용 패널(“jig” 아님) 시험이 있으면 그것, 없으면 공용 지그 패널("jig")."""
     return next((k.input_panel for k in kinds if k.input_panel != "jig"), "jig")
+
+
+def tab_side(kinds: Iterable[TestKind]) -> str:
+    """시험 탭이 쓰는 시편 설계 탭의 쪽(`SIDES`): 테이프 시편만 받는 시험이면 "tape"."""
+    return "tape" if {k.test_id for k in kinds} <= set(TAPE_TESTS) else "pkg"
 
 
 def _same_geometry(a: Any, b: Any) -> bool:
@@ -152,6 +160,7 @@ class ModelPage(QWidget):
         self._pkg_dirty = False                # PKG 칸 편집이 아직 [PKG 저장]되지 않음
         self._pkg_loading = False
         self._issue_msg = False                # PKG 메시지 줄이 실시간 검사 문구를 보이는 중
+        self._save_failed = False              # 마지막 [PKG 저장]·[시편 저장]이 값 오류로 막혔다
         # ---- PKG: 파라미터 적층(층 두께·재료) 또는 상세 .k 가져오기 중 택1. 한 번 만들어 모든 시험이 같이 쓴다.
         # ---- PKG 고르기·복사(단계 18 E0): 프로젝트 PKG 전부 중 하나를 편집기에 연다
         self._pkg_id: str | None = None        # 편집기에 연 PKG(없으면 첫 적층 PKG)
@@ -186,8 +195,10 @@ class ModelPage(QWidget):
         self.pkg_message.setWordWrap(True)
         theme.muted(self.pkg_message)
         tabs = TEST_KINDS.model_tabs(include_legacy=True)
+        kinds_of = {key: tuple(k for k in TEST_KINDS.all() if k.model_tab == key) for key, _l in tabs}
+        self._side_of = {key: tab_side(kinds) for key, kinds in kinds_of.items()}      # 시험 탭 → 쓰는 쪽
         self._pkg_hint = ("파라미터로 층을 쌓거나 상세 패키지 .k를 가져옵니다. 저장한 PKG는 "
-                          f"{'·'.join(label for _k, label in tabs)}에서 조건별로 안착해 씁니다.")
+                          f"{'·'.join(label for key, label in tabs if self._side_of[key] == 'pkg')}에서 조건별로 안착해 씁니다.")
         pkg_card, pl = theme.card(spacing=8)
         self.card_title = QLabel("PKG")
         self.card_title.setObjectName("cardTitle")
@@ -211,10 +222,6 @@ class ModelPage(QWidget):
         self.card_hint.setObjectName("cardHint")
         self.card_hint.setWordWrap(True)
         pl.addWidget(self.card_hint)
-        self.no_test_note = QLabel(NO_TEST_TEXT)
-        self.no_test_note.setWordWrap(True)
-        theme.muted(self.no_test_note)
-        pl.addWidget(self.no_test_note)
         srow = QHBoxLayout()
         srow.setSpacing(6)
         pkg_label, kind_label = QLabel("PKG"), QLabel("만드는 방법")
@@ -299,24 +306,25 @@ class ModelPage(QWidget):
         self.pkg_tab_index = self.sub_tabs.addTab(pkg_page, "시편 설계")
         self.test_panels: dict[str, QWidget] = {}
         self.tab_index: dict[str, int] = {}
-        kinds_of = {key: tuple(k for k in TEST_KINDS.all() if k.model_tab == key) for key, _l in tabs}
         jig_tabs = [key for key, _l in tabs if panel_kind(kinds_of[key]) == "jig"]
         claimed = {k.test_id for key in jig_tabs for k in kinds_of[key]}
         for key, label in tabs:
-            factory = PANEL_FACTORIES.get(panel_kind(kinds_of[key]))
+            kind, side = panel_kind(kinds_of[key]), self._side_of[key]
+            factory = PANEL_FACTORIES.get(kind)
             if factory is None:
                 widget = _pending_panel(label)
             else:
-                own = {k.test_id for k in kinds_of[key] if k.input_panel == "jig"}
+                own = {k.test_id for k in kinds_of[key] if k.input_panel == kind}
                 first = bool(jig_tabs) and key == jig_tabs[0]
                 ctx = PanelContext(app, key, label, kinds_of[key],
                                    owns=(lambda tid, own=own, first=first: tid in own or (
                                        first and TEST_KINDS.input_panel(tid) == "jig" and tid not in claimed)),
-                                   pkg_step=self._pkg_step, apply_package=self._apply_pkg_side,
+                                   pkg_step=self._pkg_step if side == "pkg" else self._coupon_step,
+                                   apply_package=lambda side=side: self._apply_side(side),
                                    reload_project=self.reload_project)
                 widget = factory(ctx)
                 self.test_panels[key] = widget
-                widget.pkg_tab_requested.connect(self._open_pkg_tab)
+                widget.pkg_tab_requested.connect(lambda side=side, panel=widget: self._open_design(side, panel))
                 widget.recipe_confirmed.connect(self.recipe_confirmed)
                 widget.cases_changed.connect(self.cases_changed)
                 widget.run_submitted.connect(self.run_submitted)
@@ -346,8 +354,10 @@ class ModelPage(QWidget):
     def impact_tab_index(self) -> int:
         return self.tab_index.get("impact", -1)
 
-    def _each(self, method: str) -> list[Any]:
-        return [getattr(p, method)() for p in self.test_panels.values() if hasattr(p, method)]
+    def _each(self, method: str, side: str = "") -> list[Any]:
+        """시험 패널마다(side를 주면 그 쪽을 쓰는 패널만) 메서드를 부른다."""
+        return [getattr(p, method)() for key, p in self.test_panels.items()
+                if hasattr(p, method) and side in ("", self._side_of[key])]
 
     def run_panels(self) -> list[Any]:
         """시험 패널의 실행 진행 위젯(창이 실행 이벤트를 나눠 준다)."""
@@ -372,18 +382,12 @@ class ModelPage(QWidget):
             b.setChecked(key == self._side)
         self.card_title.setText("시편 설계" if both else SIDES[self._side])
         self.card_hint.setText(TAPE_HINT if tape else self._pkg_hint)
-        self.no_test_note.setVisible(tape and not self._coupon_has_test())
         for w in self._pkg_only:
             w.setVisible(not tape)
         self.coupon_editor.setVisible(tape)
         self.pkg_save_btn.setText("시편 저장" if tape else "PKG 저장")
         if self.material_table.view != self._side:
             self.material_table.set_view(self._side)
-
-    def _coupon_has_test(self) -> bool:
-        """지금 종류의 시편을 쓰는 시험이 이 프로그램에 있는가."""
-        pkg = tape_package("coupon", default_coupon(self.coupon_editor.kind))
-        return any(package_test_issue(pkg, k.test_id) is None for k in TEST_KINDS.all())
 
     def show_side(self, side: str) -> bool:
         """[PKG | 테이프 시편]: 그 쪽을 연다. 저장 안 한 편집이 있으면 먼저 묻고, 취소·저장 실패면 그대로 둔다."""
@@ -399,16 +403,23 @@ class ModelPage(QWidget):
             self._sync_side()              # 누른 단추를 지금 쪽으로 되돌린다
         return ok
 
-    def _open_pkg_tab(self) -> None:
-        """시험 패널의 ① PKG 단계: 시편 설계 탭의 PKG 쪽으로."""
+    def _open_design(self, side: str, panel: Any = None) -> None:
+        """시험 패널에서 시편 설계 탭으로: 그 시험이 쓰는 쪽을 연다. 테이프면 패널에 보이던 시편을 연다(저장 안 한 편집이
+        있으면 고치던 시편 그대로)."""
         self.sub_tabs.setCurrentIndex(self.pkg_tab_index)
-        self.show_side("pkg")
+        if not self.show_side(side) or side != "tape" or self.unsaved_package():
+            return
+        coupon = self._app.project_service.load().package(getattr(panel, "shown_package", None) or "")
+        if coupon is not None and coupon.tape is not None:
+            self.coupon_editor.select_kind(coupon.tape.kind)
+            self.coupon_editor.select_coupon(coupon.package_id)
 
     def _coupon_opened(self) -> None:
-        """다른 시편을 열었거나 시편을 만들고 지웠다: 재료 표와 그림까지 다시 읽는다."""
+        """다른 시편을 열었거나 시편을 만들고 지웠다(바로 저장): 재료 표와 그림, 테이프 시험의 대상 시편까지 다시 읽는다."""
         self._modes_before_card.clear()
         say(self.pkg_message, "", "neutral")
         self._reload_side()
+        self._each("packages_changed", "tape")
 
     def _reload_side(self) -> None:
         """프로젝트를 다시 읽어 시편 설계 탭만 채운다(시험 패널은 그대로)."""
@@ -444,6 +455,9 @@ class ModelPage(QWidget):
     def _pkg_edited(self) -> None:
         if not self._pkg_loading:
             self._pkg_dirty = True
+        if self._save_failed and self._tape_side():       # 저장을 막은 값을 고치는 중이다(저장할 때 다시 검사한다)
+            self._save_failed = False
+            say(self.pkg_message, "", "neutral")
         self.refresh_steps()
         self._update_preview()
 
@@ -532,6 +546,14 @@ class ModelPage(QWidget):
             same = False
         return (DONE, "저장됨") if same else (REDO, "미저장", "시편 설계 탭에서 [PKG 저장]")
 
+    def _coupon_step(self) -> tuple[str, ...]:
+        """테이프 시편의 편집값이 저장본과 같은가(PKG 쪽을 보고 있으면 늘 저장된 상태다)."""
+        if not self._has["tape"]:
+            return TODO, "시편 설계 탭에서 저장"
+        if self._tape_side() and self.unsaved_package():
+            return REDO, "미저장", "시편 설계 탭에서 [시편 저장]"
+        return DONE, "저장됨"
+
     def refresh_steps(self) -> None:
         if hasattr(self, "test_panels"):
             self._each("refresh_steps")
@@ -549,9 +571,10 @@ class ModelPage(QWidget):
         self.refresh_materials()
         self._pkg_issues_changed()
 
-    def _apply_pkg_side(self) -> None:
-        """시험 패널의 [미리보기]·[시험 레시피 확정] 전 저장: PKG 쪽을 보고 있을 때만(테이프 시편 편집은 건드리지 않는다)."""
-        if not self._tape_side():
+    def _apply_side(self, side: str) -> None:
+        """시험 패널의 [미리보기]·[시험 레시피 확정] 전 저장: 그 시험이 쓰는 쪽을 보고 있을 때만(다른 쪽 편집은 건드리지
+        않는다). 테이프 시편은 고친 것이 있을 때만(연 시편이 없을 수 있다)."""
+        if side == self._side and (side == "pkg" or self.unsaved_package()):
             self._apply_package()
 
     def _apply_package(self) -> None:
@@ -627,8 +650,8 @@ class ModelPage(QWidget):
         self._settle_agent_requests()                            # 저장 성공 → 적용 대기 요청을 applied로
 
     def save_package(self) -> bool:
-        """[PKG 저장]·[시편 저장]: 지금 쪽만 저장한다. PKG면 시험 패널에 알린다(재확정이 필요한 시험이면 안내). 블록 모드나
-        테이프 시편에서 실시간 검사 오류가 있으면 저장하지 않는다(False)."""
+        """[PKG 저장]·[시편 저장]: 지금 쪽만 저장하고 그 쪽을 쓰는 시험 패널에 알린다(재확정이 필요한 시험이면 안내). 블록
+        모드나 테이프 시편에서 실시간 검사 오류가 있으면 저장하지 않는다(False)."""
         if self._blocks_on() and self.package_editor.check_now():
             return False
         if self._tape_side() and not self.coupon_editor.check_now():
@@ -638,22 +661,27 @@ class ModelPage(QWidget):
         except Exception as e:  # noqa: BLE001
             # 표 입력 오류(ValueError)는 내용만 보여 준다("INTERNAL: ValueError:" 접두 없이)
             say(self.pkg_message, str(e) if type(e) is ValueError else describe_error(e), "danger")
+            self._save_failed = True
             return False
+        self._save_failed = False
         self.reload_project()
         alias_note, self._alias_note = self._alias_note, ""
+        # 시험 패널에는 늘 알린다(별칭 기억 실패와 무관하게 시편은 저장됐다)
+        what = "시편" if self._tape_side() else "PKG"
+        labels = {key: self.sub_tabs.tabText(i) for key, i in self.tab_index.items() if self._side_of[key] == self._side}
+        stale = [labels[key] for key, p in self.test_panels.items() if key in labels and p.package_saved()]
+        redo = (f"확정된 시험 레시피와 형상이 달라졌습니다. {'·'.join(stale)}: [미리보기]로 새 {cm.josa(what, '을/를')} 확인한 뒤 "
+                "[시험 레시피 확정]을 다시 누르세요.") if stale else ""
         if self._tape_side():
-            notes = [*(i.message for i in self.coupon_editor.warnings), *self._missing_note(), alias_note]
+            notes = [redo, *(i.message for i in self.coupon_editor.warnings), *self._missing_note(), alias_note]
             text = " ".join(t if t.endswith(".") else f"{t}." for t in notes if t)
             say(self.pkg_message, f"시편 저장됨 — {text}" if text else "시편 저장됨", "warning" if text else "success")
             return True
-        # 시험 패널에는 늘 알린다(별칭 기억 실패와 무관하게 PKG는 저장됐다)
-        labels = {key: self.sub_tabs.tabText(i) for key, i in self.tab_index.items()}
-        stale = [labels[key] for key, p in self.test_panels.items() if p.package_saved()]
         if stale:
-            text = (f"PKG 저장됨 — 확정된 시험 레시피와 형상이 달라졌습니다. {'·'.join(stale)}: "
-                    "[미리보기]로 새 PKG를 확인한 뒤 [시험 레시피 확정]을 다시 누르세요.")
+            text = f"PKG 저장됨 — {redo}"
         else:
-            shown = [labels[key] for key in self.test_panels if self.sub_tabs.isTabVisible(self.tab_index[key])]
+            shown = [labels[key] for key in self.test_panels if key in labels
+                     and self.sub_tabs.isTabVisible(self.tab_index[key])]
             text = f"PKG 저장됨 — {'·'.join(shown) or '시험 탭'}에서 씁니다."
         if alias_note:                    # 별칭 기억 실패는 저장을 막지 않는다(경고만)
             text += f" {alias_note}"
@@ -1180,6 +1208,10 @@ class ModelPage(QWidget):
         self.test_tabs.sync()
         self.refresh_steps()
 
+    def sync_loads(self) -> None:
+        """4번 탭이 자동 하중(종료 시간·속도)을 다시 계산해 저장했다: 시험 탭의 하중 표를 파일에 맞춘다."""
+        self._each("sync_loads")
+
     def _load_side(self, m: Any) -> None:
         """시편 설계 탭을 프로젝트 `m`으로 채운다: 쪽 단추, 지금 쪽의 편집기(저장 안 한 편집은 둔다), 재료 표, 그림."""
         pkgs = [p for p in m.packages if not is_tape(p)]
@@ -1238,4 +1270,4 @@ class ModelPage(QWidget):
         return True
 
 
-__all__ = ["ModelPage", "PANEL_FACTORIES", "panel_kind"]
+__all__ = ["ModelPage", "PANEL_FACTORIES", "panel_kind", "tab_side"]

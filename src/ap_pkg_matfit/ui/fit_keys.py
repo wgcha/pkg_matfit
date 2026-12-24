@@ -2,13 +2,15 @@
 
 후보 목록은 시험과 무관하게 PKG 재료 × 재료 모델 파라미터 전체(`ProjectService.fit_key_options`).
 여기서는 그중 '이 시험으로 정할 수 있는 것'을 기본 체크로 제안하고(시험 종류 설명서 `TestKind.fit_keys`),
-식별이 어려운 조합에 한 줄 경고를 단다(준정적/충격 구분 `TestKind.rate`).
+식별이 어려운 조합에 한 줄 경고를 단다(준정적/충격 구분 `TestKind.rate`). 테이프 시험은 단계에 있는 시편 종류로 제안을 고르고,
+경고는 여기 규칙이 아니라 곡선 계산(`application/tape_fit.py`)이 정한다.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from typing import Any
 
+from ap_pkg_matfit.application.tape_fit import missing_coupon
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 _HARDENING = ("sigma_y", "etan", "swift_k", "swift_e0", "swift_n", "hs_sat", "hs_m", "hs_p", "hs_weight")
@@ -20,18 +22,22 @@ def _name(key: str) -> str:
     return key.partition(".")[2]
 
 
-def suggest_keys(test: str, options: Iterable[Any]) -> tuple[str, ...]:
-    """이 시험·이 단계에서 기본으로 체크할 키(탐색 가능한 후보 중)."""
+def suggest_keys(test: str, options: Iterable[Any], coupons: Collection[str] | None = None) -> tuple[str, ...]:
+    """이 시험·이 단계에서 기본으로 체크할 키(탐색 가능한 후보 중). coupons = 단계 케이스의 테이프 시편 종류("dcb"|"enf"):
+    그 변수를 정할 시편이 없는 키는 뺀다(None = 거르지 않음)."""
     always, if_base = TEST_KINDS.resolve(test).fit_keys
     out = [o.key for o in options
-           if o.enabled and (_name(o.key) in always or (_name(o.key) in if_base and o.has_baseline))]
+           if o.enabled and (_name(o.key) in always or (_name(o.key) in if_base and o.has_baseline))
+           and not (coupons is not None and missing_coupon(o.key, coupons))]
     return tuple(out)
 
 
 def identifiability_warning(test: str, key: str) -> str:
     """식별이 어려운 시험·키 조합이면 한 줄 사유, 아니면 빈 문자열."""
-    n = _name(key)
-    if TEST_KINDS.resolve(test).rate == "static":
+    n, kind = _name(key), TEST_KINDS.resolve(test)
+    if kind.family == "tape":
+        return ""
+    if kind.rate == "static":
         if n in _RATE_FAIL:
             return "정적 굽힘으로는 변형률 속도·파손 변수를 정할 수 없음"
         if n in _HARDENING:

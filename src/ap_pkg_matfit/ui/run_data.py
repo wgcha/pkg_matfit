@@ -14,6 +14,9 @@ from typing import Any, Iterator, Mapping, Sequence
 import numpy as np
 
 from ap_pkg_matfit.domain import labels as _labels
+from ap_pkg_matfit.domain.curves import ABSORBED_ENERGY
+from ap_pkg_matfit.domain.energy_check import FLAG_NOTES
+from ap_pkg_matfit.domain.geometry import TAPE_TESTS
 from ap_pkg_matfit.domain.run_view import (  # noqa: F401 - 화면 모듈·시험이 이 이름들을 run_data에서 import한다
     AlignedCurve, Candidate, Observation, ParamRow, StageLive, align_for_display, as_float, best_of, best_so_far,
     candidates_of, case_of_job, curve_from_result, param_rows, plan_stage, stage_live_from,
@@ -25,7 +28,8 @@ FIVE_METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "fa
 METRIC_KO = {"stiffness": "강성", "max_load": "최대 하중", "failure_energy": "파괴 에너지",
              "failure_stress": "파괴 응력", "failure_displacement": "파괴 변위",
              "peak_force": "최대 충격력", "peak_time": "최대 시각", "impulse": "충격량", "rise_time": "상승 시간",
-             "contact_time": "접촉 시간", "loading_slope": "상승 기울기"}
+             "contact_time": "접촉 시간", "loading_slope": "상승 기울기", ABSORBED_ENERGY: "흡수 에너지"}
+TAPE_METRICS = ("stiffness", "max_load", ABSORBED_ENERGY)      # 테이프 정적 시험이 평가하는 지표
 DEMO_TEXT = _labels.DEMO_TEXT
 
 
@@ -351,6 +355,8 @@ class Kpi:
     observed: float
     simulated: float
     error_pct: float
+    case_id: str = ""          # 값이 한 케이스의 것이면 그 케이스(테이프 시험)
+    detail: str = ""           # 케이스별 값(툴팁)
 
     @property
     def level(self) -> str:
@@ -389,6 +395,53 @@ def kpis(rows: Sequence[Mapping[str, str]]) -> list[Kpi]:
         out.append(Kpi(m, rs[0].get("unit", ""), float(np.nanmean(obs)), float(np.nanmean(sim)),
                        float(np.nanmax(err)) if np.isfinite(err).any() else float("nan")))
     return out
+
+
+# ---------------------------------------------------------------- 테이프 정적 시험의 결과
+
+def is_tape_run(plan: Mapping[str, Any] | None) -> bool:
+    return any(st.get("kind") == "fit" and st.get("test_id") in TAPE_TESTS for st in (plan or {}).get("stages", []))
+
+
+def tape_rows(rows: Sequence[Mapping[str, str]]) -> list[Mapping[str, str]]:
+    """metrics.csv에서 단계별 최적 후보의 평가 지표 행. 리포트는 최적 후보에만 요약 행(verdict=summary)을 더하므로 그것으로 최적
+    후보를 찾고, 이 시험에 없는 파괴 지표의 요약 행은 뺀다."""
+    best = {(r.get("stage_id"), r.get("candidate_id")) for r in rows if r.get("verdict") == "summary"}
+    chosen = [r for r in rows if (r.get("stage_id"), r.get("candidate_id")) in best] or best_rows(rows)
+    return [r for r in chosen if r.get("verdict") != "summary"]
+
+
+def tape_kpis(rows: Sequence[Mapping[str, str]]) -> list[Kpi]:
+    """`tape_rows` → 지표 카드. DCB와 ENF는 하중 크기가 달라 평균하지 않고, 지표마다 오차가 가장 큰 케이스의 값을 보인다."""
+    out = []
+    for m in TAPE_METRICS:
+        ks = [Kpi(m, r.get("unit", ""), _f(r.get("observed")), _f(r.get("simulated")), abs(_f(r.get("rel_error_pct"))),
+                  str(r.get("case_id", ""))) for r in rows if r.get("metric") == m]
+        ks = [k for k in ks if np.isfinite(k.simulated)]
+        if not ks:
+            out.append(Kpi(m, "", float("nan"), float("nan"), float("nan")))
+            continue
+        worst = max(ks, key=lambda k: k.error_pct if np.isfinite(k.error_pct) else -1.0)
+        if len(ks) > 1:
+            worst.detail = "오차가 가장 큰 케이스의 값입니다.\n" + "\n".join(
+                f"{k.case_id}: 해석 {k.simulated:.4g}, 시험 {k.observed:.4g} {k.unit} ({k.error_pct:.1f} %)" for k in ks)
+        out.append(worst)
+    return out
+
+
+def tape_warnings(root: Path, run_id: str, plan: Mapping[str, Any] | None, rows: Sequence[Mapping[str, str]]) -> str:
+    """최적 후보의 해석에 붙은 표시(운동 에너지가 커서 정적이라고 보기 어려움 등)를 사람 글로. 없으면 ""."""
+    best = {str(r.get("stage_id")): str(r.get("candidate_id")) for r in rows}
+    cases: dict[str, list[str]] = {}
+    for st in (plan or {}).get("stages", []):
+        sid = str(st.get("stage_id"))
+        if sid not in best:
+            continue
+        for ev in (e for c in stage_candidates(root, run_id, st) if c.candidate_id == best[sid] for e in c.evaluations):
+            for n in ev.get("notes") or ():
+                if n in FLAG_NOTES:
+                    cases.setdefault(n, []).append(str(ev.get("case_id")))
+    return "\n".join(f"⚠ {', '.join(dict.fromkeys(ids))}: {FLAG_NOTES[n]}" for n, ids in cases.items())
 
 
 def best_curves(root: Path, run_id: str, stage: Mapping[str, Any]) -> dict[str, dict[str, tuple[np.ndarray, np.ndarray]]]:

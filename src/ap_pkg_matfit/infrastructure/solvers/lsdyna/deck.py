@@ -4,6 +4,7 @@
 그 밖(steel/aluminum/urethane/custom)은 변형체: `*MAT_ELASTIC`(ro = 질량 / 임팩터 체적),
 `*INITIAL_VELOCITY_GENERATION`(파트 기준, vz = −v0), 상단 중심 절점의 `*DATABASE_HISTORY_NODE` +
 `*DATABASE_NODOUT`, Hourglass 제어(`hourglass` 참, None이면 urethane만)는 `*HOURGLASS` hgid 1(ihq 6, qm 0.1).
+소형충격(`geometry.chit`)은 `chit_deck`, 테이프 정적 시험(`geometry.tape`)은 `tape_deck`이 글을 만든다.
 """
 from __future__ import annotations
 
@@ -23,10 +24,12 @@ from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.materials import PARAM_UNITS, static_field_hash
 from ap_pkg_matfit.domain.mesh import MeshResult
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
+from ap_pkg_matfit.domain.tape_case import GPU_MSG, laws_of, load_of, require_valid
+from ap_pkg_matfit.domain.tape_plan import carried_mass
 from ap_pkg_matfit.domain.tests import IMPACTOR_PRESETS, OutputRequest, TestSetup
 
 from ...files.project_files import LocalProjectFiles
-from . import chit_deck
+from . import chit_deck, tape_deck
 from .material_cards import format_field
 from .raw_cards import check_curve_ids
 
@@ -346,10 +349,25 @@ def _main_text(model_rel: str) -> str:
     return f"*KEYWORD\n*INCLUDE\n{model_rel}\n*INCLUDE\n{MATERIAL_FILE}\n*END\n"
 
 
+def _tape_input(case: SimulationCase) -> tape_deck.TapeDeckInput | None:
+    """테이프 정적 케이스의 덱 입력(다른 시험은 None). 성립하지 않는 재료 값이면 NUMERICAL_FAILURE."""
+    asm = case.geometry.tape
+    if asm is None:
+        return None
+    arm, law = laws_of(asm, {m.material: dict(m.fields) for m in case.material.materials})
+    require_valid(asm, law)
+    load = case.setup.load
+    return tape_deck.TapeDeckInput(asm, case.mesh, case.card_context.mid_map,
+                                   load_of(asm, arm, load.velocity_mm_s, load.end_time_s), load.dt2ms_s)
+
+
 class LsDynaDeckBuilder:  # DeckBuilder
-    def __init__(self, files: LocalProjectFiles, encoder: MaterialEncoder) -> None:
+    """`gpu` = GPU Dyna로 풀 덱(테이프 요소를 지원하지 않아 테이프 시험을 거절한다)."""
+
+    def __init__(self, files: LocalProjectFiles, encoder: MaterialEncoder, gpu: bool = False) -> None:
         self._files = files
         self._encoder = encoder
+        self._gpu = gpu
 
     def _check_lock(self, case: SimulationCase) -> None:
         if case.lock_static_hash is None:
@@ -364,17 +382,20 @@ class LsDynaDeckBuilder:  # DeckBuilder
     def build(self, case: SimulationCase, request: OutputRequest, target: WorkspaceRef) -> DeckRef:
         if case.geometry.chit is not None:   # CHIT(단계 8): rig_fixed + model + case + material 4파일 덱
             return chit_deck.build(self._files, self._encoder, case, request, target)
+        if case.geometry.tape is not None and self._gpu:
+            raise MatfitError(ErrorCode.INVALID_INPUT, GPU_MSG)
         if case.card_context.unit_system != U.REQUIRED_UNIT_SYSTEM:
             raise MatfitError(ErrorCode.INVALID_INPUT,
                               f"단위계는 {U.REQUIRED_UNIT_SYSTEM}만 허용: {case.card_context.unit_system}")
         if not case.mesh.ok:
             raise MatfitError(ErrorCode.INVALID_INPUT, "메쉬 검사 실패 모델로 덱을 만들 수 없다")
         self._check_lock(case)
+        tape = _tape_input(case)
         bundle = self._encoder.encode(case.material, case.card_context)   # MID 범위·단위 검사 포함
-        text = _model_text(case, request).encode("utf-8")
+        text = (_model_text(case, request) if tape is None else tape_deck.model_text(tape)).encode("utf-8")
         if case.material.raw_cards:   # 원본 재료카드 곡선·표 ID가 덱 전체에서 유일한지(단계 18)
             check_curve_ids(bundle.text.encode("utf-8"), ((MODEL_FILE, text),))
-        key = _model_key(case)
+        key = _model_key(case) if tape is None else sha256_bytes(text)    # 테이프 model.k는 하중과 무관해 글이 같으면 나눠 쓴다
         m = _RUN_JOB_RE.match(target.path)
         if m is not None:  # 잡 시도 폴더: 실행 안 models/<model_id>/model.k 공유
             shared = f"{m.group(1)}/models/m-{key[:12]}/{MODEL_FILE}"
@@ -392,12 +413,15 @@ class LsDynaDeckBuilder:  # DeckBuilder
             model_ref = self._files.write_bytes_atomic(f"{target.path}/{MODEL_FILE}", text, kind="lsdyna_model")
         mat = self._files.write_bytes_atomic(f"{target.path}/{MATERIAL_FILE}", bundle.text.encode("utf-8"),
                                              kind="lsdyna_material")
-        main = self._files.write_bytes_atomic(f"{target.path}/{MAIN_FILE}", _main_text(rel).encode("utf-8"),
+        main_text = _main_text(rel) if tape is None else tape_deck.main_text(tape, (rel, MATERIAL_FILE))
+        main = self._files.write_bytes_atomic(f"{target.path}/{MAIN_FILE}", main_text.encode("utf-8"),
                                               kind="lsdyna_main")
-        self._files.write_json_atomic(f"{target.path}/{META_FILE}", {
+        meta = {
             "end_time_s": case.setup.load.end_time_s, "model": rel, "model_sha256": model_ref.sha256,
             "material_sha256": mat.sha256, "encoder_version": bundle.encoder_version,
-            "test_id": case.setup.test_id, "impactor": to_jsonable(case.setup.impactor)},
-            kind="lsdyna_deck_meta")
+            "test_id": case.setup.test_id, "impactor": to_jsonable(case.setup.impactor)}
+        if tape is not None:     # 판독기의 에너지 점검용(있으면 테이프 정적 시험의 결과로 읽는다)
+            meta |= {"tape_load": to_jsonable(tape.load), "carried_mass_t": carried_mass(tape.assembly, tape.mesh)}
+        self._files.write_json_atomic(f"{target.path}/{META_FILE}", meta, kind="lsdyna_deck_meta")
         fp = content_hash({"main": main.sha256, "model": model_ref.sha256, "material": mat.sha256})
-        return DeckRef(main, (model_ref, mat), _output_mapping(case), fp)
+        return DeckRef(main, (model_ref, mat), _output_mapping(case) if tape is None else tape_deck.output_mapping(tape), fp)

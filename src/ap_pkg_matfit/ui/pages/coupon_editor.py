@@ -173,6 +173,11 @@ class CouponEditor(QWidget):
 
     # ================================================================ 읽기
     @property
+    def app(self) -> AppLike:
+        """이 화면이 쓰는 앱(같은 창의 [초기값 추정]이 같은 서비스를 쓴다)."""
+        return self._app
+
+    @property
     def coupon_id(self) -> str:
         """연 시편(이 종류의 시편이 없으면 "")."""
         return self._open.get(self.kind, "")

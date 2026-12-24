@@ -11,7 +11,7 @@ from ap_pkg_matfit import __version__ as APP_BUILD
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues
-from ap_pkg_matfit.domain.geometry import BLOCK_BEND_TESTS_MSG, PackageSpec, package_test_issue
+from ap_pkg_matfit.domain.geometry import BLOCK_BEND_TESTS_MSG, PackageSpec, mixed_plan_text, package_test_issue
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade, check
@@ -26,33 +26,43 @@ from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.search_bounds import check_bounds, limit_side, model_lower
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
+from ap_pkg_matfit.domain.tape_case import empty_value_text
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from .material_card_library import CardEntry, read_project_card
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
-from .project_service import EROSION_PARAMS, ProjectManifest, dataset_meta_path, fit_key_conflicts
+from .project_service import (
+    EROSION_PARAMS, ProjectManifest, dataset_meta_path, fit_key_conflicts, load_observation,
+)
 from .bend_recipes import BLOCK_BEND_WARNING  # noqa: F401 - 예전 경로(recipe_compiler.BLOCK_BEND_WARNING) 유지
 from .recipe_combos import check_combo_compile, linked_combo
-from .recipe_links import RECIPE_LINKS, CompileScope, LinkEnv, link_for
+from .recipe_links import (
+    RECIPE_LINKS, CompileScope, LinkEnv, SnapshotKey, link_for, plan_link_snapshots, plan_order, snapshot_key,
+)
 from .registry import Registry
+from .tape_recipes import TapeRecipe
 
 VALIDATION_STAGE_ID = "validation"
 # 다단 블록 PKG를 받는 시험 레시피 연결 종류: 굽힘(bend, 단계 16 PR A)·CHIT 시험기(rig, 단계 16 PR B)
 BLOCK_LINK_KINDS: tuple[str, ...] = ("bend", "rig")
-# 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`)
+# 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`, 한 시험 안에서
+# 서로 견줄 수 없는 케이스가 있으면 묶음마다 `role.<test_id>/<묶음>` — `RecipeLink.rank_group`)
 ROLE_SET_PREFIX = "role."
 # 역할 기반 검증의 비교 지표는 시험 종류별(TestKind.role_metric: 굽힘 최대 하중, 충격 최대 힘). 높을수록 우세, 동률 허용 3 %.
 
 
-def in_comparison_set(case: CaseSpec, set_id: str) -> bool:
-    """케이스가 비교 세트에 드는가: `role.<test_id>` 세트는 그 시험의 검증 역할 케이스, 그 밖은 comparison_group."""
-    if set_id.startswith(ROLE_SET_PREFIX):
-        return case.role == "validation" and case.test_id == set_id[len(ROLE_SET_PREFIX):]
-    return case.comparison_group == set_id
+def in_comparison_set(case: CaseSpec, group: ComparisonSet) -> bool:
+    """케이스가 비교 세트에 드는가: `role.<test_id>`는 그 시험의 검증 역할 케이스(`/<묶음>`이 붙으면 그 가운데 세트에 적힌
+    케이스), 그 밖은 comparison_group."""
+    if not group.set_id.startswith(ROLE_SET_PREFIX):
+        return case.comparison_group == group.set_id
+    test, split, _name = group.set_id[len(ROLE_SET_PREFIX):].partition("/")
+    return (case.role == "validation" and case.test_id == test
+            and (not split or any(e.specimen_id == case.case_id for e in group.entries)))
 
 
 def rank_label(case: CaseSpec, set_id: str) -> str:
-    """순위 비교 항목 이름(`RankEntry.specimen_id`): `role.<test_id>` 세트는 케이스 ID(3단계가 케이스를 한 시편에
+    """순위 비교 항목 이름(`RankEntry.specimen_id`): 역할 세트(`role.…`)는 케이스 ID(3단계가 케이스를 한 시편에
     모아 두면 시편 ID로는 'spec_a vs spec_a'가 된다), 그 밖(comparison_group 세트)은 시편 ID."""
     return case.case_id if set_id.startswith(ROLE_SET_PREFIX) else case.specimen_id
 
@@ -149,17 +159,15 @@ class RunPlan:
     raw_cards: tuple[RawMaterialCard, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
     # 물리 타당성 계획 근거(단계 22 K1): 확정 분류가 있는 재료의 카탈로그 값. 없으면 해시에서 빠진다.
     knowledge: KnowledgeBasis | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    # 테이프 시험 레시피 연결("tape") 케이스의 확정본(단계 27c, recipe_hash 정렬). 없으면 해시에서 빠진다.
+    tape_recipes: tuple[TapeRecipe, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
     def plan_hash(self) -> str:
         return content_hash(self)
 
-    def link_snapshots(self) -> dict[str, Any]:
-        """모델을 스냅샷에서 만드는 시험 레시피 연결(`RecipeLink.plan_field`)의 확정 스냅샷, 키 recipe_hash."""
-        out: dict[str, Any] = {}
-        for link in RECIPE_LINKS.all():
-            if link.plan_field:
-                out.update((r.recipe_hash, r) for r in getattr(self, link.plan_field, ()))
-        return out
+    def link_snapshots(self) -> dict[SnapshotKey, Any]:
+        """모델을 스냅샷에서 만드는 시험 레시피 연결(`RecipeLink.plan_field`)의 확정 스냅샷, 키 (recipe_id, recipe_hash)."""
+        return plan_link_snapshots(self)
 
     def carried_ids(self) -> frozenset[str]:
         """추가 탐색 실행에서 이전 실행 결과를 그대로 쓰는 Stage(없으면 빈 집합)."""
@@ -238,9 +246,13 @@ class RecipeCompiler:
     def compile(self, recipe: RecipeSpec, profile: ExecutionProfile, *, recipe_sha256: str,
                 mode: Literal["recipe", "model_only", "verify"] = "recipe",
                 case_ids: Sequence[str] = ()) -> RunPlan:
+        if mixed := mixed_plan_text(st.test for st in recipe.stages):       # 대상이 하나로 정해지지 않아 나머지 검사는 뜻이 없다
+            self.warnings = ()
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"계획 파일 {recipe.id} 컴파일 실패: {mixed}",
+                              issues=(Issue(ErrorCode.INVALID_INPUT, "stages", mixed),))
         issues: list[Issue] = []
         warnings: list[Issue] = []
-        link_snaps: dict[str, dict[str, Any]] = {}     # 연결 종류 → recipe_hash → 플랜에 실을 스냅샷
+        link_snaps: dict[str, dict[SnapshotKey, Any]] = {}     # 연결 종류 → 스냅샷 키 → 플랜에 실을 스냅샷
         link_checked: set[str] = set()
 
         def bad(path: str, msg: str, code: ErrorCode = ErrorCode.INVALID_INPUT) -> None:
@@ -322,10 +334,20 @@ class RecipeCompiler:
                 model.resolve(self._project.baseline, modes)
             except MatfitError as e:
                 for i in e.issues or (Issue(e.code, "baseline", e.message),):
-                    bad(f"baseline.{i.path}", i.message, i.code)
+                    empty = empty_value_text(package.tape, i.path) \
+                        if package is not None and package.tape is not None and i.path not in base_keys else None
+                    bad(f"baseline.{i.path}", empty or i.message, i.code)
+
+        def material_fields(rate: str) -> dict[str, dict[str, float]] | None:
+            """기준값으로 푼 재료 필드. 풀 수 없으면 None(빠진 값은 위에서 알렸다)."""
+            try:
+                state = model.resolve(self._project.baseline, modes, rate) if model is not None else None
+            except MatfitError:
+                return None
+            return None if state is None else {m.material: dict(m.fields) for m in state.materials}
 
         scope = CompileScope(LinkEnv(self._files, reg, self._project, self._link_services), package, mesh, profile,
-                             mode, bad, warn)
+                             mode, bad, warn, material_fields)
 
         def resolve_case(cid: str, path: str) -> CaseSpec | None:
             c = self._project.case(cid)
@@ -367,7 +389,7 @@ class RecipeCompiler:
                 link_checked.add(c.case_id)
                 snap = link.check_compile(scope, c, path)
                 if snap is not None and link.plan_field:
-                    link_snaps.setdefault(link.kind, {})[snap.recipe_hash] = snap
+                    link_snaps.setdefault(link.kind, {})[snapshot_key(snap)] = snap
                 check_combo_compile(scope, link, c, combo, spec_pkg)   # 조합 PKG·조건 일치(단계 18)
                 for i in friction_issues(*_friction_of(c, snap), f"cases.{c.case_id}.friction"):
                     if i.severity == "warning":                        # 마찰 경고(단계 18 D2, 오류는 validate·스냅샷)
@@ -385,6 +407,20 @@ class RecipeCompiler:
             qc = meta.get("qc")
             if qc is not None and qc.get("verdict") == "fail":
                 bad(path, f"시험 데이터 {c.dataset_id} 장비 QC 실패: {qc.get('reason', '')}")
+            link = link_for(c)
+            if link is not None and link.auto_velocity:      # 하중을 데이터 끝 변위에서 정하는 연결: 끝이 0 이하면 처음 값이 남는다
+                try:
+                    curve = load_observation(self._files, rel).target
+                    end, peak = float(curve.x[-1]), float(max(curve.y, key=abs))
+                except MatfitError as e:
+                    bad(path, f"케이스 {c.case_id}의 시험 데이터를 읽지 못했습니다: {e.message}", e.code)
+                else:
+                    if not end > 0:
+                        bad(path, f"케이스 {c.case_id}: 데이터의 끝 변위가 {end:g} mm라 하중을 정할 수 없습니다 — 변위가 0보다 커지게 "
+                                  "'3. 시험 케이스·데이터'에서 'x 부호 반전'을 켜고 다시 등록하세요")
+                    if peak < 0:                         # 압축을 음수로 적는 장비: 해석 하중은 양수라 비교할 수 없다
+                        bad(path, f"케이스 {c.case_id}: 데이터의 하중이 음수라(최대 크기 {peak:g} N) 해석과 비교할 수 없습니다 — 하중이 "
+                                  "0보다 커지게 '3. 시험 케이스·데이터'에서 '하중 부호 반전'을 켜고 다시 등록하세요")
             return ArtifactRef(c.dataset_id, rel, "dataset_meta", 1, sha256_bytes(data))
 
         stages: list[StagePlan] = []
@@ -620,13 +656,16 @@ class RecipeCompiler:
                     continue
                 vcases.append(c)
                 vobs.append(ref)
-            for test in fit_tests:
-                members = [c for c in vcases if c.test_id == test]
-                if not members:
-                    continue
+            groups: dict[tuple[str, str], list[CaseSpec]] = {}     # (시험, 그 안에서 견줄 수 있는 묶음) → 케이스
+            for c in sorted(vcases, key=lambda c: fit_tests.index(c.test_id)):
+                link = link_for(c)
+                snap = None if link is None else link_snaps.get(link.kind, {}).get(link.linked(c) or ("", ""))
+                group = link.rank_group(snap) if link is not None and snap is not None else ""
+                groups.setdefault((c.test_id, group), []).append(c)
+            for (test, group), members in groups.items():
                 comparison_sets.append(ComparisonSet(
-                    set_id=f"{ROLE_SET_PREFIX}{test}", condition_id=test, metric=TEST_KINDS.resolve(test).role_metric,
-                    better="higher",
+                    set_id=f"{ROLE_SET_PREFIX}{test}" + (f"/{group}" if group else ""), condition_id=test,
+                    metric=TEST_KINDS.resolve(test).role_metric, better="higher",
                     entries=tuple(RankEntry(c.case_id, None, None) for c in members), tie_tolerance=0.03))
             if vcases:
                 stages.append(StagePlan(
@@ -661,12 +700,11 @@ class RecipeCompiler:
         if issues:
             raise MatfitError(_single_code(issues), f"계획 파일 {recipe.id} 컴파일 실패 ({len(issues)}건)",
                               issues=tuple(issues))
-        snapshots: dict[str, tuple[Any, ...]] = {}       # RunPlan 칸 → 쓰는 케이스의 스냅샷(recipe_hash 정렬)
+        snapshots: dict[str, tuple[Any, ...]] = {}       # RunPlan 칸 → 쓰는 케이스의 스냅샷(`plan_order`)
         for link in RECIPE_LINKS.all():
             if link.plan_field:
-                snaps = link_snaps.get(link.kind, {})
-                used = {link.fields(c)[1] for st in stages for c in st.cases if link.handles(c)}
-                snapshots[link.plan_field] = tuple(snaps[h] for h in sorted(snaps) if h in used)
+                used = {link.linked(c) or ("", "") for st in stages for c in st.cases if link.handles(c)}
+                snapshots[link.plan_field] = plan_order(link_snaps.get(link.kind, {}), used)
         return RunPlan(
             mode=mode, recipe_id=recipe.id, recipe_revision=recipe.revision, recipe_sha256=recipe_sha256,
             seed=recipe.seed, profile=profile, package=package, mesh=mesh,  # type: ignore[arg-type]

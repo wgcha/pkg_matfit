@@ -295,7 +295,7 @@ def _project_create(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     ps = app.project_service
     m = ps.load()
     return {"project_root": root, "project_id": m.project_id, "name": clip_text(m.name, MAX_NAME),
-            "template_id": template_id, "profile_id": profile_id, "recipe_path": f"recipes/{template_id}.yaml",
+            "template_id": template_id, "profile_id": m.default_profile, "recipe_path": f"recipes/{template_id}.yaml",
             "cases_n": len(m.cases), "manifest_hash": ps.manifest_hash(),
             "previous": None if previous is None else str(previous), "recent_added": added, "created_by": created_by}
 
@@ -310,7 +310,8 @@ PROJECT_CREATE = ToolSpec(
         "project_id": {"type": "string", "maxLength": 64,
                        "description": "프로젝트 ID(영문·숫자로 시작, 영문·숫자·_·.·-)"},
         "template_id": {"type": "string", "maxLength": TEMPLATE_ID_MAX,
-                        "description": "템플릿: standard_2stage(굽힘+CHIT 2단계) · bending_3point · chit_impact"},
+                        "description": ("템플릿: standard_2stage(굽힘+CHIT 2단계) · bending_3point · chit_impact · tape_static(테이프 "
+                                        "DCB·ENF, 예시 데이터와 확정까지 있어 바로 실행. 솔버 실행 설정은 mock_test로 정해진다)")},
         "folder_name": {"type": "string", "maxLength": FOLDER_NAME_MAX,
                         "description": "새 폴더 이름(안 주면 project_id). 없거나 빈 폴더여야 합니다"},
         "name": {"type": "string", "maxLength": NAME_MAX, "description": "표시 이름(안 주면 project_id)"},

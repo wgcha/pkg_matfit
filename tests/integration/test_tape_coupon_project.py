@@ -178,7 +178,7 @@ def test_fit_keys_of_a_coupon(app):
     keys = {o.key: o for o in ps.fit_key_options("static", "dcb")}
     assert {"tape.coh_t0", "tape.coh_s0", "tape.coh_g1c", "tape.coh_g2c"} <= set(keys)
     assert keys["tape.coh_t0"].enabled
-    assert not keys["arm.static_e"].enabled and "탄성 모드" in keys["arm.static_e"].reason
+    assert not keys["arm.static_e"].enabled and "탄성으로 계산해" in keys["arm.static_e"].reason
     assert {k.split(".")[0] for k in keys} == {"arm", "tape"}
     assert not {k.split(".")[0] for k in (o.key for o in ps.fit_key_options("static"))} & {"arm", "tape"}
 

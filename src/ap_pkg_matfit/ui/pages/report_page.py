@@ -108,6 +108,11 @@ class ReportPage(QWidget):
         self.demo_banner = demo_banner()
         self.stepper = Stepper(("검토", "승인", "내보내기"))
         self.kpi_cards = [KpiCard(m) for m in rd.FIVE_METRICS]
+        self.tape_cards = [KpiCard(m) for m in rd.TAPE_METRICS]     # 테이프 실행이면 다섯 카드 대신 보인다
+        self.tape_warning = QLabel("")          # 테이프 실행의 최적 후보 해석에 붙은 표시(운동 에너지 등)
+        self.tape_warning.setWordWrap(True)
+        theme.set_tone(self.tape_warning, "warning")
+        self.tape_warning.setVisible(False)
         self.canvas, self.figure = make_canvas(5, 3)
         self.overlay = OverlayChart("단계별 시험 vs 해석")
         self.stage_combo = QComboBox()
@@ -178,9 +183,12 @@ class ReportPage(QWidget):
         ll.addWidget(self.demo_banner)
         kpis = QHBoxLayout()
         kpis.setSpacing(10)
-        for k in self.kpi_cards:
+        for k in (*self.kpi_cards, *self.tape_cards):
             kpis.addWidget(k, 1)
+        for k in self.tape_cards:
+            k.setVisible(False)
         ll.addLayout(kpis)
+        ll.addWidget(self.tape_warning)
         ov_card, ol = theme.card(spacing=6)
         lab = QLabel("단계")
         theme.muted(lab)
@@ -266,7 +274,7 @@ class ReportPage(QWidget):
             self.path_label.setText("-")
             self._show_plausibility(None)
             self._set_buttons(None, None)
-            self._plot("")
+            self._plot([])
             self._draw_overlay()
             return
         try:
@@ -291,17 +299,26 @@ class ReportPage(QWidget):
             s.approval_state in ("held", "rejected")
             and (_files.run_path(self._app.project_root, rid) / "publish" / "manifest.json").is_file())
         self.stepper.set_states(_stepper_states(str(s.status), s.approval_state, published))
-        csv_text = _files.read_text(paths.metrics_csv) if paths.metrics_csv is not None else ""
-        self._plot(csv_text)
-        rows = parse_csv(csv_text) if csv_text else []
-        ks = {k.metric: k for k in rd.kpis(rows)}
-        for card in self.kpi_cards:
-            card.set_kpi(ks.get(card.metric_key))
         try:
             self._plan = rd.load_plan(self._app.project_root, rid)
             self.demo_banner.setVisible(rd.is_demo(self._app.project_root, rid))
         except Exception:  # noqa: BLE001
             self._plan = None
+        csv_text = _files.read_text(paths.metrics_csv) if paths.metrics_csv is not None else ""
+        rows = parse_csv(csv_text) if csv_text else []
+        tape = rd.is_tape_run(self._plan)
+        if tape:
+            rows = rd.tape_rows(rows)
+        self._plot(rows, tape)
+        ks = {k.metric: k for k in (rd.tape_kpis(rows) if tape else rd.kpis(rows))}
+        for card in self.kpi_cards:
+            card.setVisible(not tape)
+        for card in self.tape_cards:
+            card.setVisible(tape)
+        for card in self.tape_cards if tape else self.kpi_cards:
+            card.set_kpi(ks.get(card.metric_key))
+        self.tape_warning.setText(rd.tape_warnings(self._app.project_root, rid, self._plan, rows) if tape else "")
+        self.tape_warning.setVisible(bool(self.tape_warning.text()))
         cur = self.stage_combo.currentText()
         self.stage_combo.clear()
         for st in (self._plan or {}).get("stages", []):
@@ -375,10 +392,10 @@ class ReportPage(QWidget):
         self.register_btn.setEnabled(not self._register_why and self._register_task is None)
         self.register_btn.setToolTip(self._register_why or REGISTER_TIP)
 
-    def _plot(self, csv_text: str) -> None:
+    def _plot(self, rows: list[dict[str, str]], tape: bool = False) -> None:
         """단계별 최적 후보의 지표 오차: 가로 막대(라벨 겹침 없음), 5%·10% 기준선."""
         self.figure.clear()
-        data = best_candidate_errors(parse_csv(csv_text)) if csv_text else []
+        data = best_candidate_errors(rows)
         ax = self.figure.add_subplot(111)
         if not data:
             empty_axes(ax, "표시할 오차 데이터 없음")
@@ -386,7 +403,8 @@ class ReportPage(QWidget):
             return
         theme.style_axes(ax, grid_axis="x")
         stages = sorted({st for st, _, _ in data})
-        labels = [f"{lab.partition(':')[0]} · {lab.partition(':')[2]}" for _, lab, _ in data]
+        names = rd.METRIC_KO if tape else {}
+        labels = [f"{lab.partition(':')[0]} · {names.get(lab.partition(':')[2], lab.partition(':')[2])}" for _, lab, _ in data]
         colors = [theme.CHART_COLORS[stages.index(st) % len(theme.CHART_COLORS)] for st, _, _ in data]
         errs = [abs(e) for _, _, e in data]
         ys = list(range(len(data)))[::-1]

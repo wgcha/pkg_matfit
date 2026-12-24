@@ -12,14 +12,18 @@
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from types import MappingProxyType, SimpleNamespace
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import yaml
 
+from ap_pkg_matfit.domain.geometry import TAPE_TESTS, mixed_plan_text, package_test_issue
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
+from .recipe_combos import specimen_package
 from .recipe_compiler import stage_waves
 from .scatter_service import representative_tag
 
@@ -198,12 +202,15 @@ class StageModel:
         return out
 
     def issues(self) -> list[tuple[int, str]]:
-        """(행 번호, 메시지). 빈 ID·중복 ID·첫 행 병렬·Lock 참조 순서·같은 Wave 키 겹침·같은 Wave Lock 참조·manual인데
-        Lock 없음."""
+        """(행 번호, 메시지). PKG 시험과 테이프 시험이 섞임·빈 ID·중복 ID·첫 행 병렬·Lock 참조 순서·같은 Wave 키 겹침·같은
+        Wave Lock 참조·manual인데 Lock 없음."""
         out: list[tuple[int, str]] = []
         seen: dict[str, int] = {}
         waves = self.waves()
         lock_order = self.lock_order_issues()
+        if mixed := mixed_plan_text(r.test for r in self.rows):
+            first = self.rows[0].test in TAPE_TESTS
+            out.append((next(i for i, r in enumerate(self.rows) if (r.test in TAPE_TESTS) != first), mixed))
         for i, r in enumerate(self.rows):
             if i in lock_order:
                 out.append((i, lock_order[i]))
@@ -301,6 +308,59 @@ def _base_inputs(base: Mapping[str, Any] | None) -> Mapping[str, Any]:
     return pi if isinstance(pi, Mapping) else {}
 
 
+def plan_id(path: str) -> str:
+    """계획 파일 경로 → 계획 `id`(파일 이름 줄기, 템플릿과 같은 규칙). ID에 쓸 수 없는 글자는 `_`로, 남는 글자가 없으면 plan."""
+    stem = PurePosixPath(path.replace("\\", "/")).stem.lower()
+    return re.sub(r"[^a-z0-9_-]+", "_", stem).strip("_-")[:64] or "plan"
+
+
+def new_plan_path(existing: Iterable[str], typed: str = "") -> str:
+    """새 계획을 저장할 곳: 사용자가 적은(`typed`) 아직 없는 `recipes/` 파일, 아니면 쓰지 않는 `recipes/plan.yaml`·`plan_2.yaml` …."""
+    have = {p.lower() for p in existing}
+    typed = typed.replace("\\", "/")
+    if typed.startswith("recipes/") and typed.lower() not in have:
+        return typed
+    rel, n = "recipes/plan.yaml", 1
+    while rel in have:
+        n += 1
+        rel = f"recipes/plan_{n}.yaml"
+    return rel
+
+
+def plan_head(recipe_id: str, package_id: str, profile: str, *, base: Mapping[str, Any] | None = None, revision: int = 1,
+              created_by: str | None = None) -> dict[str, Any]:
+    """새 계획의 머리말(단계 목록은 빈 자리). 에이전트 초안과 4번 탭의 새 계획이 함께 쓴다. `seed`·재료 모델·메쉬·`validation`은
+    `base`에서(없으면 템플릿과 같은 상수), `publish`는 언제나 기본값이다."""
+    base = base or {}
+    pi = _base_inputs(base)
+    seed = base.get("seed")
+    head: dict[str, Any] = {"schema_version": 1, "id": recipe_id, "revision": int(revision)}
+    if created_by is not None:
+        head["created_by"] = created_by
+    head |= {
+        "seed": int(seed) if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0 else DEFAULT_SEED,
+        "execution_profile": profile,
+        "project_inputs": {"package": package_id,
+                           "material_model": str(pi.get("material_model") or DEFAULT_MATERIAL_MODEL),
+                           "mesh": str(pi.get("mesh") or DEFAULT_MESH)},
+        "stages": []}
+    if isinstance(base.get("validation"), Mapping):
+        head["validation"] = copy.deepcopy(dict(base["validation"]))
+    head["publish"] = default_publish()
+    return head
+
+
+def plan_target(manifest: Any, test_ids: Sequence[str], case_ids: Sequence[str]) -> str:
+    """새 계획의 대상(PKG·시편): 케이스가 쓰는 첫 대상, 없으면 그 시험에 쓸 수 있는 첫 대상. 아무것도 없으면 빈 글.
+    확정한 시험 레시피가 있으면 부르는 쪽이 `recipe_links.plan_package`로 바꾼다."""
+    want = set(case_ids)
+    for c in manifest.cases:
+        if c.case_id in want and (pid := specimen_package(manifest, c)):
+            return pid
+    fits = (p.package_id for p in manifest.packages if any(package_test_issue(p, t) is None for t in test_ids))
+    return next(fits, "")
+
+
 def draft_recipe(manifest: Any, drafts: Sequence[StageDraft], *, recipe_id: str, base: Mapping[str, Any] | None,
                  execution_profile: str | None, package_id: str, adaptive: bool, created_by: str,
                  revision: int = 1, source_of: Callable[[str], str | None] | None = None,
@@ -316,7 +376,6 @@ def draft_recipe(manifest: Any, drafts: Sequence[StageDraft], *, recipe_id: str,
     ④ 문제 = `StageModel.issues()` + 시험 종류에 기본이 없는 시험·케이스 없음·실행 프로필 없음(행 번호, 레시피 머리는
     `RECIPE_ISSUE_ROW`)."""
     base = base or {}
-    pi = _base_inputs(base)
     issues: list[tuple[int, str]] = []
     rows: list[StageRow] = []
     for i, d in enumerate(drafts):
@@ -338,19 +397,8 @@ def draft_recipe(manifest: Any, drafts: Sequence[StageDraft], *, recipe_id: str,
         str(getattr(manifest, "default_profile", "") or "")
     if not profile:
         issues.append((RECIPE_ISSUE_ROW, "솔버 실행 설정이 정해지지 않았습니다(계획 파일·프로젝트 기본값)."))
-    seed = base.get("seed")
-    head: dict[str, Any] = {
-        "schema_version": 1, "id": agent_recipe_id(recipe_id), "revision": int(revision), "created_by": created_by,
-        "seed": int(seed) if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0 else DEFAULT_SEED,
-        "execution_profile": profile,
-        "project_inputs": {"package": package_id,
-                           "material_model": str(pi.get("material_model") or DEFAULT_MATERIAL_MODEL),
-                           "mesh": str(pi.get("mesh") or DEFAULT_MESH)},
-        "stages": []}
-    if isinstance(base.get("validation"), Mapping):
-        head["validation"] = copy.deepcopy(dict(base["validation"]))
-    head["publish"] = default_publish()
-    model = StageModel(head, rows)
+    model = StageModel(plan_head(agent_recipe_id(recipe_id), package_id, profile, base=base, revision=revision,
+                                 created_by=created_by), rows)
     issues = [*model.issues(), *issues]
     return model.to_recipe(), sorted(issues, key=lambda t: t[0])
 
@@ -360,5 +408,6 @@ __all__ = [
     "DEFAULT_EVALUATIONS", "EVALS_PER_VARIABLE", "suggested_evaluations", "StageRow", "StageModel",
     "DEFAULT_GATE_POLICY", "DEFAULT_SEED", "DEFAULT_MATERIAL_MODEL", "DEFAULT_MESH", "DEFAULT_PUBLISH",
     "ADAPTIVE_SETTING_KEY", "AGENT_RECIPE_PREFIX", "RECIPE_ISSUE_ROW", "StageDraft", "stage_defaults", "fit_cases",
-    "agent_recipe_id", "agent_recipe_path", "recipe_yaml", "default_publish", "draft_recipe",
+    "agent_recipe_id", "agent_recipe_path", "recipe_yaml", "default_publish", "plan_id", "new_plan_path", "plan_head",
+    "plan_target", "draft_recipe",
 ]

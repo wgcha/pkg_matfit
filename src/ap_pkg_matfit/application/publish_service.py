@@ -14,6 +14,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import build_geometry
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade
+from ap_pkg_matfit.domain.materials import LockedMaterialSet
 from ap_pkg_matfit.domain.objectives import GateDecision, RankSummary, align_simulated
 from ap_pkg_matfit.domain.optimization import CandidateEvaluation, SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, RunId, WorkspaceRef
@@ -41,6 +42,18 @@ def _card_context(plan: RunPlan, card_solver: str):  # noqa: ANN202
     아니면 기본 1..n."""
     cases = [c for st in plan.stages if st.kind == "fit" for c in st.cases]
     return shared_card_context(_mid_card_context(card_solver, plan.package), cases, plan.link_snapshots())
+
+
+def _given_tape_values(files: ProjectFiles, plan: RunPlan) -> tuple[tuple[str, float], ...]:
+    """테이프 정적 시험의 테이프 재료 `coh_*` 가운데 이 실행이 정하지도, 확정값으로 받지도 않은 입력값(키 정렬)."""
+    tapes = {r.package.tape.tape_material for r in plan.tape_recipes if r.package.tape is not None}
+    found = {k for st in plan.stages if st.search is not None for k in st.search.keys}
+    for src in (st.lock_source for st in plan.stages if tapes and st.lock_source is not None):
+        if src.kind == "project":
+            found |= set(LockedMaterialSet.from_json(json.loads(files.read_bytes(src.ref, src.sha256))).keys)
+    return tuple(sorted((k, float(v)) for k, v in plan.baseline.values
+                        if k.partition(".")[0] in tapes and k.partition(".")[2].startswith("coh_") and k not in found))
+
 
 PUBLISH_DIR = "publish"
 MANIFEST = "publish/manifest.json"
@@ -85,6 +98,7 @@ class ReportData:
     demo: bool = False                           # Mock 솔버 또는 합성 관측 데이터 → 리포트 상단 '데모 데이터' 띠
     lsdyna_checks: tuple[StageCheck, ...] = ()   # GPU 최적화 확정 카드의 LS-DYNA 검증(고지 전용)
     plausibility: PlausibilityReport | None = None   # 물리 타당성 절(단계 22 K1). 없으면 절 자체가 없다
+    given: tuple[tuple[str, float], ...] = ()    # 피팅하지 않고 입력한 테이프 `coh_*` 값(단계 27c). 테이프 시험이 없으면 비어 있다
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,7 +280,8 @@ class PublishService:
             run_id=run_id, status_label=label, run_status=state.status.value,  # type: ignore[arg-type]
             stages=stages, ranks=ranks, approval=decision, inputs=tuple(inputs), warnings=tuple(warnings),
             units=plan.units, roles=tuple(sorted((k, roles.get(k.partition(".")[2], "")) for k, _ in plan.units)),
-            demo=self._is_demo(plan.profile.solver_ref, inputs), lsdyna_checks=checks, plausibility=pr)
+            demo=self._is_demo(plan.profile.solver_ref, inputs), lsdyna_checks=checks, plausibility=pr,
+            given=_given_tape_values(self._files, plan))
         target = WorkspaceRef(f"{rd}/{PUBLISH_DIR}")
         written: list[ArtifactRef] = list(self._renderer.render(data, target))
         summ = self._store.summary(run_id)

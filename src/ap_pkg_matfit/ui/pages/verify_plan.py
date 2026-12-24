@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFram
 
 from ap_pkg_matfit.application.project_service import dataset_meta_path
 from ap_pkg_matfit.application.verify_plan import package_materials
-from ap_pkg_matfit.domain.geometry import is_tape
+from ap_pkg_matfit.domain.geometry import TAPE_TESTS, is_tape
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.verify import MAX_CELLS, VerifyStudy, label_problem, normalized, study_hash
 from ap_pkg_matfit.ui import theme
@@ -43,6 +43,8 @@ ROW_H = 32
 SUBTITLE = ("최적화 없이 고른 재료로 바로 해석해 하중을 봅니다. PKG·시험 레시피·케이스·재료카드는 최적화와 같은 것을 "
             "씁니다.")
 UNAVAILABLE = "가상검증을 쓸 수 없습니다"
+NO_CASES = "3. 시험 케이스·데이터에 케이스가 없습니다."
+TAPE_CASES_ONLY = "가상검증에 쓸 케이스가 없습니다. 테이프 시편의 케이스는 가상검증에 쓰지 않습니다."
 NO_LIBRARY_TIP = "재료카드 라이브러리를 쓸 수 없습니다"
 COMBO_LINK = "2. 모델 탭에서 확정"
 MATERIAL_NOTE = "값 카드는 값을, 원본 카드는 원본을 이 설계안에만 씁니다. 다른 설계안·최적화·PKG는 그대로입니다."
@@ -134,6 +136,7 @@ class VerifyPlanPanel(QWidget):
         self._pkgs: list[Any] = []
         self._coupon_ids: set[str] = set()             # 테이프 시편 ID(가상검증에 쓸 수 없다)
         self._cases: list[Any] = []
+        self._tape_cases: set[str] = set()             # 테이프 시편의 케이스 ID(가상검증에 쓰지 않는다)
         self._defaults: dict[str, tuple[Any, ...]] = {}       # PKG → variant_materials(pkg, ()) 캐시
         self._card_names: dict[str, str] = {}
         self._mat_rows: list[Any] = []
@@ -165,7 +168,7 @@ class VerifyPlanPanel(QWidget):
         for c in (M_DEFAULT, M_VARIANT):
             self.materials_table.setItemDelegateForColumn(c, FullCellDelegate(self.materials_table))
         # ---- ③ 시험 케이스
-        self.case_table = theme.Table(CASE_COLUMNS, "3. 시험 케이스·데이터에 케이스가 없습니다.",
+        self.case_table = theme.Table(CASE_COLUMNS, NO_CASES,
                                       max_widths={C_CHECK: 34, C_CASE: 180, C_COND: 180, C_LOAD: 220})
         self.case_table.setSelectionMode(QAbstractItemView.NoSelection)
         self.case_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -304,10 +307,12 @@ class VerifyPlanPanel(QWidget):
             m = self._app.project_service.load()
             self._pkgs = [p for p in m.packages if not is_tape(p)]
             self._coupon_ids = {p.package_id for p in m.packages if is_tape(p)}
-            self._cases = list(m.cases)
+            self._cases = [c for c in m.cases if c.test_id not in TAPE_TESTS]
+            self._tape_cases = {c.case_id for c in m.cases if c.test_id in TAPE_TESTS}
         except Exception as e:  # noqa: BLE001
             self._say(describe_error(e), "danger")
-            self._pkgs, self._cases, self._coupon_ids = [], [], set()
+            self._pkgs, self._cases, self._coupon_ids, self._tape_cases = [], [], set(), set()
+        self.case_table.placeholder = TAPE_CASES_ONLY if self._tape_cases and not self._cases else NO_CASES
         self._defaults.clear()
         names: dict[str, str] = {}
         lib = getattr(self._app, "material_cards", None)
@@ -321,8 +326,12 @@ class VerifyPlanPanel(QWidget):
     def _drop_gone_cases(self) -> None:
         assert self._study is not None
         self._study, gone = vm.drop_cases(self._study, [c.case_id for c in self._cases])
-        if gone:
-            self._say(f"지운 케이스를 설정에서 뺐습니다: {', '.join(gone)}", "warning")
+        tape = [c for c in gone if c in self._tape_cases]
+        lost = [c for c in gone if c not in self._tape_cases]
+        said = ([f"지운 케이스를 설정에서 뺐습니다: {', '.join(lost)}"] if lost else []) + (
+            [f"테이프 시편의 케이스는 가상검증에 쓰지 않아 설정에서 뺐습니다: {', '.join(tape)}"] if tape else [])
+        if said:
+            self._say(" · ".join(said), "warning")
 
     def reload(self) -> None:
         """저장 설정(`load_study`)을 다시 읽어 화면 전체를 채운다."""

@@ -23,15 +23,16 @@
 | `jig_title`, `jig_fields` | 공용 지그 편집기 묶음 제목·덮어쓰기 칸 | `JigEditor` |
 | `placement`, `elastic_jig`, `impactor` | 굽힘선·스팬 이동 / 지그 탄성 재질 / 충격체 칸 허용 | `validate_case`, `set_jig_materials`, `JigEditor` |
 | `legacy` | 예전 프로젝트용(읽기·실행 그대로, 새 프로젝트·템플릿·[+ 시험]에서 숨김) | `model_tabs()`, 템플릿 검사 |
-| `recipe_link` | 시험 레시피 연결 종류 `"bend"`/`"rig"`/None — `RECIPE_LINKS`의 어댑터를 고른다(§5) | 컴파일러·평가·발행·S9·연결·3번 상태 열·4번 ⚠ |
+| `recipe_link` | 시험 레시피 연결 종류 `"bend"`/`"rig"`/`"tape"`/None — `RECIPE_LINKS`의 어댑터를 고른다(§5) | 컴파일러·평가·발행·S9·연결·3번 상태 열·4번 ⚠ |
 | `mass_scaling` | 케이스 하중 키 `dt2ms`(화면 "Time step", *CONTROL_TIMESTEP DT2MS) 허용·덱 반영. 기본 4종 모두 참 | `validate_case`, 케이스별 하중 표 Time step 칸 |
+| `data_note` | 데이터 등록 자리의 한 줄 안내(기본 빈 글 = 안내 없음, 단계 27c) | 3번 데이터 등록 |
 
 카탈로그 `TEST_KINDS`(등록 순서 = 화면 순서, 첫 설명서 = 기본 시험): `ids()`, `all()`, `get`/`require`, `match`(정확히 → 같은 계열),
 `resolve`(match → 기본 시험), `by_jig_kind`, `model_tabs(include_legacy)`, `model_tab_of`, `input_panel`. 같은 설명서 재등록은 무시,
 같은 ID 다른 설명서는 `REGISTRY_CONFLICT`. bootstrap은 플러그인 `kind`를 플러그인과 함께 등록한다(`_register_test`).
 솔버 지원 목록(`mock@1`·`lsdyna@1` `capabilities().tests`) = 등록된 시험 전체.
 
-기본 4종: `bending.3point@1`, `bending.4point@1`, `impact.compact@1`(legacy), `impact.chit@1`.
+기본 5종: `bending.3point@1`, `bending.4point@1`, `impact.compact@1`(legacy), `impact.chit@1`, `tape.static@1`(테이프 시편 DCB·ENF, 단계 27c).
 
 ## 2. 새 시험 더하기
 
@@ -71,6 +72,7 @@
 | 멤버 | 뜻(기본값) |
 | --- | --- |
 | `kind`, `label`, `case_label` | 연결 종류(= `recipe_link`), 메시지 이름(“굽힘 시험 레시피”), 연결 가능한 케이스 이름 |
+| `noun` | 확정 대상의 이름(`"PKG"`, 테이프 `"시편"`): "PKG별 시험 모델" 같은 안내 글에 쓴다 |
 | `id_field`, `hash_field` | 케이스 저장 칸(굽힘 `bend_recipe_*`, 시험기 `test_recipe_*`) |
 | `builds_model`, `plan_field` | 모델을 스냅샷에서 만드는가(False), 그 스냅샷을 싣는 `RunPlan` 칸(`"rig_recipes"`) |
 | `recompute_end_time` | 연결하면 데이터 있는 케이스의 종료 시간 재계산(False) |
@@ -81,6 +83,8 @@
 | `check_compile(scope, case, path)` | 컴파일 오류·경고(`scope.bad`/`warn`), `builds_model`이면 플랜에 실을 스냅샷 |
 | `build_model`, `card_context`, `preview_scene` | 스냅샷으로 형상·메쉬 조립, 재료 카드 MID 기저, 모델 미리보기 장면 |
 | `initial_gap`, `for_package` | 종료 시간 공식의 초기 간극(None = 지그 표준), S9 설계안별 패키지 스냅샷 파생 |
+| `auto_load(files, project, case, end_mm)` | 데이터 끝 값까지 가는 하중 칸(None = 종료 시간 공식). 테이프: 시편·지그의 진동 주기로 `end_time`·`velocity` |
+| `by_materials`, `rank_group(snapshot)` | 재료 이름이 같은 대상 여럿을 한 계획에 쓰는가(False), 검증 순위를 나누는 묶음 이름("") |
 | `package_of(snapshot)` | 스냅샷이 쓴 패키지 ID(기본 `snapshot.package_id`, 시험기 `snapshot.package.package_id`) — 4번 계획 PKG 맞춤 |
 
 확정은 조합 단위다(단계 18 D·E, `RecipeLinkService.confirm_combos(kind, method_id, package_ids)`): 방법 × PKG
@@ -178,6 +182,8 @@
 
 페이지와 주고받는 것(틀의 기본 구현 = 할 일 없음): `reload_project`, `packages_changed`, `package_saved() → 재확정 대상`,
 `refresh_steps`, `unsaved`, `run_panels()`; 신호 `recipe_confirmed(id, hash)`, `pkg_tab_requested`, `run_submitted(run_id)`.
+[PKG 저장]·[시편 저장] 뒤에는 모든 패널이 `reload_project`로 다시 읽고, `package_saved`는 저장한 쪽(PKG 또는 테이프 시편)을 쓰는
+시험 패널에만 부른다(재확정은 자기 시편이 바뀐 시험만 한다).
 페이지는 `PanelContext(app, tab, label, kinds, owns, pkg_step, apply_package, reload_project)`를 준다(① PKG 상태,
 [미리보기] 전 PKG 저장). 탭 → 패널 = `model_page.PANEL_FACTORIES[input_panel]`(탭 시험 중 "jig"가 아닌 값이 있으면 그것,
 없는 값이면 안내 자리 탭). 자기 탭이 전용 패널인 공용 지그 시험(legacy `impact.compact@1`)과 모르는 시험의 지그·하중은

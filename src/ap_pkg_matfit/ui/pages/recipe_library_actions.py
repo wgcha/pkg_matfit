@@ -88,7 +88,7 @@ class RecipeLibraryActions:
             bar.update_btn.setText(f"v{text.newer_rev}로 바꾸기")
         bar.update_btn.setEnabled(not busy)
         bar.load_btn.setEnabled(not busy)
-        on, tip = rm.register_state(status, has, self.library_dirty(), busy)
+        on, tip = rm.register_state(status, has, self.library_dirty(), busy, self.library_subject)
         bar.register_btn.setEnabled(on)
         bar.register_btn.setToolTip(tip)
         self._sync_register_role(on and status is not None and status.state == "changed")
@@ -132,7 +132,7 @@ class RecipeLibraryActions:
             return False
         self.show_library_method(first)
         self.show_tab("loads")
-        self.say(*rm.load_summary(results))
+        self.say_done(*rm.load_summary(results))
         return True
 
     # ================================================================ 새 버전으로 바꾸기
@@ -141,15 +141,15 @@ class RecipeLibraryActions:
         mid = self.method_id
         if not mid or not self._library_ready("새 버전으로 바꾸기"):
             return False
-        dlg = RecipeUpdateDialog(self._library, self._library_kind, mid, None, self)
+        dlg = RecipeUpdateDialog(self._library, self._library_kind, mid, None, self, subject=self.library_subject)
         self.run_library_dialog(dlg)
         done = dlg.updated
         dlg.deleteLater()
         if done is None:
             return False
         self.show_library_method(mid)
-        self.say(f"{mid}: 라이브러리 {done.recipe_id} v{done.rev} 값으로 바꿨습니다. 확인하고 [시험 레시피 확정]을 누르세요.",
-                 "success")
+        self.say_done(f"{mid}: 라이브러리 {done.recipe_id} v{done.rev} 값으로 바꿨습니다. 확인하고 [시험 레시피 확정]을 누르세요.",
+                      "success")
         return True
 
     # ================================================================ 등록
@@ -158,13 +158,13 @@ class RecipeLibraryActions:
         mid = self.method_id
         if not mid or not self._library_ready("라이브러리에 등록"):
             return False
-        on, why = rm.register_state(self._library_status, True, self.library_dirty(), False)
+        on, why = rm.register_state(self._library_status, True, self.library_dirty(), False, self.library_subject)
         if not on:                                       # 방금 저장한 편집으로 확정이 풀렸다 등
             self.say(why, "warning")
             return False
         ref = self._library_status.ref
         dlg = RecipeRegisterDialog(self._library, self._library_kind, mid, ref.recipe_id if ref is not None else "",
-                                   self)
+                                   self, subject=self.library_subject)
         self.run_library_dialog(dlg)
         done, recipe, linked = dlg.registered, dlg.recipe_id, dlg.linked
         dlg.deleteLater()
@@ -172,8 +172,8 @@ class RecipeLibraryActions:
             return False
         self._read()                                     # 참조·상태만 바뀌었다(값은 그대로라 폼은 다시 채우지 않는다)
         self._after_save()
-        self.say(f"라이브러리 {recipe} v{done.rev}에 연결했습니다(값이 같아 새 버전은 만들지 않음)." if linked else
-                 f"라이브러리에 {recipe} v{done.rev}을(를) 등록했습니다. 다른 프로젝트에서 [불러오기]로 쓸 수 있습니다.", "success")
+        self.say_done(f"라이브러리 {recipe} v{done.rev}에 연결했습니다(값이 같아 새 버전은 만들지 않음)." if linked else
+                      f"라이브러리에 {recipe} v{done.rev}을(를) 등록했습니다. 다른 프로젝트에서 [불러오기]로 쓸 수 있습니다.", "success")
         return True
 
 

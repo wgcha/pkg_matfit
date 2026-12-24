@@ -25,6 +25,8 @@
 - 테이프 시편(단계 27 T2-1, `set_view("tape")`): 판(탄성)·테이프(점착 요소) 두 줄에 필요한 열만 보이고 저장 단추 이름은
   [시편 저장]이다. 기본값은 이름이 아니라 `set_rows(defaults=…)`로 받는다. 테이프 줄에는 재료카드를 쓸 수 없다. 좁은 화면에서
   값이 먼저 보이게 재료 종류·재료카드를 값 열 뒤에 두고, 줄마다 정해진 모델 열은 숨긴다(재료 이름의 말풍선에 보인다).
+- [초기값 추정](단계 27c §6.3): 테이프 보기에서만 [재료 추천] 옆에 보인다. 처음 테이프 보기로 바꿀 때 같은 창의 시편 편집기를 찾아
+  스스로 잇는다(`tape_estimate.TapeEstimator`). 추정할 수 없으면 꺼 두고 이유를 말풍선에 보인다.
 """
 from __future__ import annotations
 
@@ -194,6 +196,11 @@ def _raw_tip(card: CardInfo) -> str:
             "값을 넣으려면 재료카드 칸 → [직접 입력으로].")
 
 
+def column_head(param: str) -> str:
+    """단위를 붙인 열 머리글(예: "수직 강도 [MPa]")."""
+    return next(h for p, h, _s in COLUMNS if p == param)
+
+
 def _head(param: str) -> str:
     """열 머리글에서 단위를 뺀 이름(예: "E", "Swift K")."""
     return next(h for p, h, _s in COLUMNS if p == param).split(" [")[0]
@@ -270,6 +277,8 @@ class MaterialTable(QWidget):
         self.propose_btn = QPushButton("재료 추천")
         self.propose_btn.setVisible(False)
         self.propose_btn.clicked.connect(lambda _c=False: self.propose_clicked.emit())
+        self.estimate_btn: QPushButton | None = None       # [초기값 추정]: 처음 테이프 보기로 바꿀 때 만든다
+        self._estimator: Any = None
         self.note.setWordWrap(True)
         theme.muted(self.note)
         # 물성 표(왼쪽) | 탐색 범위 표(오른쪽): 세로 공간이 좁아 나란히 둔다. 범위 규칙은 제목 한 줄 + 툴팁.
@@ -285,7 +294,7 @@ class MaterialTable(QWidget):
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(6)
-        top = QHBoxLayout()
+        self._buttons = top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.addWidget(self.propose_btn)
         top.addWidget(self.extra_check)
@@ -415,6 +424,29 @@ class MaterialTable(QWidget):
         self.bounds.setToolTip(tip)
         self.agent_band_btn.setToolTip(f"AI 에이전트가 제안한 재료 종류·값을 확인합니다. 적용하면 표에만 들어가고 [{save}] 때 "
                                        "저장됩니다. 닫으면 제안을 버립니다.")
+        if view == "tape" and self._estimator is None:
+            from ap_pkg_matfit.ui.pages.tape_estimate import TapeEstimator      # 그쪽이 이 표를 쓴다(서로 부르지 않게 늦게)
+            self._estimator = TapeEstimator.attach(self)
+            if self._estimator is not None:
+                self.estimate_btn = QPushButton("초기값 추정")
+                self.estimate_btn.clicked.connect(lambda _c=False: self._estimator.open())
+                self._buttons.insertWidget(1, self.estimate_btn)
+        if self.estimate_btn is not None:
+            self.estimate_btn.setVisible(view == "tape")
+            self.refresh_estimate()
+
+    def showEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
+        super().showEvent(event)
+        self.refresh_estimate()               # 다른 탭에서 데이터를 등록하거나 시험 레시피를 확정하고 돌아왔다
+
+    def refresh_estimate(self) -> None:
+        """[초기값 추정]을 켜거나, 추정할 수 없는 이유를 말풍선에 달아 끈다."""
+        if self.estimate_btn is None or self.view != "tape":
+            return
+        why = self._estimator.reason()
+        self.estimate_btn.setEnabled(not why)
+        self.estimate_btn.setToolTip(why or "등록한 하중–변위 데이터로 테이프 재료의 시작값을 추정합니다. 고른 값은 표에만 들어가고 "
+                                            f"[{self.save_name}] 때 저장됩니다.")
 
     def _show_extra(self, on: bool) -> None:
         self._extra_on[self.view] = bool(on)
@@ -863,6 +895,7 @@ class MaterialTable(QWidget):
     def _user_edit(self) -> None:
         self._dirty = True
         self.edited.emit()
+        self.refresh_estimate()
 
     def _row_mode(self, material: str, layer_mode: str) -> str:
         """행의 유효 모드: 원본 카드 = "card"(값 칸 잠금), 값 카드 = 카드 mode, 연결 없음 = 층 표 모델."""
@@ -953,6 +986,7 @@ class MaterialTable(QWidget):
         self._fit_card_column()
         self._fit_family_column()
         self._refresh_knowledge()
+        self.refresh_estimate()
 
     def renamed_from(self, material: str) -> str:
         """저장 전에 `rename_material`로 이름을 바꾼 재료의 저장된 이름(안 바꿨으면 "")."""
@@ -1430,12 +1464,7 @@ class MaterialTable(QWidget):
                 it = self._value_item(rows, mat, p)
                 if it is None:
                     continue
-                scale = next(s for q, _h, s in COLUMNS if q == p)
-                text = f"{float(v) * scale:g}"
-                it.setText(text)
-                self._mark_user(it)
-                it.setData(EXACT_TEXT_ROLE, text)
-                it.setData(EXACT_VALUE_ROLE, float(v))
+                self._put_value(it, p, float(v), "재료 추천")
                 n += 1
         finally:
             self._loading = False
@@ -1467,6 +1496,44 @@ class MaterialTable(QWidget):
         self._user_edit()
         return n
 
+    def apply_estimate(self, values: Mapping[str, float]) -> int:
+        """[초기값 추정]의 값 {키: 값}을 저장 전 값으로 넣는다. 숨은 강성 열을 바꾸면 그 열을 펼친다. 바꾼 칸 수를 돌려준다."""
+        rows, n = {m: i for i, (m, _md) in enumerate(self._rows)}, 0
+        self._loading = True
+        try:
+            for key, v in values.items():
+                mat, _, p = key.partition(".")
+                it = self._value_item(rows, mat, p)
+                if it is not None:
+                    self._put_value(it, p, float(v), "초기값 추정")
+                    n += 1
+        finally:
+            self._loading = False
+        if any(key.partition(".")[2] in VIEWS[self.view].extra for key in values):
+            self.extra_check.setChecked(True)
+        self._refresh_knowledge()
+        self._update_card_marks()
+        self._user_edit()
+        return n
+
+    def start_value_problem(self, key: str, value: float) -> str:
+        """초기값을 `value`로 바꾸면 저장을 막는 이유: 사람이 정한 탐색 범위나 절대 한계 밖(없으면 ""). 자동 범위는 초기값을 따라
+        옮겨지므로 문제가 되지 않는다."""
+        p, dl = key.partition(".")[2], self._default_limits.get(key)
+        if p not in self._specs:
+            return ""
+        b = key_bounds(self._specs[p], value, self._manual.get(key), self._limits.get(key),
+                       None if dl is None else (dl.lo, dl.hi))
+        return next(iter(check_bounds(_head(p), self._specs[p], b, self._limit_src(key))), "")
+
+    def _put_value(self, it: QTableWidgetItem, p: str, v: float, source: str) -> None:
+        """칸에 정확한 값을 저장 전 값으로 넣는다. source = 말풍선에 쓰는 단추 이름."""
+        text = f"{v * next(s for q, _h, s in COLUMNS if q == p):g}"
+        it.setText(text)
+        self._mark_user(it, source)
+        it.setData(EXACT_TEXT_ROLE, text)
+        it.setData(EXACT_VALUE_ROLE, v)
+
     def _value_item(self, rows: Mapping[str, int], mat: str, p: str) -> QTableWidgetItem | None:
         if mat not in rows or p not in PARAMS:
             return None
@@ -1476,13 +1543,13 @@ class MaterialTable(QWidget):
             return None
         return self.table.item(r, 2 + PARAMS.index(p))
 
-    def _mark_user(self, it: QTableWidgetItem) -> None:
+    def _mark_user(self, it: QTableWidgetItem, source: str = "재료 추천") -> None:
         f = QFont(it.font())
         f.setItalic(False)
         it.setFont(f)
         it.setForeground(QBrush())
         it.setData(Qt.UserRole, "user")
-        it.setToolTip(f"재료 추천에서 넣은 값 — [{self.save_name}] 때 기준값으로 저장됩니다.")
+        it.setToolTip(f"{source}에서 넣은 값 — [{self.save_name}] 때 기준값으로 저장됩니다.")
         it.setData(GRADE_TIP_ROLE, None)
         it.setData(EXACT_TEXT_ROLE, None)
         it.setData(EXACT_VALUE_ROLE, None)

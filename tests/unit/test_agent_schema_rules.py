@@ -33,6 +33,8 @@ K5_TOOLS = {"material_knowledge": (Tier.R0, False), "fit_advise": (Tier.R0, Fals
             "plausibility_check": (Tier.R0, True), "material_propose": (Tier.R1, True)}
 # 단계 25 §10(since 0.7.0): 시험 레시피 라이브러리 도구 → (등급, core)
 LIBRARY_TOOLS = {"recipe_library_list": (Tier.R0, False), "recipe_library_load": (Tier.R1, False)}
+# 단계 27 T2-2 §9(since 0.9.0): 시험 레시피 값·하중 케이스 도구 → (등급, core)
+METHOD_TOOLS = {"method_get": (Tier.R0, False), "method_patch": (Tier.R1, False), "case_add": (Tier.R1, False)}
 # 기대 해시(H)가 필수인 A2 도구 — project.json에 의존하는 쓰기 도구(§9.3.1 "해시" 열)
 A2_HASH = {"package_patch", "case_set", "bounds_set", "plan_draft", "data_import", "scatter_make_cases",
            "combo_confirm", "run_submit", "run_continue", "verify_submit"}
@@ -50,8 +52,9 @@ OK = {"type": "object", "additionalProperties": False, "required": ["run_id"],
 def test_all_registered_tools_pass_subset_rules():
     reg = build_toolset()
     names = {s.name for s in reg.specs()}
-    assert names == A1_TOOLS | set(A3_TOOLS) | PROGRAM_TOOLS | set(A2_TOOLS) | set(K5_TOOLS) | set(LIBRARY_TOOLS)
-    assert TOOLSET_VERSION == "0.8.0" and len(names) == 48 and len(A2_TOOLS) == 25
+    assert names == A1_TOOLS | set(A3_TOOLS) | PROGRAM_TOOLS | set(A2_TOOLS) | set(K5_TOOLS) | set(LIBRARY_TOOLS) \
+        | set(METHOD_TOOLS)
+    assert TOOLSET_VERSION == "0.10.0" and len(names) == 51 and len(A2_TOOLS) == 25
     assert sorted(t.name for t, _c in A2_TOOLS.values()) == sorted(["R0"] * 10 + ["R1"] * 8 + ["R2"] * 7)
     for s in reg.specs():
         assert schema_issues(s.input_schema) == (), s.name
@@ -71,6 +74,9 @@ def test_all_registered_tools_pass_subset_rules():
             assert "approval_id" not in req and len(s.name) <= 50
         elif s.name in LIBRARY_TOOLS:
             assert (s.tier, s.core) == LIBRARY_TOOLS[s.name] and s.since == "0.7.0" and s.deprecated_by is None, s.name
+            assert ("expected_manifest_hash" in s.input_schema["required"]) == (s.tier == Tier.R1), s.name
+        elif s.name in METHOD_TOOLS:
+            assert (s.tier, s.core) == METHOD_TOOLS[s.name] and s.since == "0.9.0" and s.deprecated_by is None, s.name
             assert ("expected_manifest_hash" in s.input_schema["required"]) == (s.tier == Tier.R1), s.name
         else:
             assert s.tier == A3_TOOLS[s.name] and s.since == "0.2.0" and s.deprecated_by is None

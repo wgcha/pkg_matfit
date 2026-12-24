@@ -12,6 +12,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 
+from ap_pkg_matfit.domain.energy_check import KINETIC_FLAG
 from ap_pkg_matfit.domain.prescale import STOP_NOTE
 from ap_pkg_matfit.domain.run_view import (
     AT_BOUND_FRACTION, BASIS_UNKNOWN, Candidate, DoeSample, best_so_far, bound_fraction, near_bound,
@@ -25,7 +26,7 @@ OTHER_FAILURE = "OTHER"
 FLAG_NAMES: tuple[str, ...] = (
     "PLATEAU", "NOT_CONVERGED", "AT_BOUND", "SEARCH_STOPPED", "CURVE_TRUNCATED", "POST_PEAK_MISMATCH",
     "FAILURE_MISMATCH", "METRIC_NOT_EVALUATED", "TIME_SHIFT_LARGE", "JOB_FAILURES", "FLAT_KEY_EST",
-    "CORRELATED_KEYS_EST", "RANK_INVERSIONS", "LOCK_PENDING",
+    "CORRELATED_KEYS_EST", "RANK_INVERSIONS", "LOCK_PENDING", "KINETIC_ENERGY_HIGH",
     # 단계 22 K5 §9.3: Stage 물리 타당성 판정(worker 계획 근거 `<result_dir>/plausibility.json`, 키마다 worst 하나)
     "PLAUSIBILITY_CAUTION", "AT_PHYSICAL_LIMIT", "PLAUSIBILITY_UNPHYSICAL", "PLAUSIBILITY_UNCLASSIFIED",
 )
@@ -375,11 +376,11 @@ def clip_text(text: object, limit: int) -> str:
 # ---------------------------------------------------------------- 플래그
 
 def case_flags(case_id: str, *, failure_match: object = None, verdicts: Iterable[str] = (),
-               time_shift_s: object = None, time_axis: bool = False,
+               time_shift_s: object = None, time_axis: bool = False, notes: Iterable[object] = (),
                obs_x: Sequence[float] | np.ndarray | None = None, sim_x: Sequence[float] | np.ndarray | None = None,
                seg: Segments | None = None, thr: DigestThresholds = DigestThresholds()) -> tuple[str, ...]:
     """케이스 하나의 플래그(정렬): CURVE_TRUNCATED·POST_PEAK_MISMATCH·FAILURE_MISMATCH·METRIC_NOT_EVALUATED·
-    TIME_SHIFT_LARGE(시간 축 시험만)."""
+    TIME_SHIFT_LARGE(시간 축 시험만)·KINETIC_ENERGY_HIGH(평가 메모 `notes`에 그 표시가 있을 때, 테이프 정적 시험만)."""
     out = set()
     ox = None if obs_x is None else np.asarray(obs_x, dtype=float)
     sx = None if sim_x is None else np.asarray(sim_x, dtype=float)
@@ -395,6 +396,8 @@ def case_flags(case_id: str, *, failure_match: object = None, verdicts: Iterable
         out.add(f"FAILURE_MISMATCH:{case_id}")
     if "not_evaluated" in set(verdicts):
         out.add(f"METRIC_NOT_EVALUATED:{case_id}")
+    if KINETIC_FLAG in tuple(notes):
+        out.add(f"KINETIC_ENERGY_HIGH:{case_id}")
     if time_axis and _finite(time_shift_s) and ox is not None:
         width = float(ox.max() - ox.min())
         if abs(float(time_shift_s)) > thr.time_shift_ratio * width:  # type: ignore[arg-type]
@@ -485,6 +488,7 @@ SUGGESTION_RULES: Mapping[str, str] = {
     "NOT_CONVERGED": "increase_budget",
     "SEARCH_STOPPED": "check_input_scale",
     "CURVE_TRUNCATED": "extend_end_time",
+    "KINETIC_ENERGY_HIGH": "extend_end_time",
     "LOCK_PENDING": "confirm_lock",
 }
 RESUMABLE_ERRORS: tuple[str, ...] = ("LICENSE_UNAVAILABLE", "SOLVER_TIMEOUT")

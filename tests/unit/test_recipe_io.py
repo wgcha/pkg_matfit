@@ -44,6 +44,43 @@ def test_reader_returns_source_hash(tmp_path):
     assert spec.id == "standard_2stage"
 
 
+@pytest.mark.parametrize("change,want", [
+    ({"schema_version": None, "id": None}, ["파일 형식 버전(schema_version) 값이 없습니다", "ID(id) 값이 없습니다"]),
+    ({"id": "My Plan"}, ["ID(id) 값이 맞지 않습니다: 영어 소문자·숫자·_·-만 쓸 수 있고(첫 글자는 소문자나 숫자) 64자까지입니다(지금 \"My Plan\")"]),
+    ({"revision": 0}, ["개정 번호(revision) 값은 1 이상이어야 합니다(지금 0)"]),
+    ({"seed": "a"}, ["난수 씨앗(seed) 값은 정수여야 합니다(지금 \"a\")"]),
+    ({"stages": []}, ["단계(stages) 값이 하나 이상 있어야 합니다"]),
+    ({"stages": "x"}, ["단계(stages) 값은 목록이어야 합니다(지금 \"x\")"]),
+    ({"foo": 1, "bar": 2}, ["모르는 항목이 있습니다: bar, foo"]),
+    ({"schema_version": 2}, ["파일 형식 버전(schema_version) 값은 1이어야 합니다(지금 2)"]),
+])
+def test_format_errors_are_in_plain_words(change, want):
+    data = yaml.safe_load(_text())
+    for key, value in change.items():
+        data.pop(key, None)
+        if value is not None:
+            data[key] = value
+    with pytest.raises(MatfitError) as e:
+        load_recipe_text(json.dumps(data), "json")
+    assert sorted(i.message for i in e.value.issues) == sorted(want) and any(w in e.value.message for w in want)
+
+
+@pytest.mark.parametrize("key,value,want", [
+    ("material_keys", [], "피팅 변수(material_keys) 값이 하나 이상 있어야 합니다"),
+    ("material_keys", ["E"], "'재료 이름.변수 이름' 꼴"),
+    ("gate", {"policy": "x", "profile": "p"}, "기준 미달 시(policy) 값은 stop, continue_with_warning 중 하나"),
+    ("lock_from", "abc", "앞 단계 확정값 받기(lock_from) 값은 '단계 ID.넘길 값 이름' 꼴"),
+    ("id", "", "ID(id) 값이 비어 있습니다"),
+])
+def test_format_errors_of_a_stage_are_in_plain_words(key, value, want):
+    data = yaml.safe_load(_text())
+    data["stages"][0][key] = value
+    with pytest.raises(MatfitError) as e:
+        load_recipe_text(json.dumps(data), "json")
+    (issue,) = e.value.issues
+    assert want in issue.message and issue.path.startswith("stages/0")
+
+
 def _reject(data):
     with pytest.raises(MatfitError) as e:
         load_recipe_text(json.dumps(data), "json")

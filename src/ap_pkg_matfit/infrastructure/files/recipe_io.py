@@ -63,6 +63,67 @@ def _empty_stages(data: object) -> list[tuple[int, str]]:
             if isinstance(st, dict) and st.get("cases") == []]
 
 
+# 계획 파일 항목의 화면 이름(4. 해석 계획의 말). 없으면 파일의 이름을 그대로 쓴다.
+_FIELD_KO = {
+    "schema_version": "파일 형식 버전", "id": "ID", "revision": "개정 번호", "created_by": "만든 이", "seed": "난수 씨앗",
+    "execution_profile": "솔버 실행 설정", "project_inputs": "계획 대상", "package": "PKG·시편", "material_model": "재료 모델",
+    "mesh": "메쉬 설정", "stages": "단계", "test": "시험", "cases": "케이스", "material_keys": "피팅 변수",
+    "optimizer": "탐색 방법", "max_evaluations": "시도 횟수", "batch_size": "한 회차의 해석 수", "objective": "목적함수",
+    "gate": "합격 기준", "policy": "기준 미달 시", "outputs": "내보낼 값", "lock": "넘길 값 이름", "lock_from": "앞 단계 확정값 받기",
+    "parallel": "실행 순서", "lock_confirmation": "결과 확정", "validation": "검증", "publish": "물성 카드 내보내기",
+}
+_TYPE_KO = {"string": "글자여야", "integer": "정수여야", "object": "항목 묶음이어야", "array": "목록이어야", "boolean": "true 또는 false여야"}
+_PATTERN_KO = {
+    "user_id": "영어 소문자·숫자·_·-만 쓸 수 있고(첫 글자는 소문자나 숫자) 64자까지입니다",
+    "plugin_ref": "'이름@번호' 꼴이어야 합니다",
+    "material_key": "'재료 이름.변수 이름' 꼴이어야 합니다(예: emc.static_e)",
+}
+
+
+def _field(name: str) -> str:
+    ko = _FIELD_KO.get(name)
+    return f"{ko}({name})" if ko else name
+
+
+def _shown(value: object) -> str:
+    text = json.dumps(value, ensure_ascii=False, default=str)
+    return text if len(text) <= 60 else text[:57] + "…"
+
+
+def _schema_text(e: jsonschema.ValidationError) -> str:
+    """형식 검사 오류 하나를 쉬운 말로(jsonschema의 글은 영어다)."""
+    name = next((str(p) for p in reversed(e.absolute_path) if isinstance(p, str)), "")
+    what, want, got = _field(name) if name else "계획 파일", e.validator_value, e.instance
+    if e.validator == "required":
+        key = next((k for k in want if k not in got and f"'{k}'" in e.message), "")
+        return f"{_field(key)} 값이 없습니다"
+    if e.validator == "additionalProperties":
+        extra = sorted(str(k) for k in set(got) - set(e.schema.get("properties", ())))
+        return f"모르는 항목이 있습니다: {', '.join(extra)}"
+    if got == "":
+        return f"{what} 값이 비어 있습니다"
+    if e.validator == "minItems":
+        return f"{what} 값이 하나 이상 있어야 합니다"
+    if e.validator == "uniqueItems":
+        return f"{what} 값이 겹칩니다: {_shown(got)}"
+    if e.validator == "type":
+        return f"{what} 값은 {_TYPE_KO.get(str(want), f"{want} 꼴이어야")} 합니다(지금 {_shown(got)})"
+    if e.validator == "minimum":
+        return f"{what} 값은 {want} 이상이어야 합니다(지금 {_shown(got)})"
+    if e.validator == "maxLength":
+        return f"{what} 값은 {want}자까지입니다"
+    if e.validator == "const":
+        return f"{what} 값은 {_shown(want)}이어야 합니다(지금 {_shown(got)})"
+    if e.validator == "enum":
+        return f"{what} 값은 {', '.join(map(str, want))} 중 하나여야 합니다(지금 {_shown(got)})"
+    if e.validator == "pattern":
+        rule = next((ko for k, ko in _PATTERN_KO.items() if _validator().schema["$defs"][k]["pattern"] == want), "꼴이 다릅니다")
+        return f"{what} 값이 맞지 않습니다: {rule}(지금 {_shown(got)})"
+    if name == "lock_from":
+        return f"{what} 값은 '단계 ID.넘길 값 이름' 꼴이어야 합니다(지금 {_shown(got)})"
+    return f"{what} 값이 맞지 않습니다(지금 {_shown(got)})"
+
+
 def load_recipe_text(text: str, fmt: Literal["yaml", "json"]) -> RecipeSpec:
     try:
         data = yaml.safe_load(text) if fmt == "yaml" else json.loads(text)
@@ -81,9 +142,10 @@ def load_recipe_text(text: str, fmt: Literal["yaml", "json"]) -> RecipeSpec:
                        "3. 시험 데이터에서 케이스를 추가하거나 4. 단계 표의 케이스 열에 넣으세요.", issues)
     errors = sorted(_validator().iter_errors(data), key=lambda e: list(map(str, e.absolute_path)))
     if errors:
-        issues = tuple(Issue(ErrorCode.INVALID_INPUT, "/".join(map(str, e.absolute_path)) or "$", e.message)
+        issues = tuple(Issue(ErrorCode.INVALID_INPUT, "/".join(map(str, e.absolute_path)) or "$", _schema_text(e))
                        for e in errors)
-        raise _invalid(f"계획 파일 형식 오류 {len(issues)}건: {issues[0].path}: {issues[0].message}", issues)
+        where = "" if issues[0].path == "$" else f"{issues[0].path}: "
+        raise _invalid(f"계획 파일 형식 오류 {len(issues)}건: {where}{issues[0].message}", issues)
     stages = tuple(StageSpec(
         id=s["id"], test=s["test"], cases=tuple(s["cases"]), material_keys=tuple(s["material_keys"]),
         optimizer=OptimizerSpec(s["optimizer"]["id"], int(s["optimizer"]["max_evaluations"]),

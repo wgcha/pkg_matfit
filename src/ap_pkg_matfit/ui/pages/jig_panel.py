@@ -384,6 +384,10 @@ class JigTestPanel(TestPanelFrame):
         self.refresh_steps()
         self._refresh_diagram()
 
+    def sync_loads(self) -> None:
+        """다른 탭이 케이스 하중을 다시 계산해 저장했다: 하중 표만 다시 읽는다(고치고 있는 칸의 글은 그대로 둔다)."""
+        self.jig_editor.sync_cases(self._app.project_service.load().cases)
+
     def package_saved(self) -> tuple[str, ...]:
         self.refresh_steps()
         return ()                       # 확정본이 없어 재확정할 것도 없다
