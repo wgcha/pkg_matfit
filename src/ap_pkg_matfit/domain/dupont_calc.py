@@ -80,8 +80,7 @@ class _Tape:
             if self.points is None:
                 self.since = None
             return self.spring * gap
-        if gap > self.widest:
-            self.widest = gap
+        self.widest = max(self.widest, gap)
         if self.points is None:
             if self.since is None:
                 self.since = time - dt
@@ -91,7 +90,8 @@ class _Tape:
                 return self.spring * gap
             why = self.law.issue(self.thickness, used)
             if why:
-                raise MatfitError(ErrorCode.NUMERICAL_FAILURE, f"변형률 속도 {rate:.3g} /s에서 테이프 법칙이 성립하지 않습니다: {why}")
+                raise MatfitError(ErrorCode.NUMERICAL_FAILURE,
+                                  f"변형률 속도 {rate:.3g} /s에서 테이프 법칙이 성립하지 않습니다: {why}")
             self.points = self.law.points(self.thickness, used)
             self.rate, self.widest = rate, gap
         if self.break_time is not None:
@@ -134,8 +134,10 @@ def _time_step(case: ImpactCase, law: ModeLaw) -> float:
     return min(STEP_PART * 2.0 / fastest, law.points(case.tape_mm)[3] / (STEPS_TO_BREAK * case.velocity_mm_s))
 
 
-def _march(case: ImpactCase, law: ModeLaw, rated: bool, step: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, _Tape]:
-    """속도 Verlet. 결과 (변위 (4, 점), 속도 (4, 점), 힘 (접촉·창판 휨·테이프·땅, 점), 테이프). 간격은 `step` 이하로 고르게 나눈다."""
+def _march(case: ImpactCase, law: ModeLaw, rated: bool, step: float
+           ) -> tuple[np.ndarray, np.ndarray, np.ndarray, _Tape]:
+    """속도 Verlet. 결과 (변위 (4, 점), 속도 (4, 점), 힘 (접촉·창판 휨·테이프·땅, 점), 테이프). 간격은 `step` 이하로 고르게
+    나눈다."""
     count = math.ceil(case.end_time_s / step * (1.0 - 1e-12))
     if count > MAX_STEPS:
         raise MatfitError(ErrorCode.NUMERICAL_FAILURE, f"빠른 계산기의 계산 횟수가 {count:,}번으로 {MAX_STEPS:,}번을 넘습니다 — "
