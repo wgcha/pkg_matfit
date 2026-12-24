@@ -24,6 +24,7 @@ from ap_pkg_matfit.domain.geometry import (
     PackageSpec, is_tape, material_modes, package_test_issue, tape_material_of, validate_package, validate_setup,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
+from ap_pkg_matfit.domain.impact_record import from_first_load, record_notes
 from ap_pkg_matfit.domain.material_cards import (
     MaterialCardLink, check_card_id, check_material_key, effective_material_modes, link_of,
 )
@@ -213,6 +214,12 @@ def _test_kind(test_id: str) -> TestKind:
     if k is None:
         raise _invalid(f"알 수 없는 시험 종류: {test_id!r}", "test_id")
     return k
+
+
+def _impact_record(case: CaseSpec) -> bool:
+    """데이터를 충격 기록으로 정리하고 검사하는 시험인가(`domain/impact_record`)."""
+    kind = TEST_KINDS.get(case.test_id)
+    return kind is not None and kind.impact_record
 
 
 def _load_fixed(case: CaseSpec) -> bool:
@@ -412,6 +419,7 @@ class ProjectService:
         self.last_recipe_joins: tuple[tuple[str, tuple[str, ...]], ...] = ()
         self._retarget_profiles: object | None = None  # (files, old, new) → 바꾼 레시피 경로, bootstrap이 붙인다
         self.last_end_time_kept: tuple[str, ...] = ()   # 마지막 시험 레시피 연결에서 직접 정한 종료 시간을 지킨 케이스
+        self.last_data_notes: tuple[str, ...] = ()     # 마지막 표 등록에서 사용자가 고쳐야 할 데이터 문제(파일마다)
         self.last_load_gap = ""         # 마지막 데이터 등록에서 하중을 데이터에 맞추지 못한 이유(맞췄으면 빈 글)
         self.last_profile_retargets: tuple[str, ...] = ()
         self._cards: MaterialCardLibrary | None = None   # 전역 재료카드 라이브러리(단계 18), bootstrap이 붙인다
@@ -583,6 +591,11 @@ class ProjectService:
         for c in curves:
             if c.y_unit != U.FORCE:
                 raise MatfitError(ErrorCode.INVALID_INPUT, "힘 단위는 N이어야 한다")
+        starts: list[float] = []
+        if _impact_record(case) and curves[0].x_kind == AxisKind.TIME:
+            tidy = [from_first_load(c) for c in curves]
+            curves, starts = [c for c, _ in tidy], [s for _, s in tidy]
+            band_spec = replace(band_spec, n_points=max(band_spec.n_points, *(c.x.size for c in curves)))
         band = build_band(curves, band_spec)
         target = band.target_curve(band_spec.target)
         first = curves[0]
@@ -612,6 +625,8 @@ class ProjectService:
             "curves_sha256": sha256_bytes(curves_csv), "band_sha256": sha256_bytes(band_csv),
             "target_sha256": sha256_bytes(target_csv),
         }
+        if starts:                                    # 정리하기 전 기록에서 하중이 걸리기 시작한 시각
+            meta["first_load_s"] = starts
         if import_meta is not None:
             meta["import"] = to_jsonable(dict(import_meta))
         dataset_id = "ds-" + content_hash(meta)[:12]
@@ -1405,15 +1420,15 @@ class ProjectService:
 
     def preview_table(self, source: Path, mapping: curve_table.TableMapping | None = None,
                       case_id: str | None = None) -> curve_table.TablePreview:
-        prefer = "displacement"
+        prefer, impact = "displacement", False
         if case_id is not None:
             case = self.load().case(case_id)
             if case is None:
                 raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
             k = TEST_KINDS.match(case.test_id)
             if k is not None:
-                prefer = k.x_axis
-        return curve_table.preview(Path(source).read_bytes(), mapping, prefer)
+                prefer, impact = k.x_axis, k.impact_record
+        return curve_table.preview(Path(source).read_bytes(), mapping, prefer, impact)
 
     def import_table(self, sources: Sequence[Path], mapping: curve_table.TableMapping, case_id: str,
                      end_indices: Sequence[int | None] = (), band: BandSpec = BandSpec(),
@@ -1421,8 +1436,9 @@ class ProjectService:
         """시험 표 파일을 케이스 데이터셋으로 등록한다. append=True면 기존 반복 곡선 뒤에 덧붙인 새 데이터셋을,
         False면 새 파일만으로 된 데이터셋을 만들어 케이스에 연결한다(이전 데이터셋 파일은 지우지 않는다).
         복제로 다른 케이스의 데이터셋을 공유 중인 케이스는 append여도 새 파일만으로 된 데이터셋을 만든다.
-        등록한 뒤 하중(종료 시간·속도)을 데이터에 맞추지 못하면 등록은 그대로 끝내고 이유를 `last_load_gap`에 남긴다."""
-        self.last_load_gap = ""
+        등록한 뒤 하중(종료 시간·속도)을 데이터에 맞추지 못하면 등록은 그대로 끝내고 이유를 `last_load_gap`에 남긴다.
+        충격 기록(`TestKind.impact_record`)에서 사용자가 고쳐야 할 것은 `last_data_notes`에 남긴다."""
+        self.last_load_gap, self.last_data_notes = "", ()
         case = self.load().case(case_id)
         if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
@@ -1435,12 +1451,17 @@ class ProjectService:
         trims: list[curve_table.TrimInfo] = []
         encodings: list[str] = []
         delimiters: list[str] = []
+        impact = _impact_record(case)
         for i, src in enumerate(sources):
             data = Path(src).read_bytes()
             sha = sha256_bytes(data)
             sniff = curve_table.sniff_table(data)
             end = end_indices[i] if i < len(end_indices) else None
-            curve, trim = curve_table.build_curve(data, mapping, end, sha, f"r{i + 1:02d}")  # append면 아래서 재명명
+            # 이름(r01…)은 append면 아래서 다시 붙인다
+            curve, trim = curve_table.build_curve(data, mapping, end, sha, f"r{i + 1:02d}", sniff, impact)
+            if impact and curve.x_kind == AxisKind.TIME:
+                name = f"{Path(src).name}: " if len(sources) > 1 else ""
+                self.last_data_notes += tuple(name + n for n in record_notes(curve.x, curve.y))
             ref = self._files.write_bytes_atomic(f"inputs/raw/in-{sha[:12]}/{Path(src).name}", data,
                                                  kind="raw_curve")
             raw_refs.append(ref)

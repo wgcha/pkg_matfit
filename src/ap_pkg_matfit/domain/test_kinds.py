@@ -67,6 +67,7 @@ class TestKind:
     mass_scaling: bool = False                        # 케이스 하중 `dt2ms`(Time step, *CONTROL_TIMESTEP DT2MS)를 덱에 반영
     data_note: str = ""                               # 3번 데이터 등록 자리의 한 줄 안내(빈 글 = 안내 없음)
     rate_by_stage: bool = False                       # 앞 단계 확정값이 없는 피팅 단계는 "static"으로 푼다(stage_rate)
+    impact_record: bool = False                       # 데이터를 등록할 때 충격 기록으로 정리하고 검사한다(`domain/impact_record`), 점은 줄이지 않는다
     unseen_keys: tuple[str, ...] = ()                 # 이 시험의 곡선에 나타나지 않아 찾을 수 없는 재료 값(후보로 고르면 컴파일 오류)
     unseen_reason: str = ""                           # 그 까닭과 고치는 방법(사용자 글)
 
@@ -227,7 +228,9 @@ TAPE_IMPACT = TestKind(
     curve_label="테이프 F–t", fit_keys=(("coh_t0", "coh_g1c", "coh_t1", "coh_g1c_inf"), ()),
     objective="tape_impact_v1", gate_profile="tape_impact_qualification_v1", role_metric="peak_force",
     input_panel="tape_impact", recipe_link="tape_impact", mass_scaling=True, rate_by_stage=True,
-    data_note="첫 충격이 끝난 곳까지만 자른 하중–시간 곡선을 넣으세요. 창판이 떨어져 부딪힌 뒤의 하중은 빼세요",
+    data_note="첫 충격이 끝난 곳까지만 자른 하중–시간 곡선을 넣으세요. 창판이 떨어져 부딪힌 뒤의 하중은 빼세요. 때리기 전 하중이 0이 되게 "
+              "영점을 맞추고, 점 간격은 5 µs 이하(권장 1 µs)로 하세요. 때리기 전 구간은 남겨 두세요(시작점을 찾은 뒤 자동으로 뺍니다)",
+    impact_record=True,
     unseen_keys=("coh_s0", "coh_g2c", "coh_s1", "coh_g2c_inf"),
     unseen_reason="테이프를 두께 방향으로만 당기는 시험이라 전단 값은 찾을 수 없습니다 — 후보에서 빼세요(정적 전단 값은 테이프 "
                   "정적 시험의 ENF로 찾습니다)",

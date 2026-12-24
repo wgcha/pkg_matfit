@@ -25,6 +25,7 @@ _LOAD_KEYS = ("velocity", "mass", "end_time")
 _CHANNELS = ("contact_force", "impactor_displacement")
 _METRICS = ("peak_force", "impulse", "rise_time", "contact_time", "loading_slope")
 _SAMPLES = 1000  # 출력 샘플 수: sampling_dt = end_time / _SAMPLES
+_MAX_DT_S = 1.0e-6  # 출력 간격의 상한: 하중이 20 µs 만에 오르므로 오르는 동안 20점 이상이 되게
 
 
 class TapeImpact:
@@ -54,11 +55,12 @@ class TapeImpact:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"케이스 {case.case_id} 검사 실패", issues=tuple(issues))
         load = dict(case.load)
         end = float(load["end_time"])
+        dt = min(end / _SAMPLES, _MAX_DT_S)
         return TestSetup(
             test_id=self.test_ref, case_id=case.case_id, jig=JIG_PROFILES[case.jig_profile_id],
             load=LoadSpec("initial_velocity", float(load["velocity"]), end, impactor_mass_t=float(load["mass"]),
                           dt2ms_s=load_dt2ms(load)),
-            output_request=OutputRequest(tuple(ChannelRequest(n, end / _SAMPLES) for n in _CHANNELS)),
+            output_request=OutputRequest(tuple(ChannelRequest(n, dt) for n in _CHANNELS)),
             orientation=case.orientation, flexure=None,
         )
 

@@ -300,11 +300,14 @@ RECLASS_HEAD = "재료 종류 바꾸기 제안"
 def wider_limits(old: Family, new: Family) -> tuple[tuple[str, Pair, Pair | None], ...]:
     """분류를 `old` → `new`로 바꾸면 카탈로그 물리 한계가 넓어지는 파라미터 (이름, 지금 한계, 바뀐 한계 | None = 한계
     없음): 지금 계열에 한계가 있는 파라미터마다 바뀐 계열 한계가 어느 쪽이든 더 넓거나 그 파라미터가 없으면. 비 항목은
-    비의 대상이 같을 때만 비교한다(대상이 다르면 값의 뜻이 달라 견줄 수 없다)."""
+    비의 대상이 같을 때만 비교한다(대상이 다르면 값의 뜻이 달라 견줄 수 없다). 추정 항목(단계 22 §3.10)은 물리 한계가
+    없는 항목으로 본다."""
     out: list[tuple[str, Pair, Pair | None]] = []
     for e in old.params:
+        if e.estimate:
+            continue
         n = new.param(e.name)
-        if n is None:
+        if n is None or n.estimate:
             out.append((e.name, e.limit, None))
         elif n.ratio_to == e.ratio_to and (n.limit[0] < e.limit[0] or n.limit[1] > e.limit[1]):
             out.append((e.name, e.limit, n.limit))

@@ -245,3 +245,16 @@ def test_speed_levels_count_the_tape_speed_not_the_tip_speed():
     assert speed_levels([rate[4000.0], rate[6000.0]]) == 1 and speed_levels([rate[6000.0], rate[2000.0]]) == 2
     assert speed_levels(rate.values()) == 2                  # 1 m/s는 항복 전이라 세지 않는다
     assert speed_levels([None]) == 0
+
+
+@pytest.mark.parametrize(("noise", "zero"), [(0.01, 0.01), (0.02, 0.0)])
+def test_a_long_quiet_part_before_the_hit_does_not_hide_the_start(noise, zero):
+    """점 간격 1 µs, 때리기 전 50 ms인 10만 점 기록: 앞의 잡음이 최대의 5 %를 넘어도 시작점을 옳게 찾는다."""
+    case, t = hit(2000.0, tape_mm=0.1), np.arange(100_000) * 1.0e-6
+    curve = simulate(case, EXAMPLE, rated=True)
+    peak = float(curve.force.max())
+    y = np.interp(t - 0.05, curve.time, curve.force, left=0.0, right=0.0)
+    y += peak * (zero + np.random.default_rng(0).normal(0.0, noise, t.size))
+    assert (y[:49_000] > 0.05 * peak).any()
+    found = estimate(case, EXAMPLE, t, y, RATED)
+    assert ratios(found, EXAMPLE) == pytest.approx([1.0, 1.0], abs=0.05) and not found.reference_only

@@ -240,7 +240,8 @@ def _knowledge_rows(app: Any, m: Any) -> tuple[Any, dict[str, str], set[str]]:
         plain = not e.ratio_to
         out: dict[str, Any] = {
             "catalog_range": [float(e.range[0]), float(e.range[1])] if plain else None,
-            "catalog_limit": [float(e.limit[0]), float(e.limit[1])] if plain else None,
+            # 추정 항목(단계 22 §3.10)은 물리 한계가 없다: 범위는 문헌 어림이고 limit은 모델 입력 범위일 뿐
+            "catalog_limit": [float(e.limit[0]), float(e.limit[1])] if plain and not e.estimate else None,
             "catalog_src": list(dict.fromkeys((*e.src, *e.limit_src)))}
         if key in grades:
             out["grade"] = grades[key]
@@ -485,8 +486,8 @@ def _refuse_wider_limits(app: Any, m: Any, limits: Sequence[Mapping[str, Any]]) 
     for b in limits:
         k = str(b["key"])
         fid, e = _entry(app, m, k)
-        if e is None or e.ratio_to:
-            continue
+        if e is None or e.ratio_to or e.estimate:
+            continue                         # 추정 항목은 카탈로그 물리 한계가 없다(모델 범위는 컴파일이 막는다)
         lo, hi = float(e.limit[0]), float(e.limit[1])
         ulo, uhi = _num(b.get("lower")), _num(b.get("upper"))
         if (ulo is not None and ulo < lo) or (uhi is not None and uhi > hi):

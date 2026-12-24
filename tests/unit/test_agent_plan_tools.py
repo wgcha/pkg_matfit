@@ -257,7 +257,7 @@ def test_plan_validate_model_only_and_case_ids(proj):
 def test_plan_validate_compile_failure_is_valid_false(proj):
     fx, app = proj
     text = (fx.root / RECIPE_PATH).read_text(encoding="utf-8").replace("bend_a_rear", "bend_zz")
-    (fx.root / "recipes" / "broken.yaml").write_text(text, encoding="utf-8")
+    (fx.root / "recipes" / "broken.yaml").write_bytes(text.encode("utf-8"))   # Windows 텍스트 모드의 \r\n 변환 없이
     data = _ok(_ctx(app), "plan_validate", {"recipe_path": "recipes/broken.yaml"})
     assert not data["valid"] and data["issues"] and data["plan_hash"] is None and data["stages"] == []
     assert data["estimate"] is None and data["policy"] is None and data["flags"] == []

@@ -34,7 +34,13 @@ def _alive(pid: int) -> bool:
         os.kill(pid, 0)
     except OSError:
         return False
-    return True
+    # 죽었지만 아직 거둬지지 않은 좀비(Z)는 끝난 것으로 본다: 부모가 먼저 죽어 고아가 된 자식은 PID 1이 거두는데,
+    # 컨테이너처럼 PID 1이 자식을 거두지 않는 곳에서는 좀비로 남아 os.kill(pid, 0)이 계속 성공한다.
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return True
+    return stat[stat.rfind(")") + 2:][:1] not in ("Z", "X")
 
 
 def _setup(tmp_path, *flags: str, timeout: float = 60.0):

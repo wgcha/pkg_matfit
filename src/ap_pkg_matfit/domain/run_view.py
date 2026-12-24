@@ -395,4 +395,7 @@ def align_for_display(stage: Mapping[str, Any] | None, obs: "Observation | None"
         shift = None
     if shift is None:
         return AlignedCurve(xy, None, incomplete)
-    return AlignedCurve((np.asarray(xy[0], dtype=float) - shift, xy[1]), shift, incomplete)
+    x = np.asarray(xy[0], dtype=float) - shift
+    if obj.get("compare_range") == "observed" and x[-1] >= ob.x[-1]:     # 데이터가 있는 시간까지만 견준다: 해석은 충분히 길다
+        incomplete = False
+    return AlignedCurve((x, xy[1]), shift, incomplete)

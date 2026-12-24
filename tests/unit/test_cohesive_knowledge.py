@@ -32,8 +32,11 @@ def test_values_and_sources(fid, name, typical, rng, limit, src):
 
 
 def test_only_published_values_are_listed_and_notes_say_so():
-    have = {f.family_id: {p.name for p in f.params if p.name in COH_PARAMS} for f in CAT.families}
+    # 출처로 확인한 값(추정 아님)은 PSA·EDT뿐이다. 추정 항목(단계 22 §3.10)은 기재 양면테이프 계열에만 있다
+    have = {f.family_id: {p.name for p in f.params if p.name in COH_PARAMS and not p.estimate} for f in CAT.families}
     assert {k: v for k, v in have.items() if v} == {PSA: {"coh_t0", "coh_s0", "coh_g1c"}, EDT: {"coh_t0"}}
+    est = {f.family_id for f in CAT.families if any(p.estimate for p in f.params)}
+    assert est == {"polymer.carrier_tape"}
     psa = CAT.family(PSA)
     assert all(x in psa.param("coh_g1c").note for x in ("두께", "0.13 mm 0.27", "0.26 mm 1.0", "1.1 mm 2.0"))
     assert "2 /s" in psa.param("coh_t0").note and "coh_edot_t" in psa.param("coh_t0").note

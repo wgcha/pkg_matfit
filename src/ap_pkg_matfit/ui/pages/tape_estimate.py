@@ -12,8 +12,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QPaintEvent
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QLabel, QProgressBar, QPushButton, QScrollArea,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -50,6 +50,8 @@ def _digits(v: float) -> float:
 
 class TapeEstimateDialog(QDialog):
     """추정값 표와 메모. `show_result`가 오기 전에는 계산 중 표시만 보인다. `selected()` = 체크한 줄."""
+    # 창이 처음 그려진 뒤 한 번. 배경 계산은 이때 시작한다: 먼저 시작하면 계산 스레드와 GIL을 다퉈 창이 0.6초쯤 늦게 떴다
+    first_painted = Signal()
 
     def __init__(self, cases: Sequence[str], now: Mapping[str, float], problem: Callable[[str, float], str],
                  law_issue: Callable[[Mapping[str, float]], str], still_valid: Callable[[], bool],
@@ -116,6 +118,13 @@ class TapeEstimateDialog(QDialog):
         lay.addWidget(self.warn)
         lay.addWidget(self.buttons)
         self.table.itemChanged.connect(lambda _it: self._sync())
+        self._painted = False
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 (Qt 이름)
+        super().paintEvent(event)
+        if not self._painted:              # 첫 그림(자식 포함)이 끝난 뒤 한 번
+            self._painted = True
+            QTimer.singleShot(0, self, self.first_painted.emit)
 
     def _fit_height(self, rows: int) -> None:
         self.table.setFixedHeight(self.table.horizontalHeader().sizeHint().height() + max(rows, 3) * ROW_HEIGHT + 6)
@@ -242,7 +251,7 @@ class TapeEstimator(QObject):
                 return token, self._fit.estimate(cases, lambda: self._left(token)), ""
             except Exception as e:  # noqa: BLE001 - 이유를 창에 보인다
                 return token, None, _plain(e)
-        start_task(work, self._table, self._finished, self._crashed)
+        dlg.first_painted.connect(lambda: start_task(work, self._table, self._finished, self._crashed))
         try:
             self.run_dialog(dlg)
         finally:
