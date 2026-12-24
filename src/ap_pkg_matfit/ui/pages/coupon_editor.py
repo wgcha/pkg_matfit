@@ -2,9 +2,9 @@
 
 - 시편 종류 단추는 보이는 시편을 거를 뿐 저장된 시편의 종류를 바꾸지 않는다. 그 종류의 시편이 없으면 칸을 끈다.
 - 치수 칸은 두 벌이다: DCB·ENF(`coupon_fields`)와 듀폰 프레임(`frame_fields`, 계약 stage28-tape-impact §10). 테이프 두께와
-  테이프 재료 이름 칸은 함께 쓴다. 듀폰 지그 판과 구멍은 시험 조건이라 여기 없다.
+  테이프 재료 이름 칸은 함께 쓴다. 듀폰 지그 판과 구멍, ENF 돌출은 시험 조건이라 여기 없고 고치는 곳만 알린다(`JIG_NOTES`).
 - [새로 만들기]·[복사]·[삭제]는 바로 저장한다. 칸의 값과 재료 값은 페이지의 [시편 저장]이 저장한다.
-- 저장 안 한 편집이 있는지·버리기·저장하기는 재료 표를 가진 페이지가 정한다(`leave`·`unsaved`·`discard`).
+- 저장 안 한 편집이 있는지·버리기·저장하기는 재료 표를 가진 페이지가 정한다(`leave`·`unsaved`).
 - 재료 이름을 바꾸면 `materials_changed`로 (옛 이름, 새 이름)을 알린다. 이름이 비었거나 둘이 같으면 고치는 중으로 보고 알리지
   않는다.
 - 파일에 치수·재료 정보가 없는 시편(손상된 파일)은 어느 종류에서나 목록 끝에 보이고 지울 수만 있다.
@@ -29,7 +29,7 @@ from ap_pkg_matfit.domain.tape_frame import TapeFrame, new_frame
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.coupon_diagram import CouponDiagram
-from ap_pkg_matfit.ui.pages.model_editors import PKG_ID_TIP, _dspin, check_package_id, issue_summary
+from ap_pkg_matfit.ui.pages.model_editors import PKG_ID_TIP, _dspin, check_package_id, free_id, issue_summary
 from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH, ask, say
 from ap_pkg_matfit.ui.pkg_preview import STATE_TEXT
 from ap_pkg_matfit.ui.view_models import describe_error
@@ -39,7 +39,10 @@ KINDS: tuple[tuple[str, str, str], ...] = (          # (종류, 단추 글, 단�
     ("dcb", "DCB", "두 판을 벌리는 시험의 시편"), ("enf", "ENF", "굽혀서 미끄러뜨리는 시험의 시편"),
     (FRAME, "듀폰 프레임", "충격으로 테이프를 떼는 시험의 시편"))
 KIND_TEXT = {k: text for k, text, _note in KINDS}
-JIG_NOTE = "듀폰 지그 판과 구멍은 테이프 고속 탭의 지그·치수에서 고칩니다."
+JIG_NOTES = {                     # 종류 → 시편이 아니라 시험 조건이라 여기 없는 것을 어디서 고치는가
+    "enf": "ENF 돌출(받침 밖으로 나온 길이)은 테이프 정적 탭의 지그·치수에서 스팬과 시편 민 거리로 고칩니다.",
+    FRAME: "듀폰 지그 판과 구멍은 테이프 고속 탭의 지그·치수에서 고칩니다."}
+DELETE = "삭제"                   # `leave`에 넘기는 말: 다른 것으로 바꾸는 것이 아니라 지운다
 CHECK_MS = 150                    # 입력을 멈춘 뒤 검사 글을 바꾸기까지(고치는 도중의 0에 오류가 번쩍이지 않게)
 DIAGRAM_HEIGHT = 440              # 1280×720 첫 화면에 그림이 다 보이는 높이
 MAX_MM = 10000.0                  # 칸에 넣을 수 있는 가장 큰 값(저장된 값이 더 크면 그 값까지)
@@ -101,7 +104,7 @@ class CouponEditor(QWidget):
         # 페이지가 붙이는 것
         self.leave: Callable[[str], bool] = lambda _to: True  # 지금 편집을 떠나도 되는가(미저장이면 묻는다)
         self.unsaved: Callable[[], bool] = lambda: False
-        self.discard: Callable[[], None] = lambda: None
+        self.created: Callable[[str], str] = lambda _id: ""   # 새 시편을 저장했다. 반환 = 결과 글에 덧붙일 말
         self.confirm_delete: Callable[[str], bool] = lambda text: ask(self, "시편 삭제", text)
 
         # ---------------------------------------------------------- 시편 종류
@@ -208,11 +211,10 @@ class CouponEditor(QWidget):
                     grid.addWidget(self.shared_labels[key], row + 1, 2 + 2 * k, 1, 3)
             if form is not None:
                 self._forms[form] += made
-        jig_note = QLabel(JIG_NOTE)
-        jig_note.setWordWrap(True)
-        theme.muted(jig_note)
-        self._forms[True].append(jig_note)
-        grid.addWidget(jig_note, 2 * len(rows), 1, 1, 6)
+        self.jig_note = QLabel("")
+        self.jig_note.setWordWrap(True)
+        theme.muted(self.jig_note)
+        grid.addWidget(self.jig_note, 2 * len(rows), 1, 1, 6)
         grid.setColumnStretch(6, 1)
         self.note = QLabel("")                                # 단추 결과·입력 오류(빨강)·경고(노랑)
         self.note.setWordWrap(True)
@@ -329,6 +331,8 @@ class CouponEditor(QWidget):
         for frame, widgets in self._forms.items():
             for w in widgets:
                 w.setVisible(frame == self.is_frame)
+        self.jig_note.setText(JIG_NOTES.get(self.kind, ""))
+        self.jig_note.setVisible(self.kind in JIG_NOTES)
         self._arm_label.ensurePolished()                      # 종류를 바꿔도 칸이 옆으로 움직이지 않게(가장 긴 줄 이름)
         self._grid.setColumnMinimumWidth(0, self._arm_label.sizeHint().width())
         self.kind_note.setText(next(note for k, _t, note in KINDS if k == self.kind))
@@ -381,12 +385,19 @@ class CouponEditor(QWidget):
         self.warnings = tuple(i for i in coupon_issues(pkg.tape) if i.severity == "warning") if (
             pkg is not None and pkg.tape is not None) else ()
         for key, lab in self.shared_labels.items():
-            users = self._users.get(self.fields[key].text().strip(), ()) if pkg is not None and key in self.fields else ()
-            lab.setText(f"PKG {', '.join(users)}도 이 재료를 씁니다." if users else "")
+            users = self._shared_with(self.fields[key].text().strip()) if pkg is not None and key in self.fields else ""
+            lab.setText(f"{users}도 이 재료를 씁니다." if users else "")
             lab.setVisible(bool(users))
         self._sync_note()
         self.checked.emit()
         return pkg is not None and not self.errors
+
+    def _shared_with(self, material: str) -> str:
+        """그 재료를 함께 쓰는 PKG와 다른 시편("PKG pkg_a, 시편 dcb, enf", 없으면 "")."""
+        coupons = [i for i, c in self._coupons.items()
+                   if c is not None and i != self.coupon_id and material in (c.tape_material, c.arm_material)]
+        return ", ".join(f"{what} {', '.join(ids)}" for what, ids in (
+            ("PKG", self._users.get(material, ())), ("시편", coupons)) if ids)
 
     def _sync_note(self) -> None:
         text, tone = self._info
@@ -437,12 +448,7 @@ class CouponEditor(QWidget):
     # ================================================================ 만들기·복사·삭제(바로 저장)
     def _new_id(self, m: Any, base: str) -> str | None:
         """[새 ID] 칸(비우면 base, 있으면 base_2 …). 쓸 수 없으면(다른 시편·PKG가 쓰는 ID 포함) 이유를 보이고 None."""
-        new, n = self.new_id_edit.text().strip(), 2
-        if not new:
-            taken = {p.package_id for p in m.packages}
-            new = base
-            while new in taken:
-                new, n = f"{base}_{n}", n + 1
+        new = self.new_id_edit.text().strip() or free_id(base, {p.package_id for p in m.packages})
         why = check_package_id(new, {p.package_id for p in m.packages if is_tape(p)}, "시편")
         if not why:
             try:
@@ -462,23 +468,27 @@ class CouponEditor(QWidget):
             return None
         self.new_id_edit.clear()
         self._open[self.kind] = coupon_id
+        note = self.created(coupon_id)
         self.opened.emit()
-        self.tell(done, "success")
+        self.tell(f"{done}{note}", "success")
         return coupon_id
 
     def _made(self, taken: set[str]) -> TapeCoupon | Frame:
-        """지금 종류의 새 시편. taken = 재료카드가 연결된 재료 이름(물려받을 시편이 없을 때 피한다)."""
+        """지금 종류의 새 시편. taken = 재료카드가 연결된 재료 이름(새로 짓는 이름이 피한다). 듀폰 창판과 DCB·ENF 판은 서로 다른
+        금속이라 이름을 물려받지 않는다: 한쪽의 E를 고치면 다른 쪽도 말없이 바뀐다."""
         seen = [c for c in (self._coupons.get(self._last), *self._coupons.values()) if c is not None]
-        names = (seen[0].tape_material, seen[0].arm_material) if seen else (None, None)
+        tape = seen[0].tape_material if seen else None
+        taken = taken | {c.arm_material for c in seen if isinstance(c, Frame) != self.is_frame}
         if self.is_frame:
-            return Frame(*astuple(new_frame(*names, taken)))
+            return Frame(*astuple(new_frame(tape, None, taken)))
         like = next((c for c in seen if isinstance(c, TapeCoupon)), None)
-        coupon = new_coupon(self.kind, like, taken)
-        return coupon if like is not None or not seen else replace(coupon, tape_material=names[0], arm_material=names[1])
+        if like is not None or tape is None:
+            return new_coupon(self.kind, like, taken)
+        return replace(new_coupon(self.kind, None, taken | {tape}), tape_material=tape)
 
     def new_coupon(self) -> str | None:
         """[새로 만들기]: 그 종류의 처음 치수로 만들어 저장한다. 폭·두께·재료 이름은 마지막으로 연 시편을 이어받는다(듀폰 프레임과
-        DCB·ENF 사이에서는 재료 이름만)."""
+        DCB·ENF 사이에서는 테이프 재료 이름만)."""
         try:
             m = self._app.project_service.load()
         except Exception as e:  # noqa: BLE001
@@ -507,16 +517,16 @@ class CouponEditor(QWidget):
         return None if new is None else self._create(new, coupon, f"시편 복사: {src} → {new}(저장됨).")
 
     def delete_coupon(self) -> bool:
-        """[삭제]: 확인창 → 삭제. 케이스가 쓰는 시편이면 서비스가 거절한다."""
+        """[삭제]: 확인창 → 삭제. 케이스가 쓰는 시편이면 서비스가 거절한다. 저장 안 한 편집은 먼저 묻는다(재료 값은 시편을 지워도
+        남으므로 고친 값을 말없이 버리지 않는다)."""
         gone = self.coupon_id
-        if not gone or not self.confirm_delete(f"시편 '{gone}'을(를) 삭제할까요? 재료 값은 남습니다."):
+        if not gone or not self.leave(DELETE) or not self.confirm_delete(f"시편 '{gone}'을(를) 삭제할까요? 재료 값은 남습니다."):
             return False
         try:
             self._app.project_service.delete_package(gone)
         except Exception as e:  # noqa: BLE001 - 거절 이유를 그대로 보인다
             self.tell(describe_error(e), "danger")
             return False
-        self.discard()
         self._open.pop(self.kind, None)
         self.opened.emit()
         self.tell(f"시편 {gone}을(를) 삭제했습니다.", "success")
@@ -557,10 +567,10 @@ class CouponPreview(QWidget):
         c = editor.coupon()
         state = "error" if editor.errors else ("unsaved" if unsaved else "saved")
         self.status.setText(f"· {editor.coupon_id} · {STATE_TEXT[state]}" if c is not None else
-                            f"· {editor.coupon_id} · 정보 없음" if editor.coupon_id else "· 처음 치수")
+                            f"· {editor.coupon_id} · 정보 없음" if editor.coupon_id else f"· {STATE_TEXT['new']}")
         theme.set_tone(self.status, {"error": "danger", "unsaved": "warning"}.get(state, "") if c is not None else "")
         c = c or _first(editor.kind)
         self.diagram.set_values({key: getattr(c, key) for key in editor.fields})
 
 
-__all__ = ["CouponEditor", "CouponPreview", "FRAME", "KINDS"]
+__all__ = ["CouponEditor", "CouponPreview", "DELETE", "FRAME", "KINDS"]

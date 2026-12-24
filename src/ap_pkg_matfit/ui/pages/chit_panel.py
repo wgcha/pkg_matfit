@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout
                                QLabel, QListWidgetItem, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.method_fields import clash_note, merge_edits
-from ap_pkg_matfit.application.recipe_combos import check_method_id, combo_id
+from ap_pkg_matfit.application.recipe_combos import check_method_id
 from ap_pkg_matfit.application.rig_recipes import snapshot_dir
 from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
@@ -80,6 +80,7 @@ class ComboPreview:
 class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
     """소형충격(CHIT) 서브탭: 공통 틀(`TestPanelFrame`)을 시험기·위치 조건(타점)·지그·PCB·팁·하중·적용 PKG·조합 현황으로
     채운다(방법·조합 화면)."""
+    link_kind = KIND
 
     def __init__(self, app: AppLike, ctx: PanelContext | None = None, parent: QWidget | None = None) -> None:
         super().__init__(ctx.label if ctx is not None and ctx.label else "소형충격", DESCRIPTION, parent,
@@ -794,17 +795,6 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             return ""
         return mid
 
-    def _default_applies(self, method_id: str) -> tuple[str, ...]:
-        """새 방법의 적용 PKG = 조합 ID 규칙을 통과하는 프로젝트 PKG 전부(적층·가져온 모델)."""
-        out = []
-        for p in self._packages:
-            try:
-                combo_id(method_id, p.package_id)
-            except MatfitError:
-                continue
-            out.append(p.package_id)
-        return tuple(out)
-
     def new_method(self) -> str | None:
         """[새로 만들기]: 시험기 탭의 시험기, 위치 조건 탭의 하중 조건·방향, 프로젝트 PKG 전부(`new_method` → 저장)."""
         if self.svc is None or self.links is None:
@@ -824,7 +814,8 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             self.set_load(load, side)
             return None
         try:
-            m = self.svc.new_method(mid, rec.model.rig_id, load, side, applies_to=self._default_applies(mid))
+            m = self.svc.new_method(mid, rec.model.rig_id, load, side,
+                                    applies_to=self.valid_targets(mid, self._packages))
             self.links.save_method(KIND, m)
         except Exception as e:  # noqa: BLE001
             self.set_load(load, side)
@@ -1040,7 +1031,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         loose = {p: v for p, v in self.pending_links(mine).items() if p in applies}
         steps = km.combo_steps(method_id=self._method_id, dirty=dirty, issues=self._issues_by,
                                pkg_dirty=self._pkg_dirty(), applies=applies, previews=previews, keys=keys,
-                               statuses=mine, unlinked=loose)
+                               statuses=mine, unlinked=loose, design="" if self._packages else self.design_hint)
         for i, s in enumerate(steps):
             self.steps.set(i, s.state, s.text, s.detail)
         badge, detail = km.combo_badge(method_id=self._method_id, dirty=dirty, applies=applies, statuses=mine)
@@ -1085,7 +1076,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         if step == 0:
             self.show_tab("conditions")
         elif step == 1:
-            if self._pkg_dirty():
+            if not self._packages or self._pkg_dirty():
                 self.pkg_tab_requested.emit()
             else:
                 self.show_tab("applies")

@@ -93,6 +93,16 @@ def ask(parent: QWidget, title: str, text: str) -> bool:
                                 QMessageBox.No) == QMessageBox.Yes
 
 
+def ask_save(parent: QWidget, title: str, text: str) -> str:
+    """저장 안 한 편집을 어떻게 할지 묻는 창: "save" | "discard" | "cancel"(기본은 [취소])."""
+    box = QMessageBox(QMessageBox.Question, title, text,
+                      QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, parent)
+    for button, label in ((QMessageBox.Save, "저장"), (QMessageBox.Discard, "버림"), (QMessageBox.Cancel, "취소")):
+        box.button(button).setText(label)
+    box.setDefaultButton(QMessageBox.Cancel)
+    return {QMessageBox.Save: "save", QMessageBox.Discard: "discard"}.get(box.exec(), "cancel")
+
+
 @dataclass(frozen=True)
 class CheckRow:
     """메쉬 검사 표 한 행(항목/결과/값/기준/상세). name = 검사 키(실패 위치·고칠 칸 찾기용)."""

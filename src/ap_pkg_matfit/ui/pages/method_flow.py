@@ -40,7 +40,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QListWidgetItem
 
 from ap_pkg_matfit.application.method_fields import clash_note, merge_edits
-from ap_pkg_matfit.application.recipe_combos import check_method_id, combo_id, condition_key, condition_method
+from ap_pkg_matfit.application.recipe_combos import check_method_id, condition_key, condition_method
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
@@ -130,8 +130,8 @@ class MethodFlow:
         """[미리보기]·[시험 레시피 확정]에 앞선 저장이 값 오류로 막혔다(글은 상태 줄에 이미 있다). 고칠 칸을 알려 줄 수 있는 시험만."""
 
     def needs_design(self) -> bool:
-        """단계 ②를 누르면 대상 탭 대신 시편 설계 탭으로 보낼 것인가(기본 = 저장 안 한 편집이 있다)."""
-        return self._pkg_dirty()
+        """단계 ②를 누르면 대상 탭 대신 시편 설계 탭으로 보낼 것인가: 대상이 하나도 없거나 저장 안 한 편집이 있다."""
+        return not self._packages or self._pkg_dirty()
 
     # ================================================================ 화면 만들기
     def init_flow(self, ctx: PanelContext) -> None:
@@ -540,18 +540,6 @@ class MethodFlow:
             return None
         return mid
 
-    @staticmethod
-    def valid_targets(method_id: str, packages: Sequence[Any]) -> tuple[str, ...]:
-        """새 방법의 적용 대상: `packages` 중 조합 ID를 만들 수 있는 것."""
-        out = []
-        for p in packages:
-            try:
-                combo_id(method_id, p.package_id)
-            except MatfitError:
-                continue
-            out.append(p.package_id)
-        return tuple(out)
-
     def new_method(self) -> str | None:
         """[새로 만들기]: 그 시험의 기본값(`default_method`)."""
         if not self.tests or not self.flush("새 시험 레시피"):
@@ -623,7 +611,8 @@ class MethodFlow:
         loose = {p: v for p, v in self.pending_links(mine).items() if p in applies}
         steps = cm.combo_steps(method_id=self._method_id, dirty=dirty, issues=self._issues_by,
                                pkg_dirty=self._pkg_dirty(), applies=applies, previews=previews, keys=keys,
-                               statuses=mine, unlinked=loose, noun=self.noun)
+                               statuses=mine, unlinked=loose, noun=self.noun,
+                               design="" if self._packages else self.design_hint)
         for i, s in enumerate(steps):
             self.steps.set(i, s.state, s.text, s.detail)
         badge, detail = cm.combo_badge(method_id=self._method_id, dirty=dirty, applies=applies, statuses=mine)

@@ -103,7 +103,7 @@ tabs:
       ex: "'솔버'에 빨간 표시가 뜨면 솔버 실행 설정의 실행 파일 경로를 고치세요."
     - id: EnvPage.open_btn
       title: 프로젝트 열기
-      text: 다른 프로젝트 폴더를 엽니다. 예전 버전 프로젝트면 새 형식 복사본으로 변환하는 창이 뜹니다.
+      text: 다른 프로젝트 폴더를 엽니다. 저장하지 않은 편집이 있으면 먼저 저장할지 묻습니다. 예전 버전 프로젝트면 새 형식 복사본으로 변환하는 창이 뜹니다.
       ex: project.json이 들어 있는 폴더를 고르세요.
     - id: EnvPage.table
       title: 세부 문제
@@ -346,12 +346,12 @@ tabs:
     - id: ModelPage.pkg_new_id
       title: 새 PKG ID
       hide_own: true
-      text: 복사해서 만들 패키지의 이름입니다. 영문 소문자·숫자·_·-로 21자까지 쓸 수 있습니다.
+      text: 새로 만들거나 복사할 패키지의 이름입니다. 영문 소문자·숫자·_·-로 21자까지 쓸 수 있습니다. 새로 만들 때 비우면 자동으로 정합니다.
       ex: pkg_a_thin
     - id: ModelPage.pkg_copy_btn
-      title: PKG 복사
+      title: PKG 복사 · 새로 만들기
       hide_own: true
-      text: 지금 PKG(저장된 상태)를 새 ID로 복사합니다. 적층 PKG만 복사할 수 있습니다.
+      text: 지금 PKG(저장된 상태)를 새 ID로 복사합니다. 적층 PKG만 복사할 수 있습니다. PKG가 하나도 없으면 [새로 만들기]로 바뀌고, 두 층 PKG를 만들어 바로 저장합니다.
       ex: 몰드 두께만 다른 설계안을 만들 때
     - id: ModelPage.kind_combo
       title: PKG 만드는 방법
@@ -427,7 +427,7 @@ tabs:
       ex: 두꺼운 판 두 장의 끝을 위아래로 당기는 시험
     - id: CouponEditor.kind_buttons.enf
       title: ENF 시편
-      text: ENF(굽혀서 미끄러뜨리는 시험)에 쓰는 시편을 보입니다. 테이프가 옆으로 밀릴 때의 파괴에너지 II를 구하는 데 씁니다.
+      text: ENF(굽혀서 미끄러뜨리는 시험)에 쓰는 시편을 보입니다. 테이프가 옆으로 밀릴 때의 파괴에너지 II를 구하는 데 씁니다. 받침 밖으로 나온 길이(돌출)는 테이프 정적 탭의 지그·치수에서 고칩니다.
       ex: 시편을 두 점으로 받치고 가운데를 누르는 시험
     - id: CouponEditor.kind_buttons.dupont
       title: 듀폰 프레임 시편
@@ -445,7 +445,7 @@ tabs:
     - id: CouponEditor.new_btn
       title: 새로 만들기
       hide_own: true
-      text: 고른 종류의 시편을 만들어 바로 저장합니다. 폭·두께·재료 이름은 마지막으로 연 시편을 이어받습니다. 듀폰 프레임은 재료 이름만 이어받습니다.
+      text: 고른 종류의 시편을 만들어 바로 저장합니다. 폭·두께·재료 이름은 마지막으로 연 시편을 이어받습니다. 듀폰 프레임과 DCB·ENF 사이에서는 테이프 재료 이름만 이어받습니다.
       ex: DCB 시편을 만든 뒤 같은 테이프로 ENF 시편을 만들 때
     - id: CouponEditor.copy_btn
       title: 시편 복사
@@ -455,7 +455,7 @@ tabs:
     - id: CouponEditor.delete_btn
       title: 시편 삭제
       hide_own: true
-      text: 지금 시편을 지웁니다. 재료 값은 남습니다. 케이스가 쓰는 시편은 지울 수 없습니다.
+      text: 지금 시편을 지웁니다. 재료 값은 남습니다. 저장하지 않은 편집이 있으면 먼저 저장할지 묻습니다. 케이스가 쓰는 시편은 지울 수 없습니다.
       ex: 잘못 만든 시편을 정리할 때
     - id: CouponEditor.length_spin
       title: 시편 길이
@@ -475,7 +475,7 @@ tabs:
       ex: 3 mm
     - id: CouponEditor.arm_material_edit
       title: 판 재료 이름
-      text: 판의 재료 이름입니다. 아래 재료 물성 표의 줄 이름이 됩니다. PKG와 같은 이름을 쓰면 값도 함께 씁니다.
+      text: 판의 재료 이름입니다. 아래 재료 물성 표의 줄 이름이 됩니다. PKG나 다른 시편과 같은 이름을 쓰면 값도 함께 씁니다(함께 쓰는 곳은 칸 아래에 보입니다).
       ex: arm
     - id: CouponEditor.tape_thickness_spin
       title: 테이프 두께
@@ -511,7 +511,7 @@ tabs:
       ex: 3 mm
     - id: CouponEditor.panel_material_edit
       title: 창판 재료 이름
-      text: 창판의 재료 이름입니다. 아래 재료 물성 표의 줄 이름이 됩니다. PKG와 같은 이름을 쓰면 값도 함께 씁니다.
+      text: 창판의 재료 이름입니다. 아래 재료 물성 표의 줄 이름이 됩니다. PKG나 다른 시편과 같은 이름을 쓰면 값도 함께 씁니다(함께 쓰는 곳은 칸 아래에 보입니다).
       ex: panel
   - title: 재료 물성
     items:

@@ -10,7 +10,7 @@ recipe_link가 없거나 조합 API가 없는 시험(예: 시험용 인장)은 �
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -139,7 +139,11 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPane
         return BendMethod(method_id=method_id, test_id=tid, jig_profile_id=kind.default_jig if kind is not None else "",
                           jig_overrides=(), mesh_id=cm.DEFAULT_MESH_ID,
                           conditions=(BendMethodCondition("front", "front"),),
-                          applies_to=self.valid_targets(method_id, [p for p in self._packages if is_layered(p)]))
+                          applies_to=self.valid_targets(method_id, self._packages))
+
+    def valid_targets(self, method_id: str, packages: Sequence[Any]) -> tuple[str, ...]:
+        """적층 PKG만(가져온 모델은 사람이 켠다)."""
+        return super().valid_targets(method_id, [p for p in packages if is_layered(p)])
 
     def preview_builder(self, method: BendMethod) -> Callable[[Any, str], tuple[Any, dict[str, Any]]]:
         svc = self.svc

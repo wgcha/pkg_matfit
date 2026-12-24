@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from functools import partial
-from typing import Any
+from typing import Any, Callable
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
@@ -758,6 +758,12 @@ class StagePage(QWidget):
         self.picker.reload()
         self._saved_rel = rel
         return rel
+
+    def unsaved_edits(self) -> list[tuple[str, Callable[[], bool]]]:
+        """창을 떠날 때 물을 저장 안 한 단계 편집: (이름, 저장하기). 단계를 넣지 않은 새 계획은 저장할 것이 없다."""
+        if not self._dirty or (self._new_plan and not self.model.rows):
+            return []
+        return [(f"해석 계획 {self.target_path()}", lambda: self._save_recipe() is not None)]
 
     def save_and_validate(self) -> bool:
         """[저장]: 레시피 저장 → 자동 검증(결과는 버튼 옆 배지와 검사 카드). 계획 PKG는 연결 레시피 PKG로 맞춘다."""

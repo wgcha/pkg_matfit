@@ -233,7 +233,7 @@ def test_no_specimen_leads_to_the_design_tab(open_tab):
     mp.coupon_editor.new_btn.click()
     mp.sub_tabs.setCurrentIndex(mp.tab_index[KEY])
     assert [p.package_id for p in tp._packages] == ["dupont"] and not tp.make_frame_btn.isVisible()       # noqa: SLF001
-    assert _steps(tp)[1] == (TODO, "대상 시편 없음")
+    assert _steps(tp)[1] == (TODO, "통과 0/1") and tp.method().applies_to == ("dupont",)
 
 
 def test_no_rig_leads_to_the_rig_tab(open_tab, monkeypatch):

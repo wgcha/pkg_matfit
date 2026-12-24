@@ -163,6 +163,9 @@ def material_modes_in_use(m: "ProjectManifest") -> dict[str, set[str]]:
 def check_package_slot(old: PackageSpec | None, package: PackageSpec, *, allow_drop_blocks: bool = False) -> None:
     """`old`(그 ID로 저장된 PKG·시편, 없으면 None) 자리에 `package`를 저장할 수 없으면 INVALID_INPUT(`update_package`의 규칙).
     저장 전에 파일을 먼저 쓰는 쪽(`package_import`)은 쓰기 전에 부른다."""
+    if not package.package_id.strip():
+        what = "시편" if is_tape(package) else "PKG"
+        raise _invalid(f"{what} ID가 비어 있습니다 — ID를 정한 뒤 저장하세요", "package.package_id")
     if old is not None and is_tape(old) != is_tape(package):
         raise _invalid(f"{package.package_id}는 이미 {'테이프 시편이' if is_tape(old) else 'PKG가'} 쓰는 ID입니다 — "
                        "다른 ID를 쓰세요", "package.package_id")
@@ -875,11 +878,13 @@ class ProjectService:
             return tuple(e.issues) or (Issue(e.code, "case", e.message),)
         return tuple(validate_setup(pkg, setup))
 
-    def update_package(self, package: PackageSpec, *, allow_drop_blocks: bool = False) -> ProjectManifest:
+    def update_package(self, package: PackageSpec, *, allow_drop_blocks: bool = False,
+                       names_blank: bool = False) -> ProjectManifest:
         """PKG 저장(같은 ID면 교체). 블록 PKG를 블록 없이 덮는 것은 기본 거절이고 PKG 탭 편집기만
         `allow_drop_blocks=True`로 허용한다(블록 수를 1로 줄인 뒤 저장, 단계 16 PR C). 새 PKG ID는
         `MAX_NEW_PACKAGE_ID`자 이하(조합 ID 규칙, 단계 17) — 이미 있는 PKG는 그대로 허용. 테이프 시편(단계 27 T2-1)도
-        여기로 저장한다: 재료카드를 쓸 수 없는 재료 이름과, PKG와 테이프 시편이 서로의 ID를 덮는 저장은 거절한다."""
+        여기로 저장한다: 재료카드를 쓸 수 없는 재료 이름과, PKG와 테이프 시편이 서로의 ID를 덮는 저장은 거절한다. 빈 ID는
+        거절한다. `names_blank` = 예전에 ID 없이 저장된 PKG에 ID를 정하는 저장: 그 PKG를 대신하고 시편 연결도 옮긴다."""
         what = "시편" if is_tape(package) else "PKG"
         issues: list[Issue] = list(validate_package(package))
         try:
@@ -899,6 +904,12 @@ class ProjectService:
                     field = "tape" if lk.material == tape_material_of(package) else metal
                     raise _invalid(f"재료 {lk.material}에 재료카드가 연결돼 있습니다 — 다른 재료 이름을 쓰세요",
                                    f"package.{part}.{field}_material")
+            if names_blank and m.package("") is not None:
+                if old is not None:
+                    raise _invalid(f"이미 있는 PKG ID입니다: {package.package_id}", "package.package_id")
+                return replace(m, packages=tuple(p if p.package_id else package for p in m.packages),
+                               specimens=tuple(s if s.package_id else replace(s, package_id=package.package_id)
+                                               for s in m.specimens))
             if old is None:
                 return replace(m, packages=m.packages + (package,))
             return replace(m, packages=tuple(package if p.package_id == package.package_id else p
