@@ -522,6 +522,103 @@ sources:
     url: https://d-nb.info/1368127231/34
     note: '낙하탑(요약): Scotch Mounting 동적 파단 인장 1.18 MPa·전단 0.70 MPa(정적 전단 0.2 MPa). 인용한 아크릴 폼 자료:
       파단 응력 0.2 → 1.1 MPa(0.07 → 1883 /s)'
+  matweb_emc_overview:
+    kind: datasheet_range
+    title: 'Overview of materials for Epoxy Molding Compound (MatWeb data, lookpolymers.com)'
+    url: https://www.lookpolymers.com/polymer_Overview-of-materials-for-Epoxy-Molding-Compound.php
+    note: '등급별 업체 자료 요약: 압축 항복 6.89~350 MPa(21등급 평균 161), 인장 강도 13.8~300(평균 89.6), 굽힘 강도 35.5~400(평균
+      134), 굽힘 탄성률 2.41~32 GPa(평균 16.6). 반도체 봉지용이 아닌 등급도 섞여 있다'
+  elmahdy2022_rtm6:
+    kind: paper
+    title: Elmahdy et al. (2022) In-Depth Analysis of the High Strain Rate Compressive Behavior of RTM6 Epoxy Using
+      Digital Image Correlation. Polymers 14(9):1771
+    year: 2022
+    doi: 10.3390/polym14091771
+    url: https://pmc.ncbi.nlm.nih.gov/articles/PMC9105172
+    note: '순수 에폭시 압축 최대 항복(요약): 116.4·125.3·135.2 MPa(0.001·0.01·0.1 /s), 184.8·191.6·192.3 MPa(366·527·1018
+      /s). E 약 3.2 GPa·ν 0.32는 속도와 거의 무관. 시편 높이/지름 0.5, PTFE 윤활. Cowper-Symonds C·p는 이 값에 여기서 맞춤'
+  elmahdy2021_rtm6_silica:
+    kind: paper
+    title: Elmahdy et al. (2021) Effect of Strain Rate and Silica Filler Content on the Compressive Behavior of RTM6
+      Epoxy-Based Nanocomposites. Polymers 13(21):3735
+    year: 2021
+    doi: 10.3390/polym13213735
+    url: https://pmc.ncbi.nlm.nih.gov/articles/PMC8587845
+    note: '압축 항복(요약): 순수 136.4 → 212.3 MPa, 실리카 0.1~5 wt% 140~146 → 213~231 MPa(0.001 /s → 약 1000 /s). E 3.1~3.4
+      GPa'
+  liu2014_sac_jc:
+    kind: paper
+    title: Liu & Hsu (2014) Optimization of Johnson-Cook Constitutive Model for Lead-free Solder Using Genetic Algorithm
+      and Finite Element Simulations. CMC 40(3):165-178
+    year: 2014
+    doi: 10.3970/cmc.2014.040.165
+    url: https://file.techscience.com/files/cmc/2014/v40n3/cmc.2014.040.165.pdf
+    note: '표 3 Johnson-Cook A·B·C·n(A = 준정적 압축 항복): 홉킨슨 봉 SAC305 38·275·0.0713·0.710(Qin 2010), SAC307 43·773·0.015·0.76(Niu
+      2008), 볼 전단 0.5 m/s 맞춤 SAC305 145.5·321.6·0.011·0.419. 기준 변형률 속도는 적혀 있지 않다'
+  liang2008_sac_dynamic:
+    kind: paper
+    title: Liang et al. (2008) Characterization of dynamic behavior of Pb-free material 95.7Sn3.8Ag0.5Cu and its determination
+      of dynamic constitutive model parameters. EuroSimE 2008
+    year: 2008
+    doi: 10.1109/esime.2008.4525027
+    quote: the dynamic stress strength is nearly 4 times greater than the static
+    note: 초록만 확인. 홉킨슨 봉 압축
+  nist_wrought_al:
+    kind: handbook
+    title: Properties of Wrought Aluminum and Aluminum Alloys (handbook section, NIST Materials Data Repository copy)
+    url: https://materialsdata.nist.gov/bitstream/handle/11115/179/Properties%20of%20Wrought%20Aluminum.pdf?sequence=3
+    note: '밀도 2.70(1199)~2.84(2219) g/cm³. 압축 항복은 2011·2014·2618에서 인장 항복과 거의 같다. 압축 탄성률 2014 73.8, 2219 75.2 GPa,
+      2017은 인장보다 약 2% 크다'
+  makeitfrom_1100_o:
+    kind: handbook
+    title: 'MakeItFrom: 1100-O Aluminum (1100-O vs. 7075-O)'
+    url: https://www.makeitfrom.com/compare/1100-O-Aluminum/7075-O-Aluminum
+    quote: Elastic modulus 69 GPa; Poisson 0.33; Tensile yield 29 MPa; UTS 88 MPa; Elongation 32 %; Density 2.7 g/cm3
+  makeitfrom_6061_t6:
+    kind: handbook
+    title: 'MakeItFrom: 6061-T6 Aluminum'
+    url: https://www.makeitfrom.com/material-properties/6061-T6-Aluminum
+    quote: Elastic modulus 69 GPa; Poisson 0.33; Tensile yield 270 MPa; UTS 310 MPa; Elongation 10 %; Density 2.7
+      g/cm3
+  makeitfrom_7075_t6:
+    kind: handbook
+    title: 'MakeItFrom: 7075-T6 Aluminum'
+    url: https://www.makeitfrom.com/material-properties/7075-T6-Aluminum
+    quote: Elastic modulus 70 GPa; Poisson 0.32; Tensile yield 480 MPa; UTS 560 MPa; Elongation 7.9 %; Density 3.0
+      g/cm3
+  hsu2004_al6063:
+    kind: paper
+    title: Hsu & Jones (2004) Dynamic axial crushing of aluminium alloy 6063-T6 circular tubes. Latin American Journal
+      of Solids and Structures 1:277-296
+    year: 2004
+    url: https://lajss.org/index.php/LAJSS/article/view/51
+    quote: At yield, D = 9.390 x 10^10 s-1 and q = 9.55 ... much higher than the values of D = 6500 s-1 and q = 4
+      ... 6061T6 ... D = 1.288 x 10^6 s-1 and q = 4
+    note: 6063-T6 인장 0.0005~118 /s에서 0.2% 항복·인장 강도가 5%만 오름. 6500·4는 Jones, Structural Impact
+  makeitfrom_304:
+    kind: handbook
+    title: 'MakeItFrom: AISI 304 (S30400) Stainless Steel'
+    url: https://www.makeitfrom.com/material-properties/AISI-304-S30400-Stainless-Steel
+    quote: Elastic modulus 200 GPa; Poisson 0.28; Tensile yield 230 to 860 MPa; UTS 580 to 1180 MPa; Elongation 8.0
+      to 43 %; Density 7.8 g/cm3
+  azom_304:
+    kind: handbook
+    title: 'AZoM: Grade 304 Stainless Steel - Properties, Fabrication and Applications'
+    url: https://azom.com/article.aspx?ArticleID=2867
+    quote: Density 8.00 g/cm3; Modulus of elasticity 193 GPa; Proof stress (sheet) 230 Min MPa
+  guanyu_ss_design:
+    kind: handbook
+    title: 'Structural Design of Stainless Steel (tubingchina.com, EN 10088 tables)'
+    url: https://www.tubingchina.com/Structural-Design-of-Stainless-Steel.htm
+    quote: The modulus of elasticity ... is 200kN/mm2; Poissons ratio can be taken as 0.3; 304 (1.4301) density 7900
+      kg/m3
+  nordberg2004_ss_rate:
+    kind: handbook
+    title: Nordberg (2004) Note on the sensitivity of stainless steels to strain rate. AvestaPolarit Research Report
+      04.0-1
+    year: 2004
+    url: https://worldstainless.org/wp-content/uploads/2025/02/note-on-the-sensitivity-of-stainless-steels-to-strain-rate.pdf
+    note: '어닐링 304는 Cowper-Symonds D 100·q 10, 정적 응력 205 MPa(0.2%)·264 MPa(2.0%). 이중상 2304·2205는 D 100~900·q 3.6~4'
   rule_soft_incompressible:
     kind: rule
     title: '규칙: 연질(E < 100 MPa) 고분자는 거의 비압축, ν ≥ 0.45'
