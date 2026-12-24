@@ -704,7 +704,7 @@ _STAGE_ITEM = {
                           "description": "피팅 변수 쉼표 목록(예 \"emc.static_e, die.static_e\", fit_key_options)"},
         "cases": {"type": "string", "maxLength": 2000,
                   "description": "케이스 ID 쉼표 목록(생략·\"\" = 그 시험의 fit 케이스, 산포 대표 케이스 제외. 테이프 고속은 "
-                                 "lock_from이 없으면 가장 빠른 속도만)"},
+                                 "lock_from이 없으면 가장 빠른 속도만, 뒤 단계가 lock_from으로 받는 바탕이면 가장 느린 속도만)"},
         "max_evaluations": {"type": "integer", "minimum": 1, "maximum": MAX_EVALUATIONS,
                             "description": "최대 시도 횟수(생략 = max(12, 변수 수 × 10))"},
         "optimizer": {"type": "string", "maxLength": 80,

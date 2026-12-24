@@ -93,7 +93,7 @@ class StagePage(QWidget):
         self._dirty = False                 # 저장 안 된 편집
         self._saved_rel = ""                # 마지막으로 저장한 레시피 경로
         self._new_plan = False              # 이 화면에서 새로 만드는 계획(첫 저장 전): 저장 경로·ID·대상을 화면이 정한다
-        self._speed_removed: tuple[StageRow, ...] = ()      # 속도 고르기가 계획에서 뺀 단계(저장하거나 새로 불러올 때까지 되돌린다)
+        self._speed_removed: tuple[StageRow, ...] = ()      # 속도 고르기가 계획에서 뺀 단계(다른 계획을 열거나 새로 시작할 때까지 되돌린다)
 
         self.picker = RecipePicker(app.project_root)
         self.picker.setToolTip("계획 파일을 고르면 바로 불러옵니다.")
@@ -509,8 +509,6 @@ class StagePage(QWidget):
             known = {c.case_id for c in self._app.project_service.load().cases}
         except Exception:  # noqa: BLE001
             return
-        for r in self._speed_removed:
-            r.cases = tuple(c for c in r.cases if c in known)
         gone = sorted({c for r in self.model.rows for c in r.cases if c not in known})
         if not gone:
             return
@@ -533,7 +531,8 @@ class StagePage(QWidget):
             return
         self.model = StageModel.from_recipe(recipe)
         self._new_plan = False
-        self._speed_removed = ()
+        ids = {r.stage_id for r in self.model.rows}          # 같은 계획을 다시 읽었으면 표에 없는 것만 남긴다
+        self._speed_removed = tuple(r for r in self._speed_removed if rel == self.save_path.text().strip() and r.stage_id not in ids)
         self.save_path.setText(rel)
         bare = "stages" in recipe and len(recipe) == 1      # 머리말 없이 단계만 저장된 파일: 새 계획처럼 채운다
         if bare:
@@ -573,6 +572,7 @@ class StagePage(QWidget):
             self.save_path.setText(self._new_path())
         self.model.recipe = plan_head(plan_id(self.save_path.text()), "", self._project_default())
         self._new_plan = True
+        self._speed_removed = ()
         self.fill_profiles()
 
     def _new_path(self) -> str:
@@ -747,7 +747,6 @@ class StagePage(QWidget):
             self._show_verdict(describe_error(e), "저장 실패", "danger")
             return None
         self._dirty = False
-        self._speed_removed = ()
         if self._new_plan:                # 이제부터는 이 파일을 불러온 것과 같다
             self._new_plan = False
             self.save_path.setText(rel)
@@ -858,7 +857,7 @@ class StagePage(QWidget):
     def _new_row(self, test: str, cases: tuple[str, ...], keys: tuple[str, ...] = ()) -> StageRow:
         """새 단계. 피팅 변수를 넣으면 시도 횟수가 변수 수 × 10으로 따라간다."""
         obj, gate = _defaults(test)
-        return StageRow(stage_id=self.model.new_id(), test=test, cases=cases, material_keys=keys,
+        return StageRow(stage_id=self.model.new_id(r.stage_id for r in self._speed_removed), test=test, cases=cases, material_keys=keys,
                         max_evaluations=suggested_evaluations(len(keys)),
                         optimizer=ADAPTIVE_OPTIMIZER if self.adaptive_check.isChecked() else DEFAULT_OPTIMIZER,
                         objective=obj, gate_profile=gate)
@@ -892,7 +891,7 @@ class StagePage(QWidget):
         self.speed_note.setText(choice_note(now, test))
 
     def _speed_picked(self, i: int) -> None:
-        """고른 방식으로 단계 표를 바꾼다(저장 전). 계획에서 뺀 단계는 들고 있다가 속도 항까지를 다시 고르면 되돌린다."""
+        """고른 방식으로 단계 표를 바꾼다(저장 전). 계획에서 뺀 단계는 저장한 뒤에도 들고 있다가 속도 항까지를 다시 고르면 되돌린다."""
         self.sync_from_table()
         test, source_of = self._speed_test(), self._source_of()
         choice: SpeedChoice = self.speed_combo.itemData(i)

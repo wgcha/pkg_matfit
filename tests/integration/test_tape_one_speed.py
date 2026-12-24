@@ -131,6 +131,23 @@ def test_the_slow_stage_sets_the_reference_rate(one):
     assert speed_scope(plan) == ""
 
 
+def test_the_base_must_be_slower(one):
+    """바탕보다 빠르지 않은 케이스만으로는 속도 항을 찾을 수 없다(오류). 섞여 있으면 어느 속도인지 알린다(경고)."""
+    def plan(low, high):
+        write_impact_recipe(one.root, [stage_text("low", low, STATIC_KEYS, lock="static"),
+                                       stage_text("high", high, RATE_KEYS, lock_from="low.static")])
+    for low, high, have, under in ((["imp_b"], ["imp_a"], 2, 3), (["imp_b"], ["imp_b"], 3, 3)):
+        plan(low, high)
+        with pytest.raises(MatfitError) as e:
+            compiled(one.app)
+        (issue,) = e.value.issues
+        assert issue.path == "stages[1].cases" and issue.message.startswith(
+            f"단계 high의 속도({have} m/s)가 앞 단계 low의 속도({under} m/s)보다 빠르지 않아 속도에 따른 변화를 찾을 수 없습니다 — ")
+    plan(["imp_a"], ["imp_a", "imp_b"])
+    (told,) = [w for w in compiled(one.app)[1] if "빠르지 않습니다" in w]
+    assert told.startswith("단계 high의 케이스 가운데 2 m/s는 앞 단계 low의 속도(2 m/s)보다 빠르지 않습니다 — ")
+
+
 def test_repeats_of_the_slowest_speed_are_all_used(one):
     """정적 값이 비어 있으면(확정값과 견주는 `estimate_check`도 그렇다) 가장 느린 속도의 반복 케이스를 모두 쓴다."""
     slow, fast = dupont_fit_for(one.app).fit_cases(("imp_a", "imp_b"))

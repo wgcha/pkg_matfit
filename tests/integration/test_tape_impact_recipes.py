@@ -371,7 +371,7 @@ def test_fracture_energy_may_fall_with_speed(env):
     at = space.keys.index("tape.coh_g1c_inf")
     assert space.lower[at] <= 0.075 and space.upper[at] >= 0.3
     # 2 m/s·50 g(100 mJ)은 정적 단계의 G1C 0.3에는 모자라고(111.6 mJ) 속도 단계의 G1C_INF 0.15에는 충분하다
-    ((path, text),) = warnings
+    ((path, text),) = [w for w in warnings if w[0] != "stages[1].cases"]       # imp_a는 바탕과 같은 속도라 따로 알린다(단계 28 §9.1)
     assert path == "cases.imp_a.load.mass" and "고속" not in text
 
 
@@ -380,6 +380,7 @@ def test_the_load_is_checked_with_the_rate_of_the_stage(env):
     area = env.ps.load().package(FRAME_A).frame.area_mm2
     middle = 1.5 * 0.2 * area                                                  # G1C 0.15로는 충분하고 G1C_INF 0.25로는 모자란 에너지
     edit_load(env, "imp_a", velocity=2000.0, mass=2.0 * middle / 2000.0 ** 2)
+    edit_load(env, "imp_b", velocity=1000.0, mass=4.0 * middle / 1000.0 ** 2)  # 바탕은 더 느리고 에너지는 넉넉하다(단계 28 §9.1)
     low = stage_text("low", ["imp_b"], STATIC_KEYS, lock="low")
     assert compiled(env, stage_text("low", ["imp_a"], STATIC_KEYS))[1] == []
     ((path, text),) = compiled(env, low, stage_text("high", ["imp_a"], RATE_KEYS, lock_from="low.low"))[1]

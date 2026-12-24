@@ -25,7 +25,7 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from .recipe_combos import specimen_package
 from .recipe_compiler import stage_waves
-from .speed_plan import default_speed, fitting_cases, speed_groups
+from .speed_plan import base_speed, default_speed, fitting_cases, not_faster, speed_groups
 
 DEFAULT_OPTIMIZER = "lhs_search@1"
 ADAPTIVE_OPTIMIZER = "adaptive_lhs@3"      # @1·@2 레시피도 그대로 실행된다(재현·재개용)
@@ -68,6 +68,11 @@ class StageRow:
     lock_from: str = ""
     lock_confirmation: str = "auto"
     raw: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def auto_evaluations(self) -> bool:
+        """시도 횟수가 변수 수의 권장값 그대로인가(사람이 바꾸지 않았다고 본다)."""
+        return self.max_evaluations == suggested_evaluations(len(self.material_keys))
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> "StageRow":
@@ -146,8 +151,9 @@ class StageModel:
         self.rows.append(r)
         return len(self.rows) - 1
 
-    def new_id(self) -> str:
-        ids = {r.stage_id for r in self.rows}
+    def new_id(self, taken: Iterable[str] = ()) -> str:
+        """쓰지 않는 단계 ID. `taken` = 표에 없지만 되돌아올 수 있는 단계의 ID."""
+        ids = {*taken, *(r.stage_id for r in self.rows)}
         n = len(self.rows) + 1
         while f"stage{n}" in ids:
             n += 1
@@ -288,6 +294,30 @@ def fit_cases(manifest: Any, test_id: str, source_of: Callable[[str], str | None
     return tuple(c.case_id for c in fitting_cases(cases, test_id, source_of))
 
 
+def _draft_cases(manifest: Any, drafts: Sequence[StageDraft], i: int,
+                 source_of: Callable[[str], str | None] | None) -> tuple[str, ...]:
+    """초안 i의 케이스: 준 것, 비었으면 `fit_cases`. 속도 항까지의 두 단계가 같은 시험이면(`TestKind.rate_by_stage`) 뒤 단계가 확정값을
+    받는 바탕에는 가장 느린 속도를, 그 확정값을 받는 단계에는 바탕보다 빠른 속도만 넣는다."""
+    d, kind = drafts[i], TEST_KINDS.get(drafts[i].test)
+    if given := _keys_text(d.cases):
+        return given
+    cases = fit_cases(manifest, d.test, source_of, lock_from=d.lock_from)
+    if kind is None or not kind.rate_by_stage:
+        return cases
+    if not d.lock_from:
+        out = f"{d.stage_id}.{d.lock_output}"
+        linked = bool(d.lock_output) and any(x.test == d.test and x.lock_from == out for x in drafts[i + 1:])
+        base = base_speed(speed_groups(manifest.cases, d.test, source_of)) if linked else None
+        return cases if base is None else base.case_ids
+    at = next((k for k, x in enumerate(drafts[:i]) if x.test == d.test and f"{x.stage_id}.{x.lock_output}" == d.lock_from), None)
+    if at is None:
+        return cases
+    known, under = {c.case_id: c for c in manifest.cases}, _draft_cases(manifest, drafts, at, source_of)
+    slow, _all = not_faster([known[cid] for cid in cases], [known[cid] for cid in under if cid in known])
+    skip = {cid for g in slow for cid in g.case_ids}
+    return tuple(cid for cid in cases if cid not in skip) or cases         # 다 빠지면 컴파일 검사가 속도를 알린다
+
+
 def agent_recipe_id(recipe_id: str) -> str:
     """에이전트 레시피의 레시피 `id`(= 파일 이름 줄기): `agent_<recipe_id>`."""
     return f"{AGENT_RECIPE_PREFIX}{recipe_id}"
@@ -372,7 +402,7 @@ def draft_recipe(manifest: Any, drafts: Sequence[StageDraft], *, recipe_id: str,
                  ) -> tuple[dict[str, Any], list[tuple[int, str]]]:
     """에이전트 초안 레시피 dict와 문제 목록(비면 저장해도 된다).
 
-    ① 행 = `StageRow(test, cases or fit_cases, material_keys, max_evaluations or suggested_evaluations, optimizer or
+    ① 행 = `StageRow(test, cases or `_draft_cases`, material_keys, max_evaluations or suggested_evaluations, optimizer or
     (ADAPTIVE if adaptive else DEFAULT), objective·gate_profile = stage_defaults(test), gate_policy = "stop", …)`.
     ② `StageModel(머리, 행).to_recipe()`(GUI와 같은 `to_dict` 규칙). ③ 머리: `schema_version 1`, `id = agent_<recipe_id>`,
     `revision`(새 파일 1, 덮어쓰면 호출자가 기존 + 1), `created_by`, `seed`·`validation`·`project_inputs.material_model`·
@@ -385,7 +415,7 @@ def draft_recipe(manifest: Any, drafts: Sequence[StageDraft], *, recipe_id: str,
     rows: list[StageRow] = []
     for i, d in enumerate(drafts):
         keys = _keys_text(d.material_keys)
-        cases = _keys_text(d.cases) or fit_cases(manifest, d.test, source_of, lock_from=d.lock_from)
+        cases = _draft_cases(manifest, drafts, i, source_of)
         if TEST_KINDS.match(d.test) is None:
             issues.append((i, f"시험 {d.test}에 시험 종류 기본(목적함수·합격 기준)이 없습니다 — 등록된 시험 ID를 쓰세요."))
         if not cases:

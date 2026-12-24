@@ -45,6 +45,7 @@ from .recipe_links import (
     RECIPE_LINKS, CompileScope, LinkEnv, SnapshotKey, link_for, plan_link_snapshots, plan_order, snapshot_key,
 )
 from .registry import Registry
+from .speed_plan import not_faster, speeds_text
 from .speed_scope import one_speed_kinds, used_speeds
 from .tape_fit import LABELS as TAPE_LABELS
 from .tape_recipes import TapeRecipe
@@ -308,30 +309,50 @@ class RecipeCompiler:
                 out.append(own)
         return tuple(out)
 
-    def _with_plan_rates(self, recipe: RecipeSpec, materials: Sequence[str], warn: Callable[[str, str], None]) -> ProjectManifest:
+    def _with_plan_rates(self, recipe: RecipeSpec, materials: Sequence[str], bad: Callable[[str, str], None],
+                         warn: Callable[[str, str], None]) -> ProjectManifest:
         """이 계획이 쓰는 속도 값으로 바꾼 프로젝트(계약 stage28-tape-impact §9.1). 한 속도 계획이면 재료 표의 속도 값을 빼고, 같은 시험의
-        느린 단계가 넘긴 정적 값에 속도 항을 더하는 계획이면 기준 속도를 그 단계의 속도로 바꾼다. 다른 계획은 그대로."""
+        느린 단계가 넘긴 정적 값에 속도 항을 더하는 계획이면 기준 속도를 그 단계의 속도로 바꾼다(그 단계보다 빠르지 않은 케이스는
+        알린다). 다른 계획은 그대로."""
         base = self._project.baseline
         given = set(base.as_dict())
         if gone := [key for k in _one_speed(recipe) for name in k.rate_params for m in materials if (key := f"{m}.{name}") in given]:
             names = dict.fromkeys(TAPE_LABELS.get(k.partition(".")[2], k) for k in gone)
             warn("baseline", f"한 속도 카드라서 재료 표의 속도 값({', '.join(names)})은 쓰지 않습니다")
             base = ParameterSet(tuple((k, v) for k, v in base.values if k not in gone))
-        found: dict[str, float] = {}
         for st in recipe.stages:
-            kind, link = TEST_KINDS.get(st.test), link_for(st.test)
-            out = f"{st.id}.{dict(st.outputs).get('lock')}"
-            if kind is not None and kind.rate_by_stage and st.lock_from is None and link is not None \
-                    and any(o.test == st.test and o.lock_from == out for o in recipe.stages):
-                cases = [c for cid in st.cases if (c := self._project.case(cid)) is not None and c.test_id == st.test]
-                found.update(link.base_rates(LinkEnv(self._files, self._reg, self._project, self._link_services), cases))
-        old = base.as_dict()
-        if changed := {k: v for k, v in found.items() if old.get(k) != v}:
-            table = ", ".join(dict.fromkeys(f"{old[k]:g}" for k in changed if k in old))
-            warn("baseline", f"기준 속도를 저속 단계의 테이프 속도 {', '.join(dict.fromkeys(f'{v:g}' for v in changed.values()))} /s로 "
-                             "씁니다" + (f"(재료 표의 값 {table} /s 대신)" if table else ""))
-            base = base.merged(ParameterSet.of(changed))
+            kind, link, out = TEST_KINDS.get(st.test), link_for(st.test), f"{st.id}.{dict(st.outputs).get('lock')}"
+            rated = [(i, o) for i, o in enumerate(recipe.stages) if o.test == st.test and o.lock_from == out]
+            if kind is None or not kind.rate_by_stage or st.lock_from is not None or not rated:
+                continue
+            slow = self._stage_cases(st)
+            for i, o in rated:
+                self._check_faster(o, st, slow, f"stages[{i}].cases", bad, warn)
+            found = {} if link is None else link.base_rates(LinkEnv(self._files, self._reg, self._project, self._link_services), slow)
+            old = base.as_dict()
+            if changed := {k: v for k, v in found.items() if old.get(k) != v}:
+                table = ", ".join(dict.fromkeys(f"{old[k]:g}" for k in changed if k in old))
+                warn("baseline", f"기준 속도를 저속 단계의 테이프 속도 {', '.join(dict.fromkeys(f'{v:g}' for v in changed.values()))} /s로 "
+                                 "씁니다" + (f"(재료 표의 값 {table} /s 대신)" if table else ""))
+                base = base.merged(ParameterSet.of(changed))
         return self._project if base is self._project.baseline else replace(self._project, baseline=base)
+
+    def _stage_cases(self, stage: StageSpec) -> list[CaseSpec]:
+        return [c for cid in stage.cases if (c := self._project.case(cid)) is not None and c.test_id == stage.test]
+
+    def _check_faster(self, stage: StageSpec, base: StageSpec, slow: Sequence[CaseSpec], path: str,
+                      bad: Callable[[str, str], None], warn: Callable[[str, str], None]) -> None:
+        """같은 시험의 앞 단계 `base`(케이스 `slow`)의 정적 값에 속도 항을 더하는 단계의 케이스가 그보다 빠른가."""
+        groups, every = not_faster(self._stage_cases(stage), slow)
+        if not groups:
+            return
+        have, under = speeds_text(groups), used_speeds(slow, base.test)
+        if every:
+            bad(path, f"단계 {stage.id}의 속도({have})가 앞 단계 {base.id}의 속도({under})보다 빠르지 않아 속도에 따른 변화를 찾을 수 "
+                      f"없습니다 — 속도 항까지를 다시 고르거나, 앞 단계 {base.id}에 가장 느린 속도의 케이스를 넣으세요")
+        else:
+            warn(path, f"단계 {stage.id}의 케이스 가운데 {have}는 앞 단계 {base.id}의 속도({under})보다 빠르지 않습니다 — 속도 항까지를 "
+                       f"다시 고르거나, 앞 단계 {base.id}에 가장 느린 속도의 케이스를 넣고 이 단계에는 더 빠른 케이스만 두세요")
 
     def compile(self, recipe: RecipeSpec, profile: ExecutionProfile, *, recipe_sha256: str,
                 mode: Literal["recipe", "model_only", "verify"] = "recipe",
@@ -377,7 +398,7 @@ class RecipeCompiler:
         mesh = lookup(lambda: self._catalog.mesh(pi.mesh), "project_inputs.mesh")
         targets = self._targets(package, recipe, case_ids)
         materials = sorted({la.material for p in targets for la in p.layers})
-        project = self._with_plan_rates(recipe, materials, warn)
+        project = self._with_plan_rates(recipe, materials, bad, warn)
         specs = {s.name: s for s in model.parameters()} if model else {}
         basis = _restrict(self._knowledge, materials)
         origin_of = project.origins()

@@ -2,6 +2,7 @@
 템플릿 `tape_static_fast`의 예시 값이다."""
 from __future__ import annotations
 
+import random
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -95,16 +96,29 @@ def test_the_combo_follows_the_table(app, make_window):
     assert page.speed_combo.currentText() == "한 속도 카드 · 2 m/s"
 
 
-def test_after_a_save_the_static_stage_is_made_again(app, make_window):
+def test_the_static_stage_comes_back_after_a_save(app, make_window):
+    _win, page = _loaded(make_window, app)
+    before = page.model.to_recipe()
+    _pick(page, "한 속도 카드 · 3 m/s")
+    assert "저장 전까지" not in page.message.text()
+    assert page.save_and_validate(), page.result_label.text()
+    page.cases_changed()                                                                # 3번 탭의 저장: 같은 계획을 다시 읽는다
+    _pick(page, "속도 항까지")
+    assert page.model.to_recipe() == before and page.model.rows[0].max_evaluations == 120
+    assert page.save_and_validate(), page.result_label.text()
+
+
+def test_another_plan_does_not_get_the_stage_back(app, make_window):
+    """다른 계획을 열거나 새 계획을 시작하면 빼 둔 단계를 버리고, 정적 데이터로 새 단계를 만든다."""
     _win, page = _loaded(make_window, app)
     _pick(page, "한 속도 카드 · 3 m/s")
+    page.save_path.setText("recipes/other.yaml")
     assert page.save_and_validate(), page.result_label.text()
+    page.picker.choose(PLAN)                                                            # 두 단계가 있는 원래 계획
+    page.picker.choose("recipes/other.yaml")
     _pick(page, "속도 항까지")
-    base, fast = page.model.rows
-    assert base.stage_id != "tape_fit" and (base.test, base.cases) == ("tape.static@1", ("dcb_1", "enf_1"))
-    assert set(base.material_keys) == {*STATIC_KEYS, "tape.coh_s0", "tape.coh_g2c"} and base.max_evaluations == 40
-    assert (fast.cases, fast.material_keys) == (("frame_2", "frame_3"), RATE_KEYS)
-    assert page.save_and_validate(), page.result_label.text()
+    base, _fast = page.model.rows
+    assert base.stage_id != "tape_fit" and (base.test, base.cases, base.max_evaluations) == ("tape.static@1", ("dcb_1", "enf_1"), 40)
 
 
 def test_without_static_data_the_slowest_speed_is_the_base(app, make_window):
@@ -119,6 +133,47 @@ def test_without_static_data_the_slowest_speed_is_the_base(app, make_window):
     assert (fast.cases, fast.material_keys, fast.lock_from) == (("frame_2", "frame_3"), RATE_KEYS, f"{base.stage_id}.{base.lock_output}")
     _pick(page, "한 속도 카드 · 3 m/s")
     assert page.model.to_recipe() == start
+
+
+def _speeds(app, row):
+    speed = {c.case_id: dict(c.load)["velocity"] for c in app.project_service.load().cases}
+    return [speed[c] for c in row.cases]
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_ids_stay_unique_and_the_base_is_the_slowest(app, make_window, seed):
+    """고르기·[+ 단계 추가]·삭제·이동·저장을 아무 순서로 해도. 짝수는 정적 데이터가 없는 프로젝트, 홀수는 있는 프로젝트다."""
+    if seed % 2 == 0:
+        _change_cases(app, lambda c: replace(c, dataset_id=None) if c.test_id == "tape.static@1" else replace(c, role="fit"))
+    _win, page = _loaded(make_window, app)
+    rng, done = random.Random(seed), []
+    for _ in range(25):
+        op = rng.choice(["one", "one", "rates", "rates", "add", "remove", "move", "save"])
+        done.append(op)
+        page.table.selectRow(rng.randrange(max(len(page.model.rows), 1)))
+        combo = page.speed_combo
+        if op == "add" or not page.speed_row.isVisible():
+            page.add_stage()
+        elif op == "remove" and len(page.model.rows) > 1:
+            page.remove_stage()
+        elif op == "move":
+            page.move_stage(rng.choice([-1, 1]))
+        elif op == "save":
+            page._save_recipe()                                                         # noqa: SLF001 - 검사(느리다) 없이 저장만
+        elif op in ("one", "rates"):
+            _pick(page, combo.itemText(combo.count() - 1 if op == "rates" else rng.randrange(combo.count() - 1)))
+        rows = page.model.rows
+        ids = [r.stage_id for r in (*rows, *page._speed_removed)]                       # noqa: SLF001
+        assert len(ids) == len(set(ids)), done
+        own = [r for r in rows if r.test == TAPE_IMPACT.test_id]
+        if op in ("one", "rates") and page.speed_row.isVisible():
+            assert not page.model.issues(), (done, page.model.issues())
+            assert len([r for r in own if not r.lock_from]) == (op == "one" or rows[0].test == TAPE_IMPACT.test_id), done
+        if page.speed_combo.currentText().startswith("속도 항까지"):
+            for r in own:
+                base = next((b for b in rows if r.lock_from == f"{b.stage_id}.{b.lock_output}"), None)
+                if base is not None and base.test == r.test:
+                    assert max(_speeds(app, base)) < min(_speeds(app, r)), done
 
 
 def test_empty_start_values_point_to_the_estimate(app, make_window):

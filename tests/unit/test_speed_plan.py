@@ -97,7 +97,8 @@ def test_the_first_estimate_follows_the_saved_plans():
     project = _project(DCB, *SPEEDS)
     choices = SP.speed_choices(project, FAST)
     one = {c: [_new_row(FAST, (c,), "static")] for c in ("f1", "f2")}
-    linked = [replace(_new_row(FAST, ("f2", "f3"), "dynamic"), lock_from="a.b")]
+    linked = [replace(one["f1"][0], lock_output="out"),
+              replace(_new_row(FAST, ("f2", "f3"), "dynamic"), lock_from="new_static.out")]
     mixed = [_new_row(FAST, ("f1", "f3"), "static")]
 
     def first(*plans, found=choices):
@@ -109,6 +110,60 @@ def test_the_first_estimate_follows_the_saved_plans():
     assert first(linked, one["f2"], found=alone) == "한 속도 카드 · 1 m/s"
 
 
+def test_a_stage_of_a_faster_speed_is_not_the_base():
+    """[+ 단계 추가] 뒤에 고르면 원래 단계(3 m/s)가 아니라 가장 느린 속도가 바탕이다."""
+    project = _project(*SPEEDS)
+    start = (replace(_new_row(FAST, ("f3",), "static"), stage_id="fast", max_evaluations=60), PB.StageRow("stage2", FAST, ("f3",)))
+    rows, held, note = _pick(start, project, SP.RATES)
+    assert [(r.stage_id, r.cases, r.max_evaluations) for r in rows] == [("fast", ("f1",), 60), ("stage2", ("f2", "f3"), 20)]
+    assert note == "가장 느린 속도 1 m/s의 단계를 앞에 두었습니다: fast" and held == ()
+    wrong = (rows[0], replace(rows[1], cases=("f1", "f2")))                                         # 바탕과 같은 속도가 섞였다
+    assert SP.current_choice(wrong, project, FAST) is None and _pick(wrong, project, SP.RATES)[0] == rows
+
+
+def test_only_the_base_comes_back():
+    """정적 단계를 되돌릴 때 확정값 없는 고속 단계는 함께 돌아오지 않는다."""
+    project = _project(DCB, *SPEEDS[1:])
+    static = replace(_new_row(STATIC, ("dcb",), "static"), stage_id="tape_fit", lock_output="out")
+    fast = replace(_new_row(FAST, ("f2", "f3"), "dynamic"), stage_id="fast", lock_from="tape_fit.out")
+    rows, held, _ = _pick((static, fast), project, "2 m/s")
+    rows, held, note = _pick((*rows, PB.StageRow("stage3", FAST, ("f3",))), project, "3 m/s", held)
+    assert note == "계획에서 뺀 단계: fast" and held == (static,)
+    rows, held, _ = _pick(rows, project, SP.RATES, held)
+    assert [r.stage_id for r in rows] == ["tape_fit", "stage3"] and held == ()
+
+
+def test_deleted_cases_do_not_come_back():
+    static = replace(_new_row(STATIC, ("dcb", "gone"), "static"), stage_id="tape_fit", max_evaluations=120)
+    start = (replace(_new_row(FAST, ("f3",), "static"), stage_id="fast"),)
+    back = _pick(start, _project(DCB, *SPEEDS), SP.RATES, (static,))[0]
+    assert (back[0].stage_id, back[0].cases, back[0].max_evaluations) == ("tape_fit", ("dcb",), 120)
+    made = _pick(start, _project(*SPEEDS), SP.RATES, (static,))[0]                                  # 남은 케이스가 없다
+    assert (made[0].stage_id, made[0].cases) == ("new_static", ("f1",))
+
+
+def test_a_lock_that_leads_nowhere_is_not_a_choice():
+    project = _project(*SPEEDS)
+    base = replace(_new_row(FAST, ("f1",), "static"), lock_output="out")
+    fast = replace(_new_row(FAST, ("f2", "f3"), "dynamic"), lock_from="new_static.out")
+    assert SP.current_choice((base, fast), project, FAST).key == SP.RATES
+    extra = replace(_new_row(FAST, ("f3",), "static"), stage_id="extra")
+    for rows in ((fast,), (fast, base), (replace(base, lock_output=""), fast), (base, fast, extra)):
+        assert SP.current_choice(rows, project, FAST) is None
+        out = _pick(rows, project, SP.RATES)[0]
+        assert [(r.stage_id, r.cases) for r in out] == [("new_static", ("f1",)), ("new_dynamic", ("f2", "f3"))]
+    recipe = PB.recipe_yaml(PB.StageModel({}, [base, fast]).to_recipe())                            # 저장된 계획도 같게 읽는다
+    (saved,), (broken,) = SP.saved_stages([recipe]), SP.saved_stages([recipe.replace("lock: out", "lock: other")])
+    assert SP.current_choice(saved, project, FAST).key == SP.RATES and SP.current_choice(broken, project, FAST) is None
+
+
+def test_evaluations_set_by_hand_stay():
+    project = _project(*SPEEDS)
+    for given, want in ((30, 30), (12, 20)):                                                        # 12 = 변수가 없을 때의 권장값(자동)
+        rows, _, _ = _pick((PB.StageRow("fast", FAST, ("f3",), max_evaluations=given),), project, "2 m/s")
+        assert rows[0].max_evaluations == want
+
+
 def test_the_static_stage_leaves_and_comes_back():
     project = _project(DCB, *SPEEDS[1:])
     static = replace(_new_row(STATIC, ("dcb",), "static"), stage_id="tape_fit", max_evaluations=120, lock_output="tape_properties")
@@ -118,7 +173,7 @@ def test_the_static_stage_leaves_and_comes_back():
     assert note.startswith("계획에서 뺀 정적 단계: tape_fit. ")
     rows, held, _ = _pick(rows, project, "3 m/s", held)                                            # 속도만 바꿔도 빼 둔 단계는 남는다
     assert _pick(rows, project, SP.RATES, held)[:2] == ((static, fast), ())
-    made, _, _ = _pick(rows, project, SP.RATES)                                                     # 저장한 뒤: 정적 데이터로 새로 만든다
+    made, _, _ = _pick(rows, project, SP.RATES)                                                     # 빼 둔 단계가 없으면 정적 데이터로 새로
     assert (made[0].test, made[0].cases) == (STATIC, ("dcb",)) and made[1].cases == ("f2", "f3")
 
 
