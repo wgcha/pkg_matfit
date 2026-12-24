@@ -12,8 +12,8 @@ from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode
 from ap_pkg_matfit.domain.geometry import (
     FRAME_ONLY_MSG, FRAME_UNSUPPORTED_MSG, IMPORTED_UNSUPPORTED_MSG, MIXED_PLAN_MSG, TAPE_ONLY_MSG,
-    TAPE_UNSUPPORTED_MSG, Layer, PackageSpec, frame_package, is_tape, material_modes, mixed_plan_text, package_height, package_test_issue,
-    tape_material_of, tape_package, validate_package,
+    TAPE_UNSUPPORTED_MSG, Layer, PackageSpec, frame_package, is_tape, material_modes, mixed_plan_text, package_height,
+    package_test_issue, tape_material_of, tape_package, validate_package,
 )
 from ap_pkg_matfit.domain.hashing import canonical_json
 from ap_pkg_matfit.domain.tape_coupon import default_coupon
