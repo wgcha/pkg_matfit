@@ -1,11 +1,15 @@
 """압축 시편(원기둥·직육면체·원뿔대)의 LS-DYNA 덱(계약 stage29-compression §6.2): 형상·평판·접촉을 담은 `model.k` 글,
 제어·출력·하중을 담은 `main.k` 글, 그리고 `deck.py`가 부르는 `build`.
 
-- 위아래 강체 평판 두 장이 시편을 누른다. 아래 평판은 고정, 위 평판은 z로만 움직이며 처방 속도 −v로 내려온다.
-- 하중 `punch_force` = 아래 평판 접촉(2)의 시편 쪽 z 반력 × +1(로드셀), 변위 `punch_displacement` = 위 평판 절점 하나의
-  nodout z × −1(`rigid_pid` = 위 평판: nodout이 없는 GPU 판독기는 rbdout으로 읽는다). rbdout은 ASCII로만 읽히므로 binout만
-  쓰는 MPP 실행을 위해 테이프 ENF 덱과 같이 nodout으로 읽는다.
-- 위 평판 밀도 = 케이스 하중 `mass` / 위 평판 부피(D15). 질량이 없으면 강 밀도.
+- 위아래 강체 평판 두 장이 시편을 누른다. 아래 평판은 고정, 위 평판은 z로만 움직인다. 하중 계획 종류(`CompressionLoad.kind`,
+  = `LoadSpec.kind`)가 위 평판 카드를 고른다: 처방 속도(준정적)면 −v로 계속 내려오고(`*BOUNDARY_PRESCRIBED_MOTION_RIGID`),
+  처음 속도(충격, §16.5)면 처방 운동 없이 `*INITIAL_VELOCITY_RIGID_BODY` vz = −v₀로 닿은 채 시작해 느려지다 되튄다.
+- 하중 = 아래 평판 접촉(2)의 시편 쪽 z 반력 × +1(로드셀·하중계), 변위 = 위 평판 절점 하나의 nodout z × −1(`rigid_pid` = 위
+  평판: nodout이 없는 GPU 판독기는 rbdout으로 읽는다). rbdout은 ASCII로만 읽히므로 binout만 쓰는 MPP 실행을 위해 테이프 ENF
+  덱과 같이 nodout으로 읽는다. 채널 이름은 준정적 `punch_force`·`punch_displacement`(F–δ), 충격 `contact_force`·
+  `impactor_displacement`(F–t와 되튐 전까지의 F–δ, CHIT와 같은 이름).
+- 위 평판 밀도 = 케이스 하중 `mass` / 위 평판 부피(D15). 질량이 없으면 강 밀도(충격은 질량이 필수라 늘 질량에서).
+- `model.k`는 두 방식이 같은 글이다(같은 시편·마찰·질량이면 실행 폴더에서 나눠 쓴다).
 - 시편 재료 카드는 `MaterialEncoder` 출력(`material.k`)을 `*INCLUDE` 한다. 재료 법칙이 서지 않는 값(접선계수 ≥ 탄성계수)은
   Mock과 같이 파일을 쓰기 전에 계산 실패(NUMERICAL_FAILURE)로 돌려준다.
 
@@ -22,7 +26,9 @@ import numpy as np
 
 from ap_pkg_matfit.application.ports import ChannelMap, DeckRef, OutputMapping, SimulationCase
 from ap_pkg_matfit.domain import units as U
-from ap_pkg_matfit.domain.compression_case import TSSFAC, CompressionLoad, laws_of, load_of, platen_density, require_valid
+from ap_pkg_matfit.domain.compression_case import (
+    INITIAL, TSSFAC, CompressionLoad, laws_of, load_of, platen_density, require_valid,
+)
 from ap_pkg_matfit.domain.compression_mesh import PART_IDS
 from ap_pkg_matfit.domain.compression_spec import CompressionAssembly
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -135,7 +141,8 @@ def _contact_lines(inp: CompressionDeckInput) -> list[str]:
 
 
 def model_text(inp: CompressionDeckInput) -> str:
-    """형상·파트·평판 재료·세트·접촉. 처방 운동·제어·출력은 `main.k`에 있어 같은 형상·질량끼리 나눠 쓸 수 있다."""
+    """형상·파트·평판 재료·세트·접촉. 위 평판 운동·제어·출력은 `main.k`에 있어 같은 형상·질량끼리(준정적·충격 사이에도) 나눠
+    쓸 수 있다."""
     _check(inp)
     _check_ids(inp.mesh)
     spec = inp.assembly.specimen
@@ -146,14 +153,28 @@ def model_text(inp: CompressionDeckInput) -> str:
     return "\n".join(out) + "\n"
 
 
+def _top_platen_lines(inp: CompressionDeckInput) -> list[str]:
+    """위 평판을 움직이는 카드. 처방 속도: 속도 곡선 + 처방 운동(−v로 계속). 처음 속도: 처음 속도 카드 하나(vz = −v₀)."""
+    end, v, pid = inp.load.end_time_s, inp.load.velocity_mm_s, PART_IDS["platen_top"]
+    if inp.load.kind == INITIAL:
+        return ["*INITIAL_VELOCITY_RIGID_BODY", _hdr(("pid", "vx", "vy", "vz", "vxr", "vyr", "vzr")),
+                _row((pid, 0.0, 0.0, -v, 0.0, 0.0, 0.0))]
+    return ["*DEFINE_CURVE", _hdr(("lcid", "sidr", "sfa", "sfo", "offa", "offo", "dattyp")),
+            _row((LCID_VELOCITY, 0, 1.0, 1.0, 0.0, 0.0, 0)), "$#" + "a1".rjust(18) + "o1".rjust(20),
+            _row((0.0, 1.0), 20), _row((end, 1.0), 20),
+            "*BOUNDARY_PRESCRIBED_MOTION_RIGID", _hdr(("pid", "dof", "vad", "lcid", "sf")),
+            _row((pid, 3, 0, LCID_VELOCITY, -v))]
+
+
 def main_text(inp: CompressionDeckInput, includes: Sequence[str]) -> str:
-    """제어·출력·속도 곡선·위 평판 처방 운동과 `*INCLUDE`(형상·재료 파일의 상대 경로)."""
+    """제어·출력·위 평판 운동(처방 속도 또는 처음 속도)과 `*INCLUDE`(형상·재료 파일의 상대 경로)."""
     _check(inp)
     spec = inp.assembly.specimen
     assert spec is not None
-    end, v = inp.load.end_time_s, inp.load.velocity_mm_s
+    end = inp.load.end_time_s
     every, output = end / HISTORY_ROWS, _hdr(("dt", "binary", "lcur", "ioopt"))
-    out = ["*KEYWORD", "*TITLE", f"matfit compression {spec.shape}", f"$# units: {U.REQUIRED_UNIT_SYSTEM}",
+    title = f"matfit compression {'impact ' if inp.load.kind == INITIAL else ''}{spec.shape}"
+    out = ["*KEYWORD", "*TITLE", title, f"$# units: {U.REQUIRED_UNIT_SYSTEM}",
            "*CONTROL_TERMINATION", _hdr(("endtim", "endcyc", "dtmin", "endeng", "endmas")), _row((end, 0, 0.0, 0.0, 0.0)),
            "*CONTROL_TIMESTEP", _hdr(("dtinit", "tssfac", "isdo", "tslimt", "dt2ms", "lctm", "erode", "ms1st")),
            _row((0.0, TSSFAC, 0, 0.0, float(inp.load.dt2ms_s or 0.0), 0, 0, 0)),
@@ -162,12 +183,7 @@ def main_text(inp: CompressionDeckInput, includes: Sequence[str]) -> str:
         out += [f"*DATABASE_{name}", output, _row((every, BINARY, 0, 1))]
     out += ["*DATABASE_HISTORY_NODE", _hdr(tuple(f"id{i}" for i in range(1, 9))), _row((track_node(inp),)),
             "*DATABASE_BINARY_D3PLOT", _hdr(("dt", "lcdt", "beam", "npltc", "psetid")),
-            _row((end / D3PLOT_STATES, 0, 0, 0, 0)),
-            "*DEFINE_CURVE", _hdr(("lcid", "sidr", "sfa", "sfo", "offa", "offo", "dattyp")),
-            _row((LCID_VELOCITY, 0, 1.0, 1.0, 0.0, 0.0, 0)), "$#" + "a1".rjust(18) + "o1".rjust(20),
-            _row((0.0, 1.0), 20), _row((end, 1.0), 20),
-            "*BOUNDARY_PRESCRIBED_MOTION_RIGID", _hdr(("pid", "dof", "vad", "lcid", "sf")),
-            _row((PART_IDS["platen_top"], 3, 0, LCID_VELOCITY, -v))]
+            _row((end / D3PLOT_STATES, 0, 0, 0, 0)), *_top_platen_lines(inp)]
     for path in includes:
         out += ["*INCLUDE", path]
     out.append("*END")
@@ -176,10 +192,19 @@ def main_text(inp: CompressionDeckInput, includes: Sequence[str]) -> str:
 
 
 def output_mapping(inp: CompressionDeckInput) -> OutputMapping:
-    """하중 `punch_force`(아래 평판 반력 N), 변위 `punch_displacement`(위 평판이 내려온 거리 mm) — 이름은 굽힘 시험과 같다."""
-    force = ChannelMap("punch_force", "rcforc", FORCE_CONTACT, "z", FORCE_SIGN)
-    moved = ChannelMap("punch_displacement", "nodout", track_node(inp), "z", DISP_SIGN, rigid_pid=PART_IDS["platen_top"])
-    return OutputMapping((force, moved), (("force_displacement", "punch_displacement", "punch_force"),))
+    """준정적: 하중 `punch_force`(아래 평판 반력 N), 변위 `punch_displacement`(위 평판이 내려온 거리 mm) — 이름은 굽힘 시험과
+    같다. 충격: 같은 자리·부호의 `contact_force`·`impactor_displacement`(CHIT와 같은 이름), 곡선 F–t와 F–δ(판독기는 변위가
+    늘어나는 구간만 읽어 되튐 전까지)."""
+    if inp.load.kind == INITIAL:
+        names = ("contact_force", "impactor_displacement")
+        curves: tuple[tuple[str, str, str], ...] = (("force_time", "time", names[0]),
+                                                     ("force_displacement", names[1], names[0]))
+    else:
+        names = ("punch_force", "punch_displacement")
+        curves = (("force_displacement", names[1], names[0]),)
+    force = ChannelMap(names[0], "rcforc", FORCE_CONTACT, "z", FORCE_SIGN)
+    moved = ChannelMap(names[1], "nodout", track_node(inp), "z", DISP_SIGN, rigid_pid=PART_IDS["platen_top"])
+    return OutputMapping((force, moved), curves)
 
 
 def meta_of(inp: CompressionDeckInput) -> dict[str, object]:
@@ -197,7 +222,7 @@ def deck_input(case: SimulationCase) -> CompressionDeckInput:
         raise MatfitError(ErrorCode.INVALID_INPUT, "압축 시험이 아닌 케이스입니다")
     load = case.setup.load
     return CompressionDeckInput(asm, case.mesh, case.card_context.mid_map,
-                                load_of(load.velocity_mm_s, load.end_time_s, load.impactor_mass_t, load.dt2ms_s))
+                                load_of(load.velocity_mm_s, load.end_time_s, load.impactor_mass_t, load.dt2ms_s, load.kind))
 
 
 def build(files, case: SimulationCase, bundle, request: OutputRequest, target: WorkspaceRef) -> DeckRef:

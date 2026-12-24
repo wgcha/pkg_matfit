@@ -524,7 +524,9 @@ class MockMaterialEncoder:  # MaterialEncoder
 
 
 def _mapping(kind: str) -> OutputMapping:
-    if kind in ("compact_impact", "chit_impact"):
+    """지그 종류의 설명서 x 축이 시간이면(소형충격·CHIT·충격 압축) 충격 채널과 F–t·F–δ, 아니면 굽힘 채널과 F–δ."""
+    described = TEST_KINDS.by_jig_kind(kind)
+    if described is not None and described.x_axis == "time":
         return OutputMapping(
             (ChannelMap("contact_force", "mock", 0, "z"), ChannelMap("impactor_displacement", "mock", 0, "z")),
             (("force_time", "time", "contact_force"),
@@ -697,22 +699,39 @@ class MockSolverProvider:  # SolverProvider
 
 def _compression_payload(case: SimulationCase, payload: dict) -> dict:
     """payload에 "compression" 키(조립 형상·하중·표본 수)를 더한다. 재료 값은 payload의 재료에서 읽는다.
-    실제 덱 작성기와 같이 덱을 쓰기 전에 재료 값이 성립하는지 본다(NUMERICAL_FAILURE)."""
-    from ap_pkg_matfit.domain.compression_case import SAMPLES, laws_of as c_law, load_of as c_load, require_valid as c_valid
+    실제 덱 작성기와 같이 덱을 쓰기 전에 재료 값이 성립하는지 본다(NUMERICAL_FAILURE). 하중 방식은 `LoadSpec.kind`를 그대로
+    옮긴다(준정적이면 기본값이라 payload에서 빠진다). 표본 수: 준정적 F–δ 101점, 충격 F–t 1,001점."""
+    from ap_pkg_matfit.domain.compression_case import (
+        IMPACT_SAMPLES, INITIAL, SAMPLES, laws_of as c_law, load_of as c_load, require_valid as c_valid,
+    )
     asm, load = case.geometry.compression, case.setup.load
     assert asm is not None
     c_valid(c_law(asm, _fields_by_material(payload)))
-    plan = c_load(load.velocity_mm_s, load.end_time_s, load.impactor_mass_t, load.dt2ms_s)
-    payload["compression"] = to_jsonable({"assembly": asm, "load": plan, "samples": SAMPLES})
+    plan = c_load(load.velocity_mm_s, load.end_time_s, load.impactor_mass_t, load.dt2ms_s, load.kind)
+    samples = IMPACT_SAMPLES if plan.kind == INITIAL else SAMPLES
+    payload["compression"] = to_jsonable({"assembly": asm, "load": plan, "samples": samples})
     return payload
 
 
 def _respond_compression(d: dict) -> SimulationResultPayload:
-    """원기둥·직육면체·원뿔대: 탄성 컴플라이언스 + 부피 일정 + 마찰 보정의 하중–변위(`compression_case.curve_of`)."""
-    from ap_pkg_matfit.domain.compression_case import CompressionLoad, curve_of as c_curve, laws_of as c_law
+    """원기둥·직육면체·원뿔대: 탄성 컴플라이언스 + 부피 일정 + 마찰 보정의 누름 저항. 준정적은 하중–변위(`curve_of`), 충격은
+    1자유도 적분(`impact_history`)을 종료 시간까지 등간격 시각으로 옮긴 하중–시간과 누름 구간(δ가 가장 클 때까지)의 하중–변위.
+    끝 = 케이스 종료 시간 그대로라 펄스가 잘리면 마지막 하중이 남는다(평가가 `sim_pulse_incomplete`를 단다)."""
+    from ap_pkg_matfit.domain.compression_case import (
+        INITIAL, CompressionLoad, curve_of as c_curve, impact_history as c_impact, laws_of as c_law,
+    )
     from ap_pkg_matfit.domain.compression_spec import CompressionAssembly
     c = d["compression"]
-    asm = decode(CompressionAssembly, c["assembly"])
-    delta, force = c_curve(asm, c_law(asm, _fields_by_material(d)), decode(CompressionLoad, c["load"]), int(c["samples"]))
+    asm, load = decode(CompressionAssembly, c["assembly"]), decode(CompressionLoad, c["load"])
+    law = c_law(asm, _fields_by_material(d))
+    if load.kind != INITIAL:
+        delta, force = c_curve(asm, law, load, int(c["samples"]))
+        return SimulationResultPayload(d["case"]["case_id"], (
+            ("force_displacement", "displacement", tuple(delta.tolist()), tuple(force.tolist())),))
+    hist = c_impact(asm, law, load, load.end_time_s)
+    t = np.linspace(0.0, load.end_time_s, int(c["samples"]))
+    force, moved = np.interp(t, hist.time, hist.force), np.interp(t, hist.time, hist.delta)
+    going = int(moved.argmax()) + 1                  # 위 평판이 되튀기 전까지(실제 결과 판독과 같다)
     return SimulationResultPayload(d["case"]["case_id"], (
-        ("force_displacement", "displacement", tuple(delta.tolist()), tuple(force.tolist())),))
+        ("force_displacement", "displacement", tuple(moved[:going].tolist()), tuple(force[:going].tolist())),
+        ("force_time", "time", tuple(t.tolist()), tuple(force.tolist()))))
