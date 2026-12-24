@@ -18,13 +18,13 @@ def test_parameter_table_and_roles():
     specs = {s.name: s for s in PlasticErosion().parameters()}
     assert list(specs) == ["rho", "nu", "static_e", "sigma_y", "etan", "dynamic_e", "tens_stress",
                            "tens_strain", "comp_pressure", "comp_strain", "swift_k", "swift_e0", "swift_n",
-                           "hs_sat", "hs_m", "hs_p", "hs_weight", "curve_eps_max", *COH_PARAMS]
+                           "hs_sat", "hs_m", "hs_p", "hs_weight", "curve_eps_max", *COH_PARAMS, "cs_c", "cs_p"]
     specs = {n: s for n, s in specs.items() if n not in COH_PARAMS}       # 점착 요소: test_cohesive_material
     assert {n for n, s in specs.items() if s.role == "fixed"} == {"rho", "nu", "curve_eps_max"}
     assert {n for n, s in specs.items() if s.role == "static"} == {
         "static_e", "sigma_y", "etan", "swift_k", "swift_e0", "swift_n", "hs_sat", "hs_m", "hs_p", "hs_weight"}
     assert {n for n, s in specs.items() if s.role == "dynamic"} == {
-        "dynamic_e", "tens_stress", "tens_strain", "comp_pressure", "comp_strain"}
+        "dynamic_e", "tens_stress", "tens_strain", "comp_pressure", "comp_strain", "cs_c", "cs_p"}
     assert {n for n, s in specs.items() if not s.optional} == {"rho", "nu", "static_e"}
     assert specs["rho"].unit == "t/mm^3" and specs["static_e"].unit == "MPa" and specs["nu"].unit == "-"
     assert (specs["nu"].lower, specs["nu"].upper) == (0.0, 0.49)

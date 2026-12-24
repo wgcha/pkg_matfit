@@ -33,6 +33,7 @@ PARAM_UNITS: Mapping[str, str] = MappingProxyType({
     "coh_edot_t": U.STRAIN_RATE, "coh_edot_s": U.STRAIN_RATE,
     "coh_g1c_inf": U.FRACTURE_ENERGY, "coh_g2c_inf": U.FRACTURE_ENERGY,
     "coh_edot_g1": U.STRAIN_RATE, "coh_edot_g2": U.STRAIN_RATE,
+    "cs_c": U.STRAIN_RATE, "cs_p": U.DIMENSIONLESS,
 })
 
 

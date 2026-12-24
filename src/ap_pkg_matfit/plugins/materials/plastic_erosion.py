@@ -4,6 +4,8 @@ Stage 1 탄소성(`*MAT_024`, `sigma_y`·경화식 계수 없으면 탄성 `*MAT
 경화는 이선형(`sigma_y`, `etan`) 또는 경화식 계수(Swift·Hockett-Sherby·가중 조합, `domain.hardening`) 중 하나.
 층별 재료 모드(`resolve(values, modes)`)로 재료마다 elastic/plastic/plastic_erosion을 강제할 수 있다.
 모드 cohesive(점착 테이프, `domain.cohesive`)는 `coh_*` 파라미터로 `*MAT_240` 필드를 만든다.
+선택 키 `cs_c`·`cs_p`(Cowper–Symonds 속도 항, 계약 stage29 §17)는 짝으로만 받고, 충격(dynamic)으로 푼 `*MAT_024` 재료에만
+필드 c·p로 싣는다(값이 없으면 필드도 없어 카드 C·P는 0.0 그대로).
 파라미터 키는 `<material>.<name>`이며 `parameters()`는 재료와 무관한 `name` 목록을 돌려준다.
 """
 from __future__ import annotations
@@ -15,7 +17,7 @@ from collections.abc import Mapping, Sequence
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED, COHESIVE
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.hardening import law_fields, law_from_params
+from ap_pkg_matfit.domain.hardening import RATE_FIELDS, RATE_KEYS, RATE_PAIR_MSG, law_fields, law_from_params
 from ap_pkg_matfit.domain.materials import MaterialProps, MaterialState, ParameterSet, ParameterSpec
 
 _KEY_RE = re.compile(r"^([a-z0-9_]+)\.([a-z0-9_]+)$")
@@ -86,6 +88,12 @@ _SPECS: tuple[ParameterSpec, ...] = (
                   description="G1C_INF 기준 변형률 속도 EDOT_G1"),
     ParameterSpec("coh_edot_g2", U.STRAIN_RATE, 1e-6, 1e7, None, "fixed", optional=True,
                   description="G2C_INF 기준 변형률 속도 EDOT_G2(비우면 EDOT_G1)", initial_from="coh_edot_g1"),
+    # 변형률 속도 항(Cowper–Symonds, `*MAT_024` 둘째 카드 C·P, 계약 stage29 §17). 끝에 두어 다른 키의 순서가 그대로다.
+    # 짝 규칙은 resolve가 본다. C > 0, p ≥ 0.5(p가 작을수록 배율이 속도에 대해 가팔라 덱이 불안정해지기 쉽다).
+    ParameterSpec("cs_c", U.STRAIN_RATE, 1e-2, 1e8, None, "dynamic", optional=True,
+                  description="속도 항 C: σ = σs·(1 + (ε̇/C)^(1/p)), *MAT_024 C"),
+    ParameterSpec("cs_p", U.DIMENSIONLESS, 0.5, 20.0, None, "dynamic", optional=True,
+                  description="속도 항 p(*MAT_024 P)"),
 )
 _BY_NAME = {s.name: s for s in _SPECS}
 # 침식 필드: 파라미터 → (해석 필드, 부호)
@@ -136,7 +144,9 @@ class PlasticErosion:
         elastic: `ro, pr, e`만(→ `*MAT_001`). plastic: `sigma_y` 필수, 침식 필드 제거(→ `*MAT_024`).
         plastic_erosion: `sigma_y` 필수, 침식 필드 유지. cohesive: `coh_*`로 점착 요소 필드(→ `*MAT_240`), 침식·경화
         키는 쓰지 않음, rate "static"이면 속도 항을 모두 끈다. card(원본 재료카드): 그 재료의 키는 검사하지 않고 결과
-        materials에서 뺀다(`MaterialState.raw_cards`로 붙인다). `parameters`는 입력 그대로(Lock 해시 불변)."""
+        materials에서 뺀다(`MaterialState.raw_cards`로 붙인다). `parameters`는 입력 그대로(Lock 해시 불변).
+        속도 항 `cs_c`·`cs_p`: 하나만 있으면 오류(경로 = 있는 키). rate가 "static"이 아니고 `*MAT_024` 카드(sigy 필드)인
+        재료에만 필드 c·p로 싣는다 — 탄성·점착 요소·준정적으로 푼 재료는 값이 있어도 쓰지 않는다."""
         issues: list[Issue] = []
 
         def bad(path: str, msg: str) -> None:
@@ -181,6 +191,9 @@ class PlasticErosion:
             missing_coh = _cohesive_errors(p) if mode == COHESIVE else []
             for name, msg in missing_coh:
                 bad(f"{mat}.{name}", msg)
+            rate_given = [n for n in RATE_KEYS if n in p]
+            if len(rate_given) == 1:
+                bad(f"{mat}.{rate_given[0]}", RATE_PAIR_MSG)
             fields: dict[str, float] = {}
             if "rho" in p:
                 fields["ro"] = p["rho"]
@@ -200,6 +213,8 @@ class PlasticErosion:
             elif mode != "elastic" and "sigma_y" in p:
                 fields["sigy"] = p["sigma_y"]
                 fields["etan"] = p.get("etan", 0.0)
+            if rate != "static" and "sigy" in fields and len(rate_given) == len(RATE_KEYS):
+                fields.update({field: p[name] for name, field in RATE_FIELDS})
             if mode in ("auto", "plastic_erosion"):
                 for name, field, sign in _EROSION:
                     if name in p and p[name] > 0:

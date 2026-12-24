@@ -19,6 +19,7 @@ import yaml
 from ap_pkg_matfit.agent.registry import dumps
 from ap_pkg_matfit.agent.spec import Mode
 from ap_pkg_matfit.bootstrap import build_knowledge, user_settings_dir
+from ap_pkg_matfit.domain.hardening import RATE_KEYS
 from ap_pkg_matfit.plugins.materials.plastic_erosion import _SPECS
 from tests.fixtures.agent_project import agent_world
 
@@ -97,10 +98,12 @@ def test_package_patch_rekey_to_same_family_key_is_allowed(tmp_path, monkeypatch
 # ---------------------------------------------------------------- material_knowledge: 크기·untrusted 분리
 
 def _big_family() -> dict:
+    """모델 파라미터로 만든 큰 사용자 참고값표. 속도 항 두 키(계약 stage29 §17)는 넣지 않는다: 수치 칸이 먼저 들어가고 남는 자리에
+    메모가 들어가는 규칙이라, 파라미터가 늘 때마다 메모가 하나도 남지 않는 크기가 되어 '잘렸다는 표시' 확인이 뜻을 잃는다."""
     params = {}
     for s in _SPECS if isinstance(_SPECS, (list, tuple)) else list(_SPECS.values()):
         lo, hi = float(s.lower), float(s.upper)
-        if not (math.isfinite(lo) and math.isfinite(hi)) or not lo < hi or s.role == "fixed":
+        if not (math.isfinite(lo) and math.isfinite(hi)) or not lo < hi or s.role == "fixed" or s.name in RATE_KEYS:
             continue
         span = hi - lo
         params[s.name] = {"typical": lo + 0.5 * span, "range": [lo + 0.4 * span, lo + 0.6 * span],

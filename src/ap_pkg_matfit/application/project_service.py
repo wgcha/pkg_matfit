@@ -24,6 +24,7 @@ from ap_pkg_matfit.domain.geometry import is_compression, is_specimen
 from ap_pkg_matfit.domain.geometry import (
     PackageSpec, is_tape, material_modes, package_test_issue, tape_material_of, validate_package, validate_setup,
 )
+from ap_pkg_matfit.domain.hardening import RATE_KEYS
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.impact_record import from_first_load, record_notes
 from ap_pkg_matfit.domain.material_cards import (
@@ -68,6 +69,8 @@ EROSION_PARAMS = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
 
 _SWIFT = ("swift_k", "swift_e0", "swift_n")
 _HS = ("hs_sat", "hs_m", "hs_p")
+# 속도 항(cs_c·cs_p, 계약 stage29 §17)은 `*MAT_024`에만 쓰인다: 항복 값이 없는 재료는 탄성 카드(`*MAT_001`)라 효과가 없다
+NO_YIELD_RATE = "항복 응력이 없는 재료는 탄성 카드라 속도 항이 쓰이지 않음(재료 값에 sigma_y나 경화식 계수를 넣으세요)"
 
 
 def law_key_conflict(name: str, mat: str, baseline: Mapping[str, float], mode: str) -> str:
@@ -81,6 +84,8 @@ def law_key_conflict(name: str, mat: str, baseline: Mapping[str, float], mode: s
         return "경화식 계수가 있는 재료는 etan을 쓸 수 없음(이선형 또는 경화 곡선 중 하나)"
     if name == "sigma_y" and sw and not hs:
         return "Swift 경화식 재료의 초기 항복은 K·ε0^n이라 sigma_y를 탐색할 수 없음"
+    if name in RATE_KEYS and mode != COHESIVE and not (sw or hs or f"{mat}.sigma_y" in baseline):
+        return NO_YIELD_RATE
     return ""
 
 
@@ -88,7 +93,8 @@ def fit_key_conflicts(model: object, baseline: ParameterSet, modes: Mapping[str,
                       probe: Mapping[str, float]) -> dict[str, str]:
     """탐색해도 소용없거나 실행에서 실패할 피팅 키 → 이유. 탐색 범위 계산과 무관한 판정 전용 검사다.
 
-    - plastic 모드 재료의 침식 키, 그 모드가 쓰지 않는 점착 요소 키(`uses_param`): 카드에 쓰이지 않는다(규칙 검사).
+    - plastic 모드 재료의 침식 키, 그 모드가 쓰지 않는 점착 요소 키(`uses_param`), 항복 값이 없는 재료의 속도 항 키:
+      카드에 쓰이지 않는다(규칙 검사).
     - 기준값에 후보 값(`probe`: 기준값 또는 범위 가운데)을 넣어 재료 모델로 한 번 해석해, 그 키 자체가 원인인
       오류(예: 경화식 재료의 sigma_y·etan)가 나면 그 메시지. 기준값만으로도 나는 오류는 키 탓으로 보지 않는다.
       `probe`에는 `keys` 밖의 함께 탐색할 키 값을 넣어도 된다(판정은 `keys`만)."""
@@ -100,6 +106,10 @@ def fit_key_conflicts(model: object, baseline: ParameterSet, modes: Mapping[str,
                       else "점착 요소(cohesive) 재료에만 쓰는 값")
         elif modes.get(mat) == "plastic" and name in EROSION_PARAMS:
             out[k] = "plastic 모드 재료는 침식 키가 카드에 쓰이지 않음(PKG 재료 모드를 plastic_erosion으로)"
+        elif name in RATE_KEYS and modes.get(mat) != "elastic":     # elastic 모드는 컴파일러가 따로 막는다
+            values = {**baseline.as_dict(), **probe}
+            if law_key_conflict(name, mat, values, modes.get(mat, "auto")) == NO_YIELD_RATE:
+                out[k] = NO_YIELD_RATE
     rest = [k for k in keys if k not in out and k in probe]
     resolve = getattr(model, "resolve", None)
     if resolve is None or not rest:
@@ -1241,8 +1251,8 @@ class ProjectService:
         """4번 피팅 키 목록: 시험 조합과 무관하게 항상 PKG 재료(적층 층·가져온 모델 연결) × 재료 모델의 모든 파라미터.
         재료 모델·재료 키를 바꾸면 바로 갱신된다. 이 단계(role = static|dynamic)에서 탐색할 수 없는 키는 빼지 않고
         `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드·plastic 모드 침식 키·경화식과 충돌). 점착 요소 `coh_*`는
-        cohesive 재료에만 낸다. 범위 = 탐색 범위 또는 모델 한계. `package_id`를 주면 그 패키지(레시피 패키지)의
-        재료만 후보로 낸다(다른 PKG 재료는 숨김). 주지 않으면 테이프 시편은 뺀다 — 같은 재료 이름을 쓰는 PKG의 모델이
+        cohesive 재료에만, 속도 항 `cs_c`·`cs_p`는 기준값에 그 재료의 값이 있을 때만 낸다. 범위 = 탐색 범위 또는
+        모델 한계. `package_id`를 주면 그 패키지(레시피 패키지)의 재료만 후보로 낸다(다른 PKG 재료는 숨김). 주지 않으면 테이프 시편은 뺀다 — 같은 재료 이름을 쓰는 PKG의 모델이
         점착 요소로 덮이지 않게."""
         m = self.load()
         specs = self.material_specs()
@@ -1270,6 +1280,8 @@ class ProjectService:
                 if not uses_param(modes.get(mat, "auto"), name):
                     continue            # 이 재료 모드에 없는 파라미터(점착 요소 `coh_*` 등)는 행으로도 내지 않는다
                 k = f"{mat}.{name}"
+                if name in RATE_KEYS and k not in base:
+                    continue            # 속도 항(계약 stage29 §17)은 재료 값이 있을 때만 낸다: 지금 화면·도구 목록 그대로
                 sr = spec.role  # type: ignore[attr-defined]
                 if mat in raw_names:
                     why = f"원본 카드 고정({raw_names[mat]})"

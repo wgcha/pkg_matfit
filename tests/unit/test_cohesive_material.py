@@ -50,7 +50,8 @@ def _paths(*a, **k) -> set[str]:
 # ---------------------------------------------------------------- 파라미터
 
 def test_parameter_table():
-    assert tuple(SPECS)[-len(COH_PARAMS):] == COH_PARAMS
+    # 점착 요소 키 뒤에는 속도 항 두 키(cs_c·cs_p, 계약 stage29 §17)만 온다
+    assert tuple(SPECS)[-len(COH_PARAMS) - 2:] == (*COH_PARAMS, "cs_c", "cs_p")
     assert all(SPECS[n].optional for n in COH_PARAMS)
     assert {n for n in COH_PARAMS if SPECS[n].role == "static"} == set(COH_REQUIRED)
     assert {n for n in COH_PARAMS if SPECS[n].role == "dynamic"} == {"coh_t1", "coh_s1", "coh_g1c_inf", "coh_g2c_inf"}
