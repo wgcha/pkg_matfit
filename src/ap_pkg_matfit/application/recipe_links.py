@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import mixed_plan_text, package_test_issue
+from ap_pkg_matfit.domain.geometry import is_compression, mixed_package_text
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
@@ -318,6 +319,8 @@ def _shared_package(project: "ProjectManifest", package_ids: Iterable[str]) -> t
     if len({material_names(p) for p in found}) <= 1:
         return (found[0].package_id if found else None), ""
     used = ", ".join(f"{p.package_id}({'·'.join(dict.fromkeys(material_names(p)))})" for p in found)
+    if all(is_compression(p) for p in found):
+        return None, f"단계의 시편들이 서로 다른 재료 이름을 씁니다: {used}. 시편 설계 탭에서 압축 시편의 재료 이름을 맞추세요"
     return None, (f"단계의 시편들이 서로 다른 재료 이름을 씁니다: {used}. 시편 설계 탭에서 판·테이프 재료 이름을 맞추세요")
 
 
@@ -342,6 +345,8 @@ def plan_package(env: LinkEnv, case_ids: Iterable[str]) -> PlanPackage:
             by.setdefault(pid, []).append(c.case_id)
             shareable = shareable and link.by_materials
     if mixed := mixed_plan_text(c.test_id for c in env.project.cases if c.case_id in want):
+        return PlanPackage(None, MappingProxyType({k: tuple(v) for k, v in by.items()}), mixed)
+    if mixed := mixed_package_text(p for p in env.project.packages if p.package_id in by):     # D13(단계 29)
         return PlanPackage(None, MappingProxyType({k: tuple(v) for k, v in by.items()}), mixed)
     if len(by) > 1 and shareable:
         first, message = _shared_package(env.project, by)

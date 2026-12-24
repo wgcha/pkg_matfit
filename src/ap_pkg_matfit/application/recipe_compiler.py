@@ -41,6 +41,7 @@ from .recipe_links import (
 )
 from .registry import Registry
 from .tape_recipes import TapeRecipe
+from .compression_recipes import CompressionRecipe
 
 VALIDATION_STAGE_ID = "validation"
 # 다단 블록 PKG를 받는 시험 레시피 연결 종류: 굽힘(bend, 단계 16 PR A)·CHIT 시험기(rig, 단계 16 PR B)
@@ -161,6 +162,8 @@ class RunPlan:
     knowledge: KnowledgeBasis | None = field(default=None, metadata={OMIT_DEFAULT: True})
     # 테이프 시험 레시피 연결("tape") 케이스의 확정본(단계 27c, recipe_hash 정렬). 없으면 해시에서 빠진다.
     tape_recipes: tuple[TapeRecipe, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    # 압축 시험 레시피 연결("compression") 케이스의 확정본(단계 29, recipe_hash 정렬). 없으면 해시에서 빠진다.
+    compression_recipes: tuple[CompressionRecipe, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
     def plan_hash(self) -> str:
         return content_hash(self)
