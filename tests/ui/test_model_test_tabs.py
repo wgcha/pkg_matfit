@@ -33,7 +33,8 @@ def test_infer_tests_from_cases_and_recipes(tmp_path):
 
 def test_template_decides_visible_tabs(tmp_path):
     expect = {"standard_2stage": ("bending", "impact"), "bending_3point": ("bending",),
-              "chit_impact": ("impact",), "tape_static": ("tape",), "tape_static_fast": ("tape", "tape_impact")}
+              "chit_impact": ("impact",), "tape_static": ("tape",), "tape_static_fast": ("tape", "tape_impact"),
+              "tape_fast": ("tape_impact",)}
     assert set(expect) == set(pt.TEMPLATE_IDS)
     for tid, tests in expect.items():
         assert _app(tmp_path, tid).project_service.project_tests() == tests, tid

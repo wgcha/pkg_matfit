@@ -13,11 +13,11 @@ CURVE_POINTS = ("0", "16", "32")
 
 _FLAGS_HELP = (
     "플래그: PLATEAU 개선 정체, NOT_CONVERGED 미수렴, "
-    "AT_BOUND:<변수> 최적값이 탐색 범위 끝, SEARCH_STOPPED 첫 해석 오차가 커서 탐색 중단(입력 확인), "
-    "뒤에 :<케이스>가 붙는 것(CURVE_TRUNCATED 해석 곡선이 짧음, POST_PEAK_MISMATCH 피크 뒤 곡선 불일치, "
-    "FAILURE_MISMATCH 파손 여부 불일치, METRIC_NOT_EVALUATED 지표 계산 못 함, TIME_SHIFT_LARGE 시작점 이동이 "
-    "큼, KINETIC_ENERGY_HIGH 하중이 너무 빠름), ESTIMATE_DIFFERS:<변수> 곡선에서 어림한 값과 다름"
-    "(테이프, notes), SINGLE_SPEED 한 속도 곡선만으로 맞춘 카드(속도 항 없음, notes), JOB_FAILURES:<코드>=<n> 해석 실패, FLAT_KEY_EST:<변수> 영향이 거의 없음(추정), "
+    "AT_BOUND:<변수> 최적값이 탐색 범위 끝, SEARCH_STOPPED 첫 오차가 커서 탐색 중단(입력 확인), "
+    ":<케이스>가 붙는 것(CURVE_TRUNCATED 해석 곡선이 짧음, POST_PEAK_MISMATCH 피크 뒤 불일치, "
+    "FAILURE_MISMATCH 파손 불일치, METRIC_NOT_EVALUATED 지표 계산 못 함, TIME_SHIFT_LARGE 시작점 이동이 "
+    "큼, KINETIC_ENERGY_HIGH 하중이 너무 빠름), ESTIMATE_DIFFERS:<변수> 어림값과 다름, "
+    "SINGLE_SPEED 한 속도 카드(테이프, notes), JOB_FAILURES:<코드>=<n> 해석 실패, FLAT_KEY_EST:<변수> 영향이 거의 없음, "
     "CORRELATED_KEYS_EST 효과가 겹치는 변수 쌍(추정), RANK_INVERSIONS=<n> 검증 순위 뒤바뀜, LOCK_PENDING 결과 확정 대기, "
     "PLAUSIBILITY_CAUTION·AT_PHYSICAL_LIMIT·PLAUSIBILITY_UNPHYSICAL·PLAUSIBILITY_UNCLASSIFIED 물리 타당성 주의·"
     "한계에 닿음·불가능·종류 미지정(plausibility_check).")

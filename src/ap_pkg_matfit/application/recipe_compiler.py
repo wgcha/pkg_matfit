@@ -312,12 +312,11 @@ class RecipeCompiler:
         """이 계획이 쓰는 속도 값으로 바꾼 프로젝트(계약 stage28-tape-impact §9.1). 한 속도 계획이면 재료 표의 속도 값을 빼고, 같은 시험의
         느린 단계가 넘긴 정적 값에 속도 항을 더하는 계획이면 기준 속도를 그 단계의 속도로 바꾼다. 다른 계획은 그대로."""
         base = self._project.baseline
-        kinds = _one_speed(recipe)
-        rates = {f"{m}.{name}" for k in kinds for name in k.rate_params for m in materials}
-        if gone := [k for k, _v in base.values if k in rates]:
+        given = set(base.as_dict())
+        if gone := [key for k in _one_speed(recipe) for name in k.rate_params for m in materials if (key := f"{m}.{name}") in given]:
             names = dict.fromkeys(TAPE_LABELS.get(k.partition(".")[2], k) for k in gone)
             warn("baseline", f"한 속도 카드라서 재료 표의 속도 값({', '.join(names)})은 쓰지 않습니다")
-            base = ParameterSet(tuple((k, v) for k, v in base.values if k not in rates))
+            base = ParameterSet(tuple((k, v) for k, v in base.values if k not in gone))
         found: dict[str, float] = {}
         for st in recipe.stages:
             kind, link = TEST_KINDS.get(st.test), link_for(st.test)

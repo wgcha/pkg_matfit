@@ -1,5 +1,5 @@
-"""프로젝트 템플릿 5종: 표준 2단계(정적 굽힘 → CHIT), 3점 굽힘, CHIT 충격(셋은 데이터셋이 없다), 테이프 정적, 테이프 정적 → 고속
-(둘은 예시 데이터까지).
+"""프로젝트 템플릿 6종: 표준 2단계(정적 굽힘 → CHIT), 3점 굽힘, CHIT 충격(셋은 데이터셋이 없다), 테이프 정적, 테이프 정적 → 고속,
+테이프 고속(셋은 예시 데이터까지).
 
 12-14 사용자 결정: 간이 소형 충격(`impact.compact@1`)을 템플릿에서 뺐다. 소형 충격 단독 템플릿은 없애고,
 표준 2단계의 충격 단계는 CHIT로 바꿨다. 시험 유형 자체는 남아 있어 예전 프로젝트는 그대로 열린다.
@@ -10,7 +10,8 @@ schema 2(단계 18 D3 §1.4): 굽힘 템플릿은 시험 레시피(방법) `bend
 
 테이프 정적(단계 27 T2-2 `tape_static`)은 두 시편의 시험 모델까지 확정하고 계산기로 만든 예시 곡선을 넣어, 만들자마자 실행할 수
 있다. 가상 데이터는 실제 솔버 프로필이 거절하므로 고른 프로필 대신 시험용 가상 솔버(`mock_test`)를 쓴다. 테이프 정적 → 고속(단계 28
-`tape_static_fast`)도 같고, 듀폰 프레임 시편과 고속 케이스 셋(하나는 검증 역할)이 더 있다."""
+`tape_static_fast`)도 같고, 듀폰 프레임 시편과 고속 케이스 셋(하나는 검증 역할)이 더 있다. 테이프 고속(`tape_fast`)은 프레임만 있고,
+속도가 다른 세 곡선 가운데 하나로 한 속도 카드를 맞추는 계획이다(§9.1, 속도 항까지로 바꿀 수 있다)."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -48,7 +49,7 @@ if TYPE_CHECKING:
     from .recipe_links import RecipeLinkService
     from .rig_service import RigService
 
-TEMPLATE_IDS = ("standard_2stage", "bending_3point", "chit_impact", "tape_static", "tape_static_fast")
+TEMPLATE_IDS = ("standard_2stage", "bending_3point", "chit_impact", "tape_static", "tape_static_fast", "tape_fast")
 
 _PACKAGE = PackageSpec("pkg_a", 14.0, 2.0, (Layer("die", 0.2, "die"), Layer("emc", 0.3, "emc")))
 _BASELINE = {
@@ -244,8 +245,9 @@ def _fill_tape(service: ProjectService, links: "RecipeLinkService", tpl: Project
     pkgs = {f"spec_{p.package_id}": p for p in tpl.packages}
     static = tuple(p.package_id for p in tpl.packages if p.tape is not None)
     fast = tuple(p.package_id for p in tpl.packages if p.frame is not None)
-    links.save_method(TAPE_LINK.kind, TapeMethod(TAPE_METHOD_ID, TapeStaticJig(), static))
-    _confirm(links, TAPE_LINK.kind, TAPE_METHOD_ID, static, tpl.template_id)
+    if static:
+        links.save_method(TAPE_LINK.kind, TapeMethod(TAPE_METHOD_ID, TapeStaticJig(), static))
+        _confirm(links, TAPE_LINK.kind, TAPE_METHOD_ID, static, tpl.template_id)
     if fast:
         impact = links.service(TAPE_IMPACT_LINK.kind)
         links.save_method(TAPE_IMPACT_LINK.kind, impact.new_method(FAST_METHOD_ID, STANDIN_RIG_ID, fast))  # type: ignore[union-attr]
@@ -297,11 +299,25 @@ _FAST_STAGE = """  - id: fast_fit
 """
 
 
-def _fast_case(cid: str) -> CaseSpec:
-    velocity, role = _FAST_CASES[cid]
-    load = tuple({**dict(TAPE_IMPACT.load_defaults), "velocity": velocity}.items())
+def _fast_case(cid: str, velocity: float, role: str, mass: float = dict(TAPE_IMPACT.load_defaults)["mass"]) -> CaseSpec:
+    load = tuple({**dict(TAPE_IMPACT.load_defaults), "velocity": velocity, "mass": mass}.items())
     return CaseSpec(cid, f"spec_{_FAST_FRAME}", TAPE_IMPACT.test_id, TAPE_IMPACT.default_jig, "front", None,
                     role, load, condition_id=FAST_METHOD_ID)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------- 테이프 고속만(단계 28 §9.1)
+
+# 예시 곡선을 만든 값은 `tape_static_fast`와 같다. 3 m/s에서 이 테이프의 강도는 약 5.0 MPa, 파괴 에너지는 0.25 N/mm다. 재료 표의
+# 속도 값은 비워 둔다: 한 속도 카드는 쓰지 않고, 속도 항까지로 바꾸면 컴파일러가 느린 단계의 속도를 기준 속도로 넣는다
+_ONE_SPEED_ANSWER = {**FAST_EXAMPLE_VALUES, "coh_edot_t": 2.0, "coh_edot_g1": 2.0}
+_ONE_SPEED_BASELINE = {**{k: v for k, v in _FAST_BASELINE.items()
+                          if not k.startswith("arm.") and k.partition(".")[2] not in TAPE_IMPACT.rate_params},
+                       "tape.coh_t0": 4.0, "tape.coh_g1c": 0.2}
+# 1 m/s는 처음 질량(50 g)으로 테이프가 떨어지지 않아 파괴 에너지를 정할 수 없다: 넉넉히 떨어지는 만큼(200 g) 올린다
+_ONE_SPEED_CASES = {"frame_1": (1000.0, "fit", 2.0e-4), "frame_2": (2000.0, "fit"), "frame_3": (3000.0, "fit")}
+_ONE_SPEED_CURVES = tuple((cid, 6.0e-4) for cid in _ONE_SPEED_CASES)
+_ONE_SPEED_STAGE = _FAST_STAGE.replace("[frame_2, frame_3]\n    lock_from: tape_fit.tape_properties", "[frame_3]").replace(
+    "[tape.coh_t1, tape.coh_g1c_inf]", "[tape.coh_t0, tape.coh_g1c]")
 
 
 def _build(profile: str) -> tuple[ProjectTemplate, ...]:
@@ -342,10 +358,19 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
             "데이터까지 갖춰 바로 실행할 수 있다. 예시 데이터라 실제 해석에는 측정 데이터로 바꾸세요. 솔버 실행 설정은 시험용 "
             "가상 솔버로 정해집니다.",
             fast[0], tuple(Specimen(f"spec_{p.package_id}", p.package_id) for p in fast),
-            (*(_tape_case(cid, pid) for cid, (pid, _) in zip(("dcb_1", "enf_1"), _FAST_COUPONS)), *map(_fast_case, _FAST_CASES)),
+            (*(_tape_case(cid, pid) for cid, (pid, _) in zip(("dcb_1", "enf_1"), _FAST_COUPONS)), *(_fast_case(cid, *of) for cid, of in _FAST_CASES.items())),
             ParameterSet.of(_FAST_BASELINE), _BOUNDS_ALL,
             _recipe("tape_static_fast", _FAST_STATIC_STAGE + _FAST_STAGE, TAPE_PROFILE, package=fast[0].package_id),
             packages=fast, curves=_FAST_CURVES, answer=_answer(FAST_EXAMPLE_VALUES), profile=TAPE_PROFILE),
+        ProjectTemplate(
+            "tape_fast", "테이프 고속 피팅(듀폰 프레임, 한 속도 카드)",
+            "듀폰 프레임의 3 m/s 충격 하중–시간 하나로 그 속도에서 쓸 테이프 값을 정한다. 1·2 m/s 곡선도 있어 4. 해석 계획에서 "
+            "속도 항까지로 바꿀 수 있다. 예시 데이터라 실제 해석에는 측정 데이터로 바꾸세요. 솔버 실행 설정은 시험용 가상 "
+            "솔버로 정해집니다.",
+            fast[-1], (Specimen(f"spec_{_FAST_FRAME}", _FAST_FRAME),),
+            tuple(_fast_case(cid, *of) for cid, of in _ONE_SPEED_CASES.items()), ParameterSet.of(_ONE_SPEED_BASELINE),
+            _BOUNDS_ALL, _recipe("tape_fast", _ONE_SPEED_STAGE, TAPE_PROFILE, package=_FAST_FRAME),
+            packages=fast[-1:], curves=_ONE_SPEED_CURVES, answer=_answer(_ONE_SPEED_ANSWER), profile=TAPE_PROFILE),
     )
 
 
@@ -362,7 +387,7 @@ def create_project(service: ProjectService, template_id: str, project_id: str, n
                    rig_source: Path | None = None, rigs: "RigService | None" = None) -> ProjectManifest:
     """템플릿 새 프로젝트(schema 2). 굽힘 케이스가 있는 템플릿은 방법 `bend_std`를 저장하고(확정 안 함), CHIT 템플릿
     (`standard_2stage`·`chit_impact`)은 표준 소형 충격 시험기를 가져와 방법 `chit_rear_comp`를 저장한 뒤 조합
-    `chit_rear_comp--pkg_pop`을 확정한다(CHIT 케이스 없음). 테이프 템플릿 둘은 방법 확정과 예시 데이터까지 넣고, 프로필은
+    `chit_rear_comp--pkg_pop`을 확정한다(CHIT 케이스 없음). 테이프 템플릿 셋은 방법 확정과 예시 데이터까지 넣고, 프로필은
     `ProjectTemplate.profile`(시험용 가상 솔버)로 정한다. 모든 템플릿에 `links`(RecipeLinkService)가 필요하다 — 없으면
     INVALID_STATE. `rigs`·`rig_source`를 안 주면 bootstrap이 ProjectService에 붙인 값(`attach_chit`)을 쓴다."""
     tpl = next((t for t in _build(profile) if t.template_id == template_id), None)
