@@ -18,8 +18,7 @@ from .scatter_service import representative_tag
 if TYPE_CHECKING:
     from ap_pkg_matfit.domain.specimens import CaseSpec
 
-    from .plan_builder import StageRow
-
+StageRow = Any                         # `plan_builder.StageRow`(그 모듈이 이 모듈을 쓰므로 가져오지 않는다)
 SAME_SPEED = 1.15                      # 묶음에서 가장 느린 것의 이 배까지는 같은 속도로 본다
 RATES = "rates"                        # `SpeedChoice.key`: 속도 항까지
 BASE_LOCK = "static_properties"        # 바탕 단계에 넘길 값 이름이 없을 때 채우는 이름
@@ -27,7 +26,7 @@ NEED_SPEEDS = "속도가 다른 시험 곡선이 2개 이상 있어야 고를 �
 
 SourceOf = Callable[[str], str | None]              # 보통 `ScatterService.source_of`
 # (시험, 케이스, 단계의 속도 구분) → 새 단계. 피팅 변수는 그 구분에서 찾을 수 있는 `TestKind.fit_keys`, 나머지는 시험 종류의 기본값이다
-NewRow = Callable[[str, tuple[str, ...], Literal["static", "dynamic"]], "StageRow"]
+NewRow = Callable[[str, tuple[str, ...], Literal["static", "dynamic"]], StageRow]
 
 
 @dataclass(frozen=True, slots=True)
