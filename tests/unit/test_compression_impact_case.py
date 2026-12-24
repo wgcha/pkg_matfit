@@ -1,11 +1,10 @@
 """충격 압축의 하중 계획·1자유도 식·검사(계약 stage29-compression §16.4): 탄성만이면 반정현, 충격량 = m(v₀ + v_되튐), 에너지
 균형, 마찰·질량·속도의 영향, 펄스 잘림, 많이 눌림(NUMERICAL_FAILURE), 결정성, 컴파일 검사 다섯 글, 하중 방식 칸, 그리고
-`resistance`로 나눈 준정적 곡선이 C1과 바이트까지 같음.
+`resistance`로 나눈 준정적 곡선이 C1과 같음(C1 기준값, 실수 상대 1e-9).
 
 값은 교과서 알루미늄(70 GPa, 0.33, 2.7 g/cm³)과 예시 항복 응력·접선계수, 위 평판 5 kg·5 m/s(낙하 높이 약 1.3 m)."""
 from __future__ import annotations
 
-import hashlib
 import math
 from dataclasses import replace
 
@@ -22,6 +21,7 @@ from ap_pkg_matfit.domain.compression_spec import (
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hardening import law_fields, law_from_params
 from ap_pkg_matfit.domain.hashing import to_jsonable
+from tests.fixtures.compression_c1 import assert_same, c1_reference
 
 FIELDS = {"e": 7.0e4, "pr": 0.33, "ro": 2.7e-9, "sigy": 250.0, "etan": 700.0}
 LAW = law_of(FIELDS)
@@ -202,19 +202,23 @@ def test_quasi_static_check_is_not_applied_to_impact():
 
 # ---------------------------------------------------------------- 준정적 곡선은 C1 그대로
 
-def test_quasi_static_curves_are_byte_identical_to_c1():
-    """`curve_of`를 `resistance`로 나눈 뒤에도 연산 순서가 같아 C1 곡선과 바이트까지 같다(C1 커밋에서 뜬 지문)."""
+def test_quasi_static_curves_match_c1():
+    """`curve_of`를 `resistance`로 나눈 뒤에도 C1 곡선과 같다. 같은 기계에서 `curve_of`와 `resistance`는 바이트까지 같고,
+    C1 코드로 만든 기준값(`tests/fixtures/compression_c1_reference.json`)과는 실수 상대 1e-9 안이다(log·pow 끝자리가
+    OS·numpy 판마다 달라 바이트 지문은 Windows에서 갈린다 — `tests/fixtures/compression_c1.py`)."""
     hard, _ = law_from_params({"swift_k": 400.0, "swift_e0": 0.01, "swift_n": 0.2})
-    laws = [law_of(FIELDS), law_of({"e": 7.0e4, "pr": 0.33, "ro": 2.7e-9, **law_fields(hard)})]
-    h = hashlib.sha256()
+    laws = {"linear": law_of(FIELDS), "swift": law_of({"e": 7.0e4, "pr": 0.33, "ro": 2.7e-9, **law_fields(hard)})}
+    want = c1_reference()["curves"]
+    got = []
     for spec in (CompressionSpecimen("cylinder", 10, 10), CompressionSpecimen("box", 15, length_mm=10, width_mm=8),
                  CompressionSpecimen("frustum", 10, 10, 8), CompressionSpecimen("frustum", 10, 6, 10)):
         for mu in (0.0, 0.1, 0.3):
             a = asm(spec, mu, 1.0)
-            for law in laws:
+            for name, law in laws.items():
                 for v, end in ((100.0, 0.005), (50.0, 0.1), (1000.0, 0.006)):
                     d, f = curve_of(a, law, load_of(v, end))
-                    h.update(d.tobytes())
-                    h.update(f.tobytes())
                     assert f.tobytes() == resistance(a, law, d).tobytes()
-    assert h.hexdigest() == "e2f16d73bdbfd4d750c852d258e51c12e2e7d890fa295fbe4157ea404e4557bd"
+                    got.append({"specimen": to_jsonable(spec), "friction": mu, "law": name, "velocity": v,
+                                "end_time": end, "displacement": d.tolist(), "force": f.tolist()})
+    assert len(got) == len(want) == 72
+    assert_same(got, want, "curves")

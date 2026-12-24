@@ -1,12 +1,11 @@
 """충격 압축의 솔버 연결(계약 stage29-compression §16.5·§16.6·§16.9·§16.12): LS-DYNA 덱 작성(확인 도구 충격 덱과 바이트까지 같음,
 준정적과 model.k 나눠 쓰기), 결과 판독(binout·ASCII의 F–t·F–δ, 조기 종료, GPU `c2_fz`·`rb3_dz`), 펄스 잘림 표시와 시작점 맞춤,
-Mock 1자유도(F–t 1,001점, 질량·속도가 크면 최대 하중↑), 평가 실행기, 확인 도구의 결과 비교, 준정적 Mock payload 바이트 불변.
+Mock 1자유도(F–t 1,001점, 질량·속도가 크면 최대 하중↑), 평가 실행기, 확인 도구의 결과 비교, 준정적 Mock payload 불변(C1 기준값).
 
 시험 종류와 확정본 없이 `Geometry(compression=…)`를 직접 만들어 부른다. LS-DYNA 결과는 Mock 1자유도 곡선으로 만든 합성이다.
 치수·재료 값은 교과서 예시값(알루미늄), 충격은 5 kg·5 m/s(계약 §16.2)."""
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import sys
 from pathlib import Path
@@ -34,9 +33,10 @@ from tests.fixtures.compression import (
     IMPACT_LOAD, TRIGGER_S, TRUTH, compression_case, compression_registered, compression_state, measured_impact,
     write_results,
 )
+from tests.fixtures.compression_c1 import assert_same, c1_reference
+from tests.fixtures.legacy_bend import rounded_mesh_digest
 
 V0, MASS, END = IMPACT_LOAD["velocity"], IMPACT_LOAD["mass"], IMPACT_LOAD["end_time"]
-STATIC_MOCK_PAYLOAD = "88521faed2f87332423f2c3255c54fcfcf622d0d80a4bc44266129e604ad556d"     # C1 커밋(c04cc5b)에서 뜬 값
 TRUE = compression_state(**{k.partition(".")[2]: v for k, v in TRUTH.items()})            # 가상 측정값을 만든 재료
 
 
@@ -249,16 +249,22 @@ def test_heavier_or_faster_platen_hits_harder(files):
     assert peaks["mass"] > peaks["base"] and peaks["speed"] > peaks["base"]
 
 
-def test_quasi_static_mock_payload_is_byte_identical_to_c1(files):
-    h = hashlib.sha256()
+def test_quasi_static_mock_payload_matches_c1(files):
+    """준정적 Mock payload(deck.json)가 C1 코드로 만든 기준값과 같다: 구조·키·글·정수는 그대로, 실수는 상대 1e-9
+    (`tests/fixtures/compression_c1.py`). `mesh_fingerprint`는 절점 좌표(cos·sin) 바이트의 sha256이라 OS·numpy 판마다
+    갈리므로, 케이스 메쉬의 지문인지와 그 메쉬가 C1과 같은지(좌표 1e-9 mm 반올림 + 정수 배열·세트 지문)로 나눠 본다."""
     cases = (compression_case(), compression_case(CompressionSpecimen("frustum", 10.0, 10.0, 8.0, material="al"),
                                                   CompressionJig(friction_static=0.2), velocity=50.0, mass=1e-3, dt2ms=-1e-7))
+    want = c1_reference()["mock_payloads"]
+    assert len(want) == len(cases)
     comps = mock(files)
-    for i, case in enumerate(cases):
+    for i, (case, ref) in enumerate(zip(cases, want)):
         comps.deck_builder.build(case, case.setup.output_request, WorkspaceRef(f"w{i}"))
-        h.update(files.read_bytes(f"w{i}/deck.json"))
-        assert "kind" not in files.read_json(f"w{i}/deck.json")["compression"]["load"]
-    assert h.hexdigest() == STATIC_MOCK_PAYLOAD
+        got = files.read_json(f"w{i}/deck.json")
+        assert "kind" not in got["compression"]["load"]
+        assert got.pop("mesh_fingerprint") == case.mesh.fingerprint()
+        assert rounded_mesh_digest(case.mesh) == ref["mesh_rounded"]
+        assert_same(got, {k: v for k, v in ref["deck_json"].items() if k != "mesh_fingerprint"}, f"mock_payloads[{i}]")
 
 
 def test_runner_finishes_an_impact_case_and_fails_a_too_soft_one(files):

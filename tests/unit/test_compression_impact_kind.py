@@ -185,5 +185,5 @@ def test_specimen_pairs_for_the_impact_test():
 def test_the_test_id_is_written_only_where_it_is_defined():
     """덱·Mock·연결 어댑터는 하중 계획 종류(`LoadSpec.kind`)와 설명서 칸으로 가른다: 시험 ID 글은 설명서와 짝 목록에만 있다."""
     pattern = re.compile(r"[\"']compression\.(impact|static)@1[\"']")        # 코드의 글자 값(설명 글·지그 프로필 ID는 빼고)
-    found = sorted(str(p.relative_to(SRC)) for p in SRC.rglob("*.py") if pattern.search(p.read_text(encoding="utf-8")))
+    found = sorted(p.relative_to(SRC).as_posix() for p in SRC.rglob("*.py") if pattern.search(p.read_text(encoding="utf-8")))
     assert found == ["domain/geometry.py", "domain/test_kinds.py"]
