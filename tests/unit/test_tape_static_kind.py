@@ -17,14 +17,16 @@ from ap_pkg_matfit.domain.tape_coupon import default_coupon
 from ap_pkg_matfit.domain.tape_static import (
     DcbJig, EnfJig, TapeMeshSpec, TapeStaticJig, jig_issues, validate_assembly,
 )
-from ap_pkg_matfit.domain.test_kinds import BUILTIN_TEST_KINDS, TAPE_IMPACT, TAPE_STATIC, TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import (
+    BUILTIN_TEST_KINDS, COMPRESSION_IMPACT, COMPRESSION_STATIC, TAPE_IMPACT, TAPE_STATIC, TEST_KINDS,
+)
 from ap_pkg_matfit.plugins.test_types.tape_static import TapeStatic
 
 PKG = PackageSpec("pkg_a", 14.0, 2.0, (Layer("die", 0.2, "die"),))
 IMPORTED = PackageSpec("pkg_i", 14.0, 14.0, (Layer("die", 0.2, "die"),), "imported")
 DCB, ENF = tape_package("dcb", default_coupon("dcb")), tape_package("enf", default_coupon("enf"))
 JIG = TapeStaticJig()
-OTHERS = BUILTIN_TEST_KINDS[:-2]            # 굽힘·충격 시험
+OTHERS = BUILTIN_TEST_KINDS[:-4]            # 굽힘·충격 시험(뒤 넷은 테이프 둘·압축 둘)
 LINKED = CaseSpec("dcb_1", "spec_dcb", TAPE_STATIC.test_id, TAPE_STATIC.default_jig, "front", None, "fit",
                   TAPE_STATIC.load_defaults, test_recipe_id="tape_std--dcb", test_recipe_hash="a" * 64)
 
@@ -55,13 +57,13 @@ def test_packages_keep_their_rules_on_the_other_tests():
 
 def test_the_tape_test_is_registered_after_the_others():
     """목록과 메뉴의 순서가 그대로이게 맨 끝에 온다. 단계에서 고르는 기본 시험(첫 시험)도 그대로다."""
-    assert BUILTIN_TEST_KINDS == (*OTHERS, TAPE_STATIC, TAPE_IMPACT)
-    assert RECIPE_LINKS.kinds() == ("bend", "rig", "tape", "tape_impact") and link_for(LINKED) is TAPE_LINK
+    assert BUILTIN_TEST_KINDS == (*OTHERS, TAPE_STATIC, TAPE_IMPACT, COMPRESSION_STATIC, COMPRESSION_IMPACT)   # 압축은 C3
+    assert RECIPE_LINKS.kinds() == ("bend", "rig", "tape", "tape_impact", "compression") and link_for(LINKED) is TAPE_LINK
     assert TEST_KINDS.resolve("tape.other@1") is TAPE_STATIC and TEST_KINDS.resolve("zzz@1") is OTHERS[0]
 
 
 def test_the_new_hooks_change_nothing_for_the_other_links():
-    for link in RECIPE_LINKS.all()[:-2]:
+    for link in RECIPE_LINKS.all()[:-3]:            # 굽힘·CHIT(뒤 셋은 테이프 둘·압축)
         assert (link.noun, link.by_materials, link.rank_group(object())) == ("PKG", False, "")
         assert link.auto_load(None, None, LINKED, 1.0) is None and type(link).auto_load is RecipeLink.auto_load
     assert {k.data_note for k in OTHERS} == {""}

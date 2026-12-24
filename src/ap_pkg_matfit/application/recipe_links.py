@@ -279,15 +279,16 @@ class RecipeLinkCatalog:
 
 def _builtin_links() -> tuple[RecipeLink, ...]:
     from .bend_recipes import BEND_LINK
+    from .compression_recipes import COMPRESSION_LINK
     from .rig_recipes import RIG_LINK
     from .tape_impact_recipes import TAPE_IMPACT_LINK
     from .tape_recipes import TAPE_LINK
 
-    return (BEND_LINK, RIG_LINK, TAPE_LINK, TAPE_IMPACT_LINK)
+    return (BEND_LINK, RIG_LINK, TAPE_LINK, TAPE_IMPACT_LINK, COMPRESSION_LINK)
 
 
 # 프로그램 전체가 읽는 연결 등록부. 기본 연결: "bend"(굽힘 3점·4점), "rig"(CHIT 시험기), "tape"(테이프 정적),
-# "tape_impact"(테이프 고속, 듀폰 지그)
+# "tape_impact"(테이프 고속, 듀폰 지그), "compression"(준정적·충격 압축, 위·아래 평판)
 RECIPE_LINKS = RecipeLinkCatalog(_builtin_links)
 
 

@@ -189,8 +189,9 @@ def test_empty_start_values_point_to_the_estimate(app, make_window):
 
 
 def test_another_test_gets_the_same_row(app, make_window):
-    """압축 시험도 설명서의 칸만 채우면 같은 줄이 나온다. 글에서 달라지는 것은 찾는 값의 이름뿐이다."""
-    kind = replace(TAPE_IMPACT, test_id="compression.impact@1", speed_values=("초기 강성과 항복 응력", "속도에 따른 항복 응력"))
+    """다른 시험도 설명서의 칸만 채우면 같은 줄이 나온다. 글에서 달라지는 것은 찾는 값의 이름뿐이다. 가짜 시험 ID를 쓴다(진짜
+    `compression.impact@1`은 단계 29 C3부터 내장 등록이라 덮어쓸 수 없다)."""
+    kind = replace(TAPE_IMPACT, test_id="probe.impact@1", speed_values=("초기 강성과 항복 응력", "속도에 따른 항복 응력"))
     TEST_KINDS.register(kind)
     try:
         _change_cases(app, lambda c: replace(c, test_id=kind.test_id, condition_id=None) if c.test_id == TAPE_IMPACT.test_id else c)

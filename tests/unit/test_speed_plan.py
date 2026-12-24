@@ -209,8 +209,9 @@ def test_the_lock_file_of_the_loaded_plan_comes_back():
 
 
 def test_another_test_only_has_to_turn_the_flag_on():
-    static = replace(THREE_POINT, test_id="compression.static@1", fit_keys=(("static_e",), ()))
-    impact = replace(TAPE_IMPACT, test_id="compression.impact@1", fit_keys=(("static_e", "dynamic_e"), ()))
+    # 가짜 시험 한 쌍(같은 계열 probe). 진짜 압축 시험은 단계 29 C3부터 내장 등록이라 같은 ID로 덮어쓸 수 없다
+    static = replace(THREE_POINT, test_id="probe.static@1", fit_keys=(("static_e",), ()))
+    impact = replace(TAPE_IMPACT, test_id="probe.impact@1", fit_keys=(("static_e", "dynamic_e"), ()))
     params = {static.test_id: {"static": ("static_e",)}, impact.test_id: {"static": ("static_e",), "dynamic": ("dynamic_e",)}}
 
     def new_row(test, cases, role):

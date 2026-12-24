@@ -40,7 +40,10 @@ def _shown(mt) -> set[str]:
 
 
 def _buttons(mp) -> dict[str, bool]:
-    return {k: b.isVisibleTo(mp) for k, b in mp.side_buttons.items()}
+    """PKG·테이프 시편 쪽 단추가 보이는가. 압축 시편 단추(단계 29 C3부터 있음)는 압축 시편이 없는 이 프로젝트들에서 늘 숨는다."""
+    shown = {k: b.isVisibleTo(mp) for k, b in mp.side_buttons.items()}
+    assert not shown.pop("compression", False)
+    return shown
 
 
 @pytest.fixture

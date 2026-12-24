@@ -28,13 +28,13 @@ def test_infer_tests_from_cases_and_recipes(tmp_path):
     empty = type(m).__new__(type(m))
     object.__setattr__(empty, "cases", ())
     object.__setattr__(empty, "enabled_tests", ())
-    assert infer_tests(empty) == ("bending", "impact", "tape", "tape_impact")      # 알 수 없는(빈) 프로젝트는 전부 보인다
+    assert infer_tests(empty) == ("bending", "impact", "tape", "tape_impact", "compression")   # 알 수 없는(빈) 프로젝트는 전부 보인다
 
 
 def test_template_decides_visible_tabs(tmp_path):
     expect = {"standard_2stage": ("bending", "impact"), "bending_3point": ("bending",),
               "chit_impact": ("impact",), "tape_static": ("tape",), "tape_static_fast": ("tape", "tape_impact"),
-              "tape_fast": ("tape_impact",)}
+              "tape_fast": ("tape_impact",), "compression_static": ("compression",)}
     assert set(expect) == set(pt.TEMPLATE_IDS)
     for tid, tests in expect.items():
         assert _app(tmp_path, tid).project_service.project_tests() == tests, tid
@@ -45,7 +45,7 @@ def test_bending_project_hides_impact_and_plus_enables_it(tmp_path, make_window)
     page = make_window(app).pages["model"]
     assert _visible(page) == ["시편 설계", "3점굽힘"]
     assert page.test_tabs.button.isVisibleTo(page)
-    assert [a.text() for a in page.test_tabs.menu.actions()] == ["소형충격", "테이프 정적", "테이프 고속"]
+    assert [a.text() for a in page.test_tabs.menu.actions()] == ["소형충격", "테이프 정적", "테이프 고속", "압축"]
     page.test_tabs.menu.actions()[0].trigger()
     assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격"]
     assert page.sub_tabs.currentIndex() == page.impact_tab_index
@@ -55,6 +55,9 @@ def test_bending_project_hides_impact_and_plus_enables_it(tmp_path, make_window)
     page.test_tabs.menu.actions()[0].trigger()
     page.test_tabs.menu.actions()[0].trigger()
     assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격", "테이프 정적", "테이프 고속"]
+    assert [a.text() for a in page.test_tabs.menu.actions()] == ["압축"]
+    page.test_tabs.menu.actions()[0].trigger()
+    assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격", "테이프 정적", "테이프 고속", "압축"]
     assert not page.test_tabs.button.isVisibleTo(page)       # 더 켤 시험이 없으면 버튼도 숨김
 
 
