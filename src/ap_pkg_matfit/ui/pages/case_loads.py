@@ -532,13 +532,21 @@ class CaseLoadTable(QWidget):
                 self.new_test.setCurrentIndex(i)
 
     def _set_mode(self, case_id: str, test_id: Any, reload: bool = False) -> bool:
-        """케이스 방식 바꾸기(`ProjectService.set_case_test`). 저장 안 한 하중 편집은 먼저 저장한다(그 행의 속도·종료 시간이
-        새 방식의 값으로 잘못 들어가지 않게). 바꿨으면 True(안내 줄도). 거절·실패면 글을 보이고 칸을 저장값으로 돌린다."""
+        """케이스 방식 바꾸기(`ProjectService.set_case_test`). 먼저 서비스와 같은 판정(`check_case_test`)으로 거절될 바꾸기
+        (시험 데이터가 붙은 케이스 등)인지 보고, 거절이면 글을 보이고 칸을 저장값으로 돌린 뒤 아무것도 저장하지 않는다(고치던
+        하중 글자는 칸에 남는다). 받을 바꾸기면 저장 안 한 하중 편집을 먼저 저장한다(그 행의 속도·종료 시간이 새 방식의 값으로
+        잘못 들어가지 않게). 바꿨으면 True(안내 줄도). 거절·실패면 글을 보이고 칸을 저장값으로 돌린다."""
         case = next((c for c in self.cases if c.case_id == case_id), None)
         if case is None or not test_id or test_id == case.test_id or self._app is None:
             return False
         from ap_pkg_matfit.ui.view_models import describe_error
         svc = self._app.project_service
+        try:
+            svc.check_case_test(case_id, str(test_id))
+        except Exception as e:  # noqa: BLE001
+            self.notice.emit(describe_error(e), "danger")
+            self._reload_keep_typed()
+            return False
         ok = self._flush()
         if ok:
             try:

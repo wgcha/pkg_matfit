@@ -165,6 +165,25 @@ def test_a_case_with_data_keeps_its_mode(comp):
     assert cp.load_message.text() and "데이터" in cp.load_message.text()
 
 
+def test_a_refused_mode_switch_writes_nothing_even_with_a_typed_edit(comp):
+    """데이터가 붙은 케이스의 방식 바꾸기는 저장 안 한 하중 편집이 있어도 아무것도 쓰지 않는다: 서비스와 같은 판정으로 먼저
+    거절 글을 보이고 칸만 되돌린다(전에는 편집을 먼저 저장한 뒤 거절돼, 거절됐는데 파일이 바뀌었다). 고치던 글자는 칸에 남는다."""
+    app, _mp, cp = comp
+    cp.show_tab("loads")
+    project_json = app.project_root / "project.json"
+    velocity = _cell(cp, "cyl_1", "velocity")
+    assert velocity.flags() & Qt.ItemIsEditable and velocity.text() != "123"
+    velocity.setText("123")
+    assert [c.case_id for c in cp.loads.changed_cases()] == ["cyl_1"]            # 저장 안 한 하중 편집
+    before = project_json.read_bytes()
+    combo = _mode(cp, "cyl_1")
+    combo.setCurrentIndex(combo.findData(IMPACT))
+    assert project_json.read_bytes() == before                                   # 거절 전후 프로젝트 파일 바이트가 같다
+    assert _mode(cp, "cyl_1").currentData() == STATIC and "데이터" in cp.load_message.text()
+    assert _cell(cp, "cyl_1", "velocity").text() == "123"                         # 고치던 글자는 남고
+    assert [c.case_id for c in cp.loads.changed_cases()] == ["cyl_1"]            # 여전히 저장 안 한 편집이다
+
+
 def test_impact_mass_is_required(comp):
     app, _mp, cp = comp
     cp.show_tab("loads")

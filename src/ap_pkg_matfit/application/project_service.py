@@ -258,6 +258,20 @@ def _is_dynamic(test_id: str) -> bool:
     return k is not None and k.rate == "dynamic"
 
 
+def _retargeted(m: "ProjectManifest", case_id: str, test_id: str) -> CaseSpec | None:
+    """케이스 방식 바꾸기의 판정(순수, 저장 안 함): 바꾼 케이스, 같은 시험이면 None. 없는 케이스 → NOT_FOUND, 바꿀 수 없음
+    (연결 없음·`RecipeLink.retarget` 거절) → INVALID_INPUT. `set_case_test`(잠금 안)와 `check_case_test`(미리 보기)가 같이 쓴다."""
+    case = m.case(case_id)
+    if case is None:
+        raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+    if case.test_id == test_id:
+        return None
+    link = link_for(case)
+    if link is None:
+        raise _invalid(f"케이스 {case_id}는 시험 방식을 바꿀 수 없습니다(시험 레시피를 쓰지 않는 시험)", "test_id")
+    return link.retarget(case, test_id)
+
+
 def _first_fit(m: "ProjectManifest", test_id: str) -> PackageSpec:
     """그 시험에 쓸 수 있는 첫 PKG·시편(없으면 첫 PKG — 맞지 않는 까닭은 컴파일이 알린다)."""
     return next((p for p in m.packages if package_test_issue(p, test_id) is None), m.packages[0])
@@ -884,21 +898,21 @@ class ProjectService:
         대신 잠금을 직접 잡는다."""
         with self.hold_lock():
             m = self.load()
-            case = m.case(case_id)
-            if case is None:
-                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
-            if case.test_id == test_id:
+            new = _retargeted(m, case_id, test_id)
+            if new is None:
                 self.last_recipe_refs, self.last_recipe_joins = (), ()
                 return m
-            link = link_for(case)
-            if link is None:
-                raise _invalid(f"케이스 {case_id}는 시험 방식을 바꿀 수 없습니다(시험 레시피를 쓰지 않는 시험)", "test_id")
-            new = link.retarget(case, test_id)
             m = replace(m, cases=tuple(new if c.case_id == case_id else c for c in m.cases))
             self.save(m)
         self.last_recipe_refs = self._prune_recipes(self._files, case_id) if callable(self._prune_recipes) else ()
         self._join(new, True)
         return m
+
+    def check_case_test(self, case_id: str, test_id: str) -> None:
+        """`set_case_test`가 받을지 저장값으로 미리 본다(읽기만, 잠금·쓰기 없음). 거절할 것이면 `set_case_test`와 같은 오류
+        (NOT_FOUND·INVALID_INPUT — 데이터 붙은 케이스·다른 탭·방식을 고르지 않는 연결)를 낸다. 화면이 저장 안 한 하중 편집을
+        먼저 저장하기 전에 불러, 거절될 바꾸기에서는 아무것도 쓰지 않게 한다."""
+        _retargeted(self.load(), case_id, test_id)
 
     def case_geometry_issues(self, case_id: str) -> tuple[Issue, ...]:
         """케이스 시험 설정(지그·span·스팬 이동)이 그 PKG에 맞는지 메쉬 없이 검사한다(저장 때 바로 알림용).
