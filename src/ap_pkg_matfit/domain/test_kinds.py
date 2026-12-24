@@ -219,8 +219,8 @@ TAPE_STATIC = TestKind(
               "낮게 나옵니다",
 )
 
-# 테이프 고속(단계 28, 듀폰 지그). 저속 케이스도 이 시험으로 하고, 앞 단계 확정값이 없는 단계에서는 속도 항을 끈다. 아직
-# `BUILTIN_TEST_KINDS`에 없어 화면·도구에는 나오지 않는다. 피팅 후보 넷 가운데 단계의 속도 구분에 맞는 둘만 쓴다.
+# 테이프 고속(단계 28, 듀폰 지그). 저속 케이스도 이 시험으로 하고, 앞 단계 확정값이 없는 단계에서는 속도 항을 끈다. 피팅 후보 넷
+# 가운데 단계의 속도 구분에 맞는 둘만 쓴다.
 TAPE_IMPACT = TestKind(
     test_id="tape.impact@1", label="테이프 고속", model_tab="tape_impact", model_tab_label="테이프 고속",
     jig_kind="tape_impact", default_jig="jig.dupont.std@1", x_axis="time", rate="dynamic",
@@ -236,7 +236,7 @@ TAPE_IMPACT = TestKind(
                   "정적 시험의 ENF로 찾습니다)",
 )
 
-BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT, TAPE_STATIC)
+BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT, TAPE_STATIC, TAPE_IMPACT)
 
 # 프로그램 전체가 읽는 카탈로그(순서 = 화면 목록 순서). 첫 설명서가 기본 시험이다.
 TEST_KINDS = TestKindCatalog(BUILTIN_TEST_KINDS)

@@ -24,7 +24,7 @@ from ap_pkg_matfit.domain.geometry import (
     PackageSpec, is_tape, material_modes, package_test_issue, tape_material_of, validate_package, validate_setup,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, sha256_bytes, to_jsonable
-from ap_pkg_matfit.domain.impact_record import from_first_load, record_notes
+from ap_pkg_matfit.domain.impact_record import first_impact, from_first_load, record_notes
 from ap_pkg_matfit.domain.material_cards import (
     MaterialCardLink, check_card_id, check_material_key, effective_material_modes, link_of,
 )
@@ -548,8 +548,11 @@ class ProjectService:
     def import_dataset(self, sources: Sequence[Path], mapping: ImportSpec, case_id: str,
                        band: BandSpec = BandSpec(), qc_group: str | None = None,
                        qc_values: Sequence[float] = ()) -> ObservationSet:
-        manifest = self.load()
-        if manifest.case(case_id) is None:
+        """열 설정(`ImportSpec`)으로 읽은 파일을 케이스 데이터셋으로 등록한다(CLI). 충격 기록(`TestKind.impact_record`)은
+        `import_table`처럼 첫 충격까지만 남기고 고칠 것을 `last_data_notes`에 적고 하중을 데이터에 맞춘다."""
+        self.last_load_gap, self.last_data_notes = "", ()
+        case = self.load().case(case_id)
+        if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if not sources:
             raise MatfitError(ErrorCode.INVALID_INPUT, "원본 파일이 없다")
@@ -563,12 +566,32 @@ class ProjectService:
                                                  kind="raw_curve")
             raw_refs.append(ref)
             rep = mapping.replicate_id or f"r{i + 1:02d}"
-            curves.append(self._importer.read(ref, replace(mapping, replicate_id=rep)))
+            curve = self._importer.read(ref, replace(mapping, replicate_id=rep))
+            if _impact_record(case) and curve.x_kind == AxisKind.TIME:
+                curve = first_impact(curve)
+                self._note_record(curve, Path(src), len(sources))
+            curves.append(curve)
         qc = None
         if qc_group is not None:
             qc = compute_instrument_qc(qc_group, "max_load", U.FORCE, list(qc_values),
                                        [r.sha256 for r in raw_refs])
-        return self._register_dataset(case_id, curves, band, tuple(raw_refs), qc)
+        obs = self._register_dataset(case_id, curves, band, tuple(raw_refs), qc)
+        if _impact_record(case):
+            self._fit_load(case_id)
+        return obs
+
+    def _note_record(self, curve: CurveSeries, source: Path, files: int) -> None:
+        """충격 기록에서 사용자가 고쳐야 할 것을 `last_data_notes`에 더한다(파일이 여럿이면 파일 이름과 함께)."""
+        name = f"{source.name}: " if files > 1 else ""
+        self.last_data_notes += tuple(name + n for n in record_notes(curve.x, curve.y))
+
+    def _fit_load(self, case_id: str) -> None:
+        """등록한 데이터에 하중(종료 시간·속도)을 맞춘다. 못 맞추면(판 재료 값·확정 전 등) 하중은 예전 값 그대로 두고 이유를
+        `last_load_gap`에 남긴다: 값이 갖춰지면 다시 계산한다."""
+        try:
+            self.apply_auto_end_time(case_id)
+        except MatfitError as e:
+            self.last_load_gap = e.message
 
     def add_example_curves(self, case_id: str, curves: Sequence[CurveSeries]) -> ObservationSet:
         """템플릿의 예시 곡선(계산으로 만든 것, `synthetic=True`)을 데이터로 등록하고 하중을 맞춘다. 가상 표시가 없는 곡선은
@@ -1460,8 +1483,7 @@ class ProjectService:
             # 이름(r01…)은 append면 아래서 다시 붙인다
             curve, trim = curve_table.build_curve(data, mapping, end, sha, f"r{i + 1:02d}", sniff, impact)
             if impact and curve.x_kind == AxisKind.TIME:
-                name = f"{Path(src).name}: " if len(sources) > 1 else ""
-                self.last_data_notes += tuple(name + n for n in record_notes(curve.x, curve.y))
+                self._note_record(curve, Path(src), len(sources))
             ref = self._files.write_bytes_atomic(f"inputs/raw/in-{sha[:12]}/{Path(src).name}", data,
                                                  kind="raw_curve")
             raw_refs.append(ref)
@@ -1479,10 +1501,7 @@ class ProjectService:
         # 복제 케이스가 원본 데이터셋을 공유 중이면 덧붙이지 않고 이 케이스용 새 데이터셋을 만든다(원본과 분리)
         obs = self._register_dataset(case_id, curves, band, tuple(raw_refs), None, import_meta=info)
         if update_end_time:
-            try:
-                self.apply_auto_end_time(case_id)
-            except MatfitError as e:        # 판 재료 값·확정 전 등: 하중은 예전 값 그대로, 값이 갖춰지면 다시 계산한다
-                self.last_load_gap = e.message
+            self._fit_load(case_id)
         return obs
 
     def _appended(self, case_id: str, new: list[CurveSeries], new_refs: list[ArtifactRef],

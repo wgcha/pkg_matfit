@@ -73,6 +73,15 @@ def first_impact_end(x: np.ndarray, y: np.ndarray) -> int:
     return int(np.searchsorted(x, last + REST_S))
 
 
+def first_impact(curve: CurveSeries) -> CurveSeries:
+    """첫 충격이 끝난 곳까지만 남긴 곡선(뒤에 남은 기록이 짧으면 그대로)."""
+    end = first_impact_end(curve.x, curve.y)
+    if end == curve.x.size - 1:
+        return curve
+    return replace(curve, x=curve.x[: end + 1], y=curve.y[: end + 1],
+                   history=(*curve.history, f"trim:0..{end}/{curve.x.size}"))
+
+
 def record_notes(x: np.ndarray, y: np.ndarray) -> tuple[str, ...]:
     """등록하기 전에 사용자가 고쳐야 할 것(없으면 빈 튜플). 끝점 번호는 `x`의 번호다."""
     i, top = first_load(y), float(np.abs(y).max())
@@ -101,4 +110,4 @@ def record_notes(x: np.ndarray, y: np.ndarray) -> tuple[str, ...]:
     return tuple(out)
 
 
-__all__ = ["FIRST_LOAD", "LEAD_S", "first_impact_end", "first_load", "from_first_load", "record_notes"]
+__all__ = ["FIRST_LOAD", "LEAD_S", "first_impact", "first_impact_end", "first_load", "from_first_load", "record_notes"]

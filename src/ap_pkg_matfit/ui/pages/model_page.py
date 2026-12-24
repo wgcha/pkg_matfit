@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QHBoxLayout, QLabel, QLi
 
 from ap_pkg_matfit.application.project_service import material_modes_in_use
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
-from ap_pkg_matfit.domain.geometry import FRAME_TESTS, TAPE_TESTS, is_imported, is_layered, is_tape
+from ap_pkg_matfit.domain.geometry import TAPE_TESTS, is_imported, is_layered, is_tape
 from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 from ap_pkg_matfit.ui import combo_model as cm
@@ -80,7 +80,7 @@ def panel_kind(kinds: tuple[TestKind, ...]) -> str:
 
 def tab_side(kinds: Iterable[TestKind]) -> str:
     """시험 탭이 쓰는 시편 설계 탭의 쪽(`SIDES`): 테이프 시편만 받는 시험이면 "tape"."""
-    return "tape" if {k.test_id for k in kinds} <= {*TAPE_TESTS, *FRAME_TESTS} else "pkg"
+    return "tape" if {k.test_id for k in kinds} <= set(TAPE_TESTS) else "pkg"
 
 
 def _same_geometry(a: Any, b: Any) -> bool:

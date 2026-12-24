@@ -450,7 +450,8 @@ class MaterialTable(QWidget):
             return
         why = self._estimator.reason()
         self.estimate_btn.setEnabled(not why)
-        self.estimate_btn.setToolTip(why or "등록한 하중–변위 데이터로 테이프 재료의 시작값을 추정합니다. 고른 값은 표에만 들어가고 "
+        curve = "하중–시간" if self._extra_slot() == "frame" else "하중–변위"
+        self.estimate_btn.setToolTip(why or f"등록한 {curve} 데이터로 테이프 재료의 시작값을 추정합니다. 고른 값은 표에만 들어가고 "
                                             f"[{self.save_name}] 때 저장됩니다.")
 
     def _find_editor(self) -> None:

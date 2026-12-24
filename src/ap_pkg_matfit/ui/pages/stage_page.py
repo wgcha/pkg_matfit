@@ -30,7 +30,7 @@ from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.application.scatter_service import representative_tag
 from ap_pkg_matfit.application.tape_fit import tape_fit_for
 from ap_pkg_matfit.domain.errors import Issue
-from ap_pkg_matfit.domain.geometry import FRAME_TESTS, TAPE_TESTS, is_tape, mixed_plan_text, package_test_issue
+from ap_pkg_matfit.domain.geometry import FRAME_TEST, TAPE_TESTS, is_tape, mixed_plan_text, package_test_issue
 from ap_pkg_matfit.domain.labels import GATE_POLICY_KO, LOCK_MODE_KO
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
@@ -48,7 +48,6 @@ from ap_pkg_matfit.ui.view_models import (RecipeDraft, build_stage_recipe, descr
                                           to_project_relative)
 from ap_pkg_matfit.ui.widgets import FlowChart
 
-COUPON_TESTS = frozenset((*TAPE_TESTS, *FRAME_TESTS))      # 테이프 시편을 쓰는 시험
 COLUMNS = ("ID", "시험", "케이스", "피팅 변수", "시도 횟수", "기준 미달 시", "실행 순서", "넘길 값 이름", "앞 단계 확정값 받기",
            "결과 확정")
 C_ID, C_TEST, C_CASES, C_KEYS, C_EVALS, C_GATE, C_EXEC, C_LOCK, C_FROM, C_CONFIRM = range(len(COLUMNS))
@@ -251,7 +250,7 @@ class StagePage(QWidget):
         stale = stale_cases(self._app)          # 4번 ⚠ 재확정 필요: 등록된 모든 시험 레시피 연결
         statuses = {c.case_id: case_status(self._app, c, stale) for c in cases}     # 조합 상태(단계 18 E3)
         role = "dynamic" if r.lock_from else "static"
-        tape = r.test in COUPON_TESTS           # 테이프 단계에는 그 시험의 시편만, 다른 단계에는 PKG만
+        tape = r.test in TAPE_TESTS           # 테이프 단계에는 그 시험의 시편만, 다른 단계에는 PKG만
         target = self.recipe_package()
         plan_pkg = m.package(target) if m is not None and target else None
         other = plan_pkg is not None and is_tape(plan_pkg) and not tape     # 테이프 계획에 더한 PKG 단계
@@ -262,10 +261,10 @@ class StagePage(QWidget):
         except Exception:  # noqa: BLE001
             options = ()
         src = getattr(getattr(self._app, "scatter", None), "source_of", None)
-        rated = r.test in FRAME_TESTS and bool(r.lock_from)     # 고속 값을 찾는 단계: 앞 단계의 확정값을 재료 값에 덮어 판정한다
-        fit = None if not tape else (dupont_fit_for if r.test in FRAME_TESTS else tape_fit_for)(self._app)
+        rated = r.test == FRAME_TEST and bool(r.lock_from)     # 고속 값을 찾는 단계: 앞 단계의 확정값을 재료 값에 덮어 판정한다
+        fit = None if not tape else (dupont_fit_for if r.test == FRAME_TEST else tape_fit_for)(self._app)
         judge = fit.judge if fit is not None else None
-        if judge is not None and r.test in FRAME_TESTS:
+        if judge is not None and r.test == FRAME_TEST:
             values = {**(m.baseline.as_dict() if m is not None else {}), **self._lock_values(r.lock_from)}
             judge = partial(judge, values=values, rated=rated)
         return StagePickDialog(r.stage_id, r.test, cases, stale, options, r.cases, r.material_keys, role, self,
@@ -341,7 +340,7 @@ class StagePage(QWidget):
             m = self._app.project_service.load()
             tests = [r.test for r in self.model.rows]
             target = m.package(old) if old else None
-            wrong = target is not None and bool(tests) and is_tape(target) != (tests[0] in COUPON_TESTS)    # 시험의 종류를 바꿨다
+            wrong = target is not None and bool(tests) and is_tape(target) != (tests[0] in TAPE_TESTS)    # 시험의 종류를 바꿨다
             if self._new_plan or not old or wrong:
                 pi["package"] = plan_target(m, tests, cases) or old or ""
             pick = fn(cases)
@@ -419,7 +418,7 @@ class StagePage(QWidget):
             pkg = None
         out: dict[int, dict[str, str]] = {}
         for i, r in enumerate(self.model.rows):
-            if pkg is not None and is_tape(pkg) != (r.test in COUPON_TESTS):
+            if pkg is not None and is_tape(pkg) != (r.test in TAPE_TESTS):
                 continue                   # 계획 대상과 종류가 다른 단계(섞은 계획): 대상의 재료로 키를 볼 수 없다
             role = "dynamic" if r.lock_from else "static"
             o = {x.key: x for x in seen_options(r.test, opts(role).values())}
@@ -736,7 +735,7 @@ class StagePage(QWidget):
         if rel is None:
             return False
         ok = self._validate(rel, "저장")
-        if ok and self.message.text() in RUN_BLOCKED and any(r.test in COUPON_TESTS for r in self.model.rows):
+        if ok and self.message.text() in RUN_BLOCKED and any(r.test in TAPE_TESTS for r in self.model.rows):
             self.message.setText("")                 # 실행을 막던 오류를 고쳤다(PKG 계획의 화면은 그대로 둔다)
         return ok
 

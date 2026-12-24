@@ -13,7 +13,7 @@ from ap_pkg_matfit.domain.dupont_spec import TapeImpactRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues
 from ap_pkg_matfit.domain.geometry import (
-    BLOCK_BEND_TESTS_MSG, FRAME_TESTS, PackageSpec, mixed_plan_text, package_test_issue, tape_material_of,
+    BLOCK_BEND_TESTS_MSG, FRAME_TEST, PackageSpec, mixed_plan_text, package_test_issue, tape_material_of,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
@@ -615,7 +615,7 @@ class RecipeCompiler:
                 if ref_rate is not None and f"{mat}.{ref_rate}" not in base_keys:
                     bad(f"{path}.material_keys", f"{k}를 찾으려면 기준 변형률 속도 {mat}.{ref_rate}가 있어야 합니다 — "
                                                  "재료 값에 넣으세요")
-                elif ref_rate is not None and st.test in FRAME_TESTS and k not in {*base_keys, *self._project.manual_bounds()}:
+                elif ref_rate is not None and st.test == FRAME_TEST and k not in {*base_keys, *self._project.manual_bounds()}:
                     warn(f"{path}.material_keys", f"{k}의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — 시편 설계 탭의 "
                                                   "[초기값 추정]으로 먼저 넣으세요")
                 if test_kind is not None and name in test_kind.unseen_keys:

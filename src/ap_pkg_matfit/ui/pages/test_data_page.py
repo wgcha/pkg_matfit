@@ -488,7 +488,7 @@ class TestDataPage(QWidget):
         self._load_gap = None
         if self.message.text().startswith(done):
             self.message.setText(done)
-            theme.set_tone(self.message, "success")
+            theme.set_tone(self.message, "warning" if "⚠" in done else "success")
 
     def shared_from(self, case_id: str) -> str | None:
         """복제로 다른 케이스 데이터셋을 공유 중이면 원본 케이스 ID."""
@@ -772,6 +772,7 @@ class TestDataPage(QWidget):
             theme.set_tone(self.message, "danger")
             return
         gap = str(getattr(self._app.project_service, "last_load_gap", ""))      # 등록은 됐지만 하중은 못 맞춘 이유
+        notes = tuple(getattr(self._app.project_service, "last_data_notes", ()))    # 사용자가 고쳐야 할 데이터 문제(파일마다)
         ends = f"파일 {len(self._sources)}개(추천 끝점)" if many else f"끝점 {self.end_spin.value()}"
         how = (f"추가(기존 {n_old}개 + 새 {len(self._sources) if many else 1}개)" if append and n_old else
                f"교체(기존 {n_old}개)" if n_old else
@@ -779,7 +780,8 @@ class TestDataPage(QWidget):
         self.message.setText(f"{how} 완료: {cid} ← 시험 데이터 {obs.dataset_id[:16]} · {ends} · 파손 관측 "
                              f"{'예' if obs.failure_observed else '아니오'}"
                              + ("" if gap or end_t is None else f" · 해석 종료 시간 {end_t:.4g} s")
-                             + (" · [산포 분석] 탭에서 대표 커브를 만들 수 있습니다." if many else ""))
+                             + (" · [산포 분석] 탭에서 대표 커브를 만들 수 있습니다." if many else "")
+                             + "".join(f"\n⚠ {n}" for n in notes))
         msg = self.message.text()
         self.path_edit.clear()                   # 등록한 파일은 내려놓는다(다른 케이스 클릭 때 다시 겹치지 않게)
         self._set_files([])
@@ -789,7 +791,7 @@ class TestDataPage(QWidget):
         self.show_registered(cid)
         self._load_gap = (cid, msg) if gap else None
         self.message.setText(f"{msg}\n⚠ 하중은 아직 데이터에 맞추지 못해 예전 값 그대로입니다: {gap}" if gap else msg)
-        theme.set_tone(self.message, "warning" if gap else "success")
+        theme.set_tone(self.message, "warning" if gap or notes else "success")
         self.project_changed.emit()
 
 
