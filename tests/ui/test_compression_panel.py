@@ -8,18 +8,21 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QPalette
 
 from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.bootstrap import AppOverrides, build_app
 from ap_pkg_matfit.domain.compression_mesh import CHECK_NAMES, IMPORTED_CHECK_NAMES
 from ap_pkg_matfit.domain.package_import import PartLink
-from ap_pkg_matfit.domain.test_kinds import COMPRESSION_IMPACT, COMPRESSION_STATIC
+from ap_pkg_matfit.domain.test_kinds import COMPRESSION_IMPACT, COMPRESSION_STATIC, TEST_KINDS
+from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.compression_diagram import CompressionJigDiagram
 from ap_pkg_matfit.ui.pages.case_loads import C_MODE, MODE_HEAD
 from ap_pkg_matfit.ui.pages.combo_tabs import A_KIND, A_ON
-from ap_pkg_matfit.ui.pages.compression_jig_editor import SIZE_KEY, CompressionJigEditor
+from ap_pkg_matfit.ui.pages.compression_jig_editor import SIZE_KEY, SIZE_TIP, CompressionJigEditor
 from ap_pkg_matfit.ui.pages.compression_panel import (
     CHECK_LABELS, DESIGN_HINT, EMPTY_TEXT, IMPORTED_MOCK_NOTE, LEFT_WIDTH, CompressionPanel,
 )
@@ -123,6 +126,27 @@ def test_preview_checks_use_plain_names(comp, pump):
     assert [n for n, _c in cp.viewer.canvas.legend] == ["시편(al)", "평판(위·아래)"]
 
 
+def test_a_too_small_element_size_says_why_in_the_viewer_and_paints_the_field(comp, pump):
+    _app, _mp, cp = comp
+    ed = cp.method_editor
+    ed.size_spin.setValue(ed.size_spin.minimum())                                  # 요소 수가 상한을 넘는다
+    _run(cp, pump, cp.apply_and_generate)
+    canvas = cp.viewer.canvas
+    assert canvas.failure.startswith("모델을 만들지 못했습니다\n") and "요소 크기" in canvas.failure   # 빈 뷰어 가운데에 까닭
+    assert len(canvas.faces) == 0 and cp.viewer.info.text() == ""
+    why = ed.size_spin.property(theme.FIELD_FAIL)
+    assert why and why in canvas.failure and ed.size_spin.toolTip().startswith(f"오류: {why}")
+    assert ed.size_spin.palette().color(QPalette.Base).name() == theme.FAIL_BG.lower()
+    assert not ed.friction.fs_spin.property(theme.FIELD_FAIL)                      # 다른 칸은 그대로
+    assert cp.issue_field_btn.isEnabled() and cp.goto_issue_field()
+    assert cp.tabs.currentIndex() == cp.tab_index("jig") and ed.size_spin.hasFocus()
+    ed.size_spin.setValue(0.5)                                                     # 고치면 빨간 칸·뷰어 글이 풀린다
+    assert not ed.size_spin.property(theme.FIELD_FAIL) and ed.size_spin.toolTip() == SIZE_TIP
+    assert canvas.failure == ""
+    _run(cp, pump, cp.apply_and_generate)
+    assert cp.message.text().startswith("미리보기 완료 · 통과 1/1") and len(canvas.faces) > 0
+
+
 # ---------------------------------------------------------------- 케이스별 하중: 방식 칸
 
 def test_the_case_table_shows_both_modes_side_by_side(comp):
@@ -198,6 +222,60 @@ def test_impact_mass_is_required(comp):
     assert dict(_case(app, "cyl_impact").load)["mass"] == pytest.approx(5.0e-3)    # 저장하지 않았다
 
 
+@pytest.mark.parametrize("text, why", [
+    ("", "비었습니다(이 케이스는 꼭 넣어야 합니다)"), ("0", "0보다 큰 숫자여야 합니다(넣은 값 0)"),
+    ("-5", "0보다 큰 숫자여야 합니다(넣은 값 -5)"), ("abc", "숫자여야 합니다(넣은 글 'abc')")])
+def test_a_bad_load_names_the_case_and_cell_and_paints_it(comp, text, why):
+    """QA 8: 질량 비움·0·음수·글자마다 어느 케이스의 어느 칸인지와 까닭을 말하고 그 칸을 빨갛게 한다(아무것도 쓰지 않음). 고치기
+    시작하면 빨간 칸이 풀리고, 고친 값은 저장된다."""
+    app, _mp, cp = comp
+    cp.show_tab("loads")
+    before = (app.project_root / "project.json").read_bytes()
+    _cell(cp, "cyl_impact", "mass").setText(text)
+    assert not cp.save_loads()
+    assert cp.load_message.text().startswith(f"입력 오류: 케이스 cyl_impact의 질량 [g]: {why}"), cp.load_message.text()
+    assert (app.project_root / "project.json").read_bytes() == before
+    cell = _cell(cp, "cyl_impact", "mass")
+    assert list(cp.loads.marked()) == [("cyl_impact", "mass")] and cell.toolTip().startswith(why)
+    assert cell.background().color().name().upper() == theme.FAIL_BG and cell.data(theme.FAIL_ROLE)
+    assert cp.loads.table.currentItem() is cell                                     # 고칠 칸으로 옮겼다
+    cell.setText("7000")
+    assert cp.loads.marked() == {} and not cell.data(theme.FAIL_ROLE) and "충격" in cell.toolTip()
+    assert cp.save_loads() and dict(_case(app, "cyl_impact").load)["mass"] == pytest.approx(7.0e-3)
+
+
+def test_two_bad_cases_are_both_painted_and_nothing_is_written(comp):
+    app, _mp, cp = comp
+    cp.show_tab("loads")
+    before = (app.project_root / "project.json").read_bytes()
+    _cell(cp, "cyl_1", "velocity").setText("-1")
+    _cell(cp, "cyl_impact", "mass").setText("x")
+    assert not cp.save_loads()
+    msg = cp.load_message.text()
+    assert "케이스 cyl_1의 속도 [mm/s]: 0보다 큰 숫자여야 합니다(넣은 값 -1)" in msg
+    assert "케이스 cyl_impact의 질량 [g]: 숫자여야 합니다(넣은 글 'x')" in msg
+    assert set(cp.loads.marked()) == {("cyl_1", "velocity"), ("cyl_impact", "mass")}
+    assert (app.project_root / "project.json").read_bytes() == before
+
+
+def test_the_save_row_is_on_screen_and_the_mass_column_shows_six_digits(comp, pump):
+    """QA 8·9: 1280×720에서 [하중 저장]과 결과 글이 스크롤 없이 보이고(표 위 — 시편 설계의 [시편 저장]과 같은 자리, 모든 시험 탭
+    같은 모양), 질량 칸은 100000 g(6자리)까지 잘리지 않으며 표에 가로 스크롤이 없다."""
+    _app, mp, cp = comp
+    cp.show_tab("loads")
+    _cell(cp, "cyl_impact", "mass").setText("100000")
+    pump(lambda: False, 0.2)
+    win, btn = mp.window(), cp.load_save_btn
+    bottom = btn.mapTo(win, btn.rect().bottomLeft()).y()
+    assert bottom < 720 - 60 and not btn.visibleRegion().isEmpty(), bottom          # 상태 줄 위에 보인다
+    assert cp.load_message.mapTo(win, cp.load_message.rect().topLeft()).y() < bottom
+    assert btn.mapTo(win, btn.rect().topLeft()).y() < cp.loads.table.mapTo(win, cp.loads.table.rect().topLeft()).y()
+    t = cp.loads.table
+    mass = t.horizontalHeader().sectionSize(cp.loads.col["mass"])
+    assert mass >= t.fontMetrics().horizontalAdvance("100000") + 16, mass
+    assert t.horizontalScrollBar().maximum() == 0
+
+
 def test_a_new_case_takes_the_chosen_mode(comp):
     app, _mp, cp = comp
     cp.show_tab("loads")
@@ -207,10 +285,78 @@ def test_a_new_case_takes_the_chosen_mode(comp):
     loads.select_case("cyl_1")
     loads.new_test.setCurrentIndex(loads.new_test.findData(IMPACT))
     cid = loads.add_load_case()
-    assert cid
+    assert cid == "cyl_demo_i1"                                                    # 시편 + 방식 기호 + 번호(QA 6)
     case = _case(app, cid)
     assert case.test_id == IMPACT and dict(case.load)["mass"] > 0 and case.dataset_id is None
     assert case.test_recipe_id == "comp_std--cyl_demo"                             # 확정본을 함께 쓴다
+
+
+def test_new_ids_are_short_and_the_cut_cells_show_them_whole(comp, make_window, project):
+    """QA 6: 새로 짓는 압축 ID는 좁은 칸에서도 구분되게 짧다 — 시험 레시피 comp_std, 케이스 = 시편 + 방식 기호(준정적 s·충격 i,
+    설명서 `case_tag`) + 1부터 빈 번호. 고른 행을 복사해도 같은 규칙이고, 기존 케이스 ID는 그대로다. 잘리는 칸은 말풍선에 전체 ID."""
+    app, _mp, cp = comp
+    cp.show_tab("loads")
+    loads = cp.loads
+    made = []
+    for row, mode in (("cyl_1", IMPACT), ("cyl_impact", STATIC), ("cyl_1", IMPACT), (None, STATIC)):
+        if row is None:
+            loads.table.clearSelection()
+        else:
+            loads.select_case(row)
+        loads.new_test.setCurrentIndex(loads.new_test.findData(mode))
+        made.append(loads.add_load_case())
+    assert made == ["cyl_demo_i1", "cyl_demo_s1", "cyl_demo_i2", "cyl_demo_s2"]
+    assert [_case(app, c).test_id for c in made] == [IMPACT, STATIC, IMPACT, STATIC]
+    assert {"cyl_1", "cyl_impact"} <= {c.case_id for c in app.project_service.load().cases}     # 기존 ID는 그대로
+    for c in ("cyl_1", *made):
+        assert loads.table.item(_row(cp, c), 0).toolTip() == c
+    cond = loads.table.cellWidget(_row(cp, made[0]), 1)
+    assert cond.toolTip().splitlines()[0] == cond.currentText() == "comp_std"
+    loads.new_id.setText("my_case")                                                # 직접 넣은 ID는 그대로 쓴다
+    assert loads.add_load_case() == "my_case"
+    # 빈 프로젝트의 [새로 만들기]: 짧은 레시피 ID, 또 누르면 _2
+    empty = make_window(project.app()).pages["model"].test_panels["compression"]
+    assert empty.new_method() == "comp_std" and empty.new_method() == "comp_std_2"
+
+
+def test_a_load_edit_leaves_the_recipe_step_alone(comp):
+    """QA 16: 하중은 시험 레시피와 무관하다 — 하중 칸만 고치면 ① 시험 조건·상태 배지는 그대로이고, 하중 쪽 [하중 저장]만 켜져
+    강조색이 된다(저장하면 꺼짐). 지그 칸을 고치면 ①이 미저장이 된다. 창 닫기 전 저장(`unsaved`)은 하중 편집도 본다."""
+    _app, _mp, cp = comp
+    cp.show_tab("loads")
+    assert _steps(cp)[0] == (DONE, "저장됨") and cp.load_save_btn.property("role") == "secondary"
+    badge = cp.state_badge.text()
+    _cell(cp, "cyl_1", "velocity").setText("150")
+    assert cp.unsaved and not cp.recipe_unsaved
+    assert _steps(cp)[0] == (DONE, "저장됨") and cp.state_badge.text() == badge
+    assert cp.load_save_btn.isEnabled() and cp.load_save_btn.property("role") == "primary"
+    assert cp.save_loads() and not cp.load_save_btn.isEnabled() and cp.load_save_btn.property("role") == "secondary"
+    cp.method_editor.friction.fs_spin.setValue(0.3)
+    assert cp.recipe_unsaved and _steps(cp)[0] == (REDO, "미저장")
+
+
+# ---------------------------------------------------------------- 3. 시험 케이스·데이터
+
+def test_the_data_preview_does_not_call_the_peak_a_failure(comp, tmp_path):
+    """QA 11: 압축에는 파손이 없다 — 3번 데이터 미리보기는 충격 압축 곡선의 하중 최고점(위 평판이 되튀기 시작한 곳)을 '파손(피크)'로
+    표시하지 않고(설명서 `shows_failure`), 미리보기 줄·등록 글에도 파손을 말하지 않는다. 굽힘 등은 그대로 보인다."""
+    app, mp, _cp = comp
+    t = np.linspace(0.0, 1.0e-3, 201)
+    y = 4000.0 * np.sin(np.pi * t / 1.0e-3)                                       # 닿아서 되튈 때까지(예시 곡선)
+    path = tmp_path / "impact.csv"
+    path.write_text("Time (s),Load (N)\n" + "".join(f"{a:.6e},{b:.6e}\n" for a, b in zip(t, y)), encoding="utf-8")
+    page = mp.window().pages["data"]
+    page.select_case("cyl_impact")
+    assert page.set_source(str(path)), page.message.text()
+    page.x_kind.setCurrentIndex(page.x_kind.findData("time"))
+    page._kind_changed()                                                          # noqa: SLF001
+    page.set_end(10 ** 9)
+    assert page.preview is not None and page.preview.trim.failure_index is not None    # 공용 판정은 급락을 찾는다
+    labels = page.figure.axes[0].get_legend_handles_labels()[1]
+    assert labels and not any("파손" in t for t in labels) and "파손" not in page.trim_label.text()
+    page.import_btn.click()
+    assert "완료: cyl_impact" in page.message.text() and "파손" not in page.message.text()
+    assert [k.test_id for k in TEST_KINDS.all() if not k.shows_failure] == [STATIC, IMPACT]   # 다른 시험은 그대로
 
 
 # ---------------------------------------------------------------- 가져온 상세 모델(.k, C4)

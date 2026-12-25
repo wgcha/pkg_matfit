@@ -72,7 +72,12 @@ def test_the_new_hooks_change_nothing_for_the_other_links():
 def test_links_say_how_a_new_case_is_named():
     """방법 화면 [하중 추가]의 새 케이스 ID 짓는 법은 연결 속성(`new_case_id`)이 정한다(화면은 연결 종류 이름을 나열하지 않는다)."""
     assert {k: RECIPE_LINKS.require(k).new_case_id for k in RECIPE_LINKS.kinds()} == {
-        "bend": "", "rig": "", "tape": "condition_target", "tape_impact": "target", "compression": "condition_target"}
+        "bend": "", "rig": "", "tape": "condition_target", "tape_impact": "target", "compression": "target_tag"}
+    # 짧은 새 ID(QA 6): 압축만 처음 레시피 ID와 방식 기호를 정한다. 다른 시험은 지금 규칙("<kind>_std", 기호 없음)
+    assert {k: RECIPE_LINKS.require(k).new_method_id for k in RECIPE_LINKS.kinds()} == {
+        "bend": "", "rig": "", "tape": "", "tape_impact": "", "compression": "comp_std"}
+    assert {k.test_id: k.case_tag for k in TEST_KINDS.all() if k.case_tag} == {
+        "compression.static@1": "s", "compression.impact@1": "i"}
 
 
 def test_the_kind_describes_a_static_displacement_test():

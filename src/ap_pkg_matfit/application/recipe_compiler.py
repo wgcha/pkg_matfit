@@ -21,7 +21,7 @@ from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade, check
 from ap_pkg_matfit.domain.cohesive import uses_param
-from ap_pkg_matfit.domain.hardening import RATE_EXAMPLE, RATE_KEYS, RATE_PAIR_MSG, RateStart
+from ap_pkg_matfit.domain.hardening import RATE_EXAMPLE, RATE_KEYS, RATE_PAIR_MSG, RATE_WHERE, RateStart
 from ap_pkg_matfit.domain.material_cards import effective_material_modes
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, ParameterSet, RawMaterialCard, check_key_overlap, verify_lock,
@@ -395,8 +395,8 @@ class RecipeCompiler:
             base = ParameterSet(tuple((k, v) for k, v in base.values if k not in gone))
         if fixed := self._fixed_rate_pairs(recipe, set(base.as_dict())):
             for key, (value, label) in fixed.items():
-                warn("baseline", f"{key}는 찾지 않고 참고값표 {label}의 추정값 {value:g}로 고정합니다(재료 값이 없어서) — 재료 값에 넣으면 "
-                                 "그 값을 씁니다")
+                warn("baseline", f"{key}는 찾지 않고 참고값표 {label}의 추정값 {value:g}로 고정합니다(재료 값이 없어서) — {RATE_WHERE}에 "
+                                 "넣으면 그 값을 씁니다")
             base = base.merged(ParameterSet.of({k: v for k, (v, _label) in fixed.items()}))
         return self._project if base is self._project.baseline else replace(self._project, baseline=base)
 
@@ -406,11 +406,11 @@ class RecipeCompiler:
         (출처 표시 "reference"), 없으면 모델 범위 그대로. 어느 쪽이든 알린다."""
         start = self._rate_starts.get(key)
         if start is None:
-            warn(path, f"{key}의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — 재료 값에 시작값(예: {RATE_EXAMPLE})을 넣거나 탐색 "
-                       "범위를 직접 정하세요")
+            warn(path, f"{key}의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — {RATE_WHERE}에 시작값(예: {RATE_EXAMPLE})을 넣거나 "
+                       "탐색 범위를 직접 정하세요")
             return kb
         typical, lo, hi, label = start
-        warn(path, f"{key}의 시작값이 비어 있어 참고값표 {label}의 추정값 {typical:g}(범위 {lo:g} ~ {hi:g})에서 찾습니다 — 재료 값에 "
+        warn(path, f"{key}의 시작값이 비어 있어 참고값표 {label}의 추정값 {typical:g}(범위 {lo:g} ~ {hi:g})에서 찾습니다 — {RATE_WHERE}에 "
                    "시작값을 넣거나 탐색 범위를 직접 정하면 그 값을 씁니다")
         return replace(key_bounds(spec, typical, (lo, hi), project.limits().get(key), default_limit), source="reference")
 

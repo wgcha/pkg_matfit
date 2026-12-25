@@ -379,7 +379,14 @@ class MethodFlow:
 
     @property
     def unsaved(self) -> bool:
-        return self.method_editor.dirty or self._loads_touched
+        """저장 안 한 편집이 있는가(시험 레시피 폼·하중 모두 — 창 닫기·탭 옮기기 전 저장이 본다)."""
+        return self.recipe_unsaved or self._loads_touched
+
+    @property
+    def recipe_unsaved(self) -> bool:
+        """① 시험 조건 단계·상태 배지가 보는 미저장: 시험 레시피(지그 폼) 편집만. 하중 편집은 시험 레시피와 무관해 하중 탭의
+        [하중 저장](켜지면 강조색)으로만 알린다."""
+        return self.method_editor.dirty
 
     def reload_project(self) -> None:
         """지그 폼·하중 편집은 먼저 저장(실패면 화면 값 유지) → 방법·조합·케이스를 다시 읽는다."""
@@ -544,10 +551,11 @@ class MethodFlow:
         return mid
 
     def new_method(self) -> str | None:
-        """[새로 만들기]: 그 시험의 기본값(`default_method`)."""
+        """[새로 만들기]: 그 시험의 기본값(`default_method`). ID는 연결의 `new_method_id`(없으면 `<kind>_std`)."""
         if not self.tests or not self.flush("새 시험 레시피"):
             return None
-        mid = self._new_id(f"{self.link_kind}_std")
+        link = RECIPE_LINKS.get(self.link_kind)              # 짧은 처음 ID를 정한 연결(압축 comp_std), 없으면 "<kind>_std"
+        mid = self._new_id(getattr(link, "new_method_id", "") or f"{self.link_kind}_std")
         if mid is None:
             return None
         return self._create(self.default_method(mid), f"새 시험 레시피 {mid}")
@@ -610,7 +618,7 @@ class MethodFlow:
         if cur is not None:
             keys = {p: cm.change_key(cur, pkgs.get(p)) for p in applies}
         previews = {p: pv for (mid, p), pv in self._previews.items() if mid == self._method_id}
-        dirty = self.unsaved
+        dirty = self.recipe_unsaved
         loose = {p: v for p, v in self.pending_links(mine).items() if p in applies}
         steps = cm.combo_steps(method_id=self._method_id, dirty=dirty, issues=self._issues_by,
                                pkg_dirty=self._pkg_dirty(), applies=applies, previews=previews, keys=keys,
@@ -766,8 +774,7 @@ class MethodFlow:
                 rows = [CheckRow("__error__", "입력 검사", False, "-", "", e.result.error)]
             self.show_checks("모델을 만들지 못했습니다(3D 없음)", rows)
             self.draw_side(None)
-            self.viewer.canvas.clear()
-            self.viewer.info.setText(e.result.error)
+            self.viewer.show_failure("\n".join(x for x in ("모델을 만들지 못했습니다", e.result.error) if x))
             return
         q = e.summary.get("quality", {})
         self.show_checks(quality_text(q.get("n_nodes"), q.get("n_elements"), q.get("min_scaled_jacobian"),

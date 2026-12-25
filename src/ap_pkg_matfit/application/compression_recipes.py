@@ -326,7 +326,8 @@ class CompressionRecipeLink(RecipeLink):
     auto_velocity = False
     by_materials = True
     per_case_test = True                # 케이스마다 준정적·충격 압축 중 고른다(확정본은 같다)
-    new_case_id = "condition_target"    # [하중 추가]: 고른 행과 조건·시편이 다르면 ID를 조건·시편에서 짓는다
+    new_case_id = "target_tag"          # [하중 추가]: 시편 + 방식 기호 + 번호(cyl_s1 준정적·cyl_i1 충격, 좁은 칸에서도 구분)
+    new_method_id = "comp_std"          # [새로 만들기]: 짧은 ID(템플릿과 같다, "compression_std"는 칸에서 잘렸다)
 
     def latest_hash(self, files: ProjectFiles, recipe_id: str) -> str | None:
         return COMPRESSION_FOLDER.latest_hash(files, recipe_id)

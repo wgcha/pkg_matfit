@@ -25,8 +25,9 @@
 - 테이프 시편(단계 27 T2-1, `set_view("tape")`): 판(탄성)·테이프(점착 요소) 두 줄에 필요한 열만 보이고 저장 단추 이름은
   [시편 저장]이다. 기본값은 이름이 아니라 `set_rows(defaults=…)`로 받는다. 테이프 줄에는 재료카드를 쓸 수 없다. 좁은 화면에서
   값이 먼저 보이게 재료 종류·재료카드를 값 열 뒤에 두고, 줄마다 정해진 모델 열은 숨긴다(재료 이름의 말풍선에 보인다).
-- 압축 시편(단계 29 C2, `set_view("compression")`): 시편 재료 한 줄(탄소성)의 ρ·ν·E·σy·Etan, 체크 칸으로 동적 E·경화식 열. 테이프
-  보기와 같은 틀(값 열 먼저, 위아래 배치, [시편 저장])이다.
+- 압축 시편(단계 29 C2, `set_view("compression")`): 시편 재료 한 줄(탄소성)의 ρ·ν·E·σy·Etan, 체크 칸으로 동적 E·속도 항 C·p·경화식
+  열. 테이프 보기와 같은 틀(값 열 먼저, 위아래 배치, [시편 저장])이다. 속도 항 C·p(검사 글·[재료 추천]이 시작값을 넣으라는 곳)는
+  PKG 보기에도 같은 묶음에 있다(가져온 모델 압축은 PKG 재료를 쓴다). 둘 중 하나만 넣으면 저장하지 않는다.
 - 체크 칸으로 여닫는 열은 보기마다, 테이프 보기에서는 DCB·ENF와 듀폰 프레임마다 따로 기억한다. 프레임은 속도 값을 넣어야 하므로
   처음부터 열려 있다(단계 28 §10). 연 시편의 종류는 같은 창의 시편 편집기를 찾아 읽는다.
 - [초기값 추정](단계 27c §6.3): 테이프 보기에서만 [재료 추천] 옆에 보인다. 처음 테이프 보기로 바꿀 때 같은 창의 시편 편집기를 찾아
@@ -46,7 +47,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, 
                                QSplitter, QStyledItemDelegate, QStyleOptionViewItem, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED, COHESIVE, uses_param
-from ap_pkg_matfit.domain.hardening import law_from_params
+from ap_pkg_matfit.domain.hardening import RATE_KEYS, law_from_params
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
 from ap_pkg_matfit.domain.knowledge.plausibility import ROOM_TEMPERATURE_KO, Grade
 from ap_pkg_matfit.domain.materials import ParameterSpec
@@ -67,8 +68,9 @@ COLUMNS: tuple[tuple[str, str, float], ...] = (
     ("sigma_y", "σy [MPa]", 1.0), ("etan", "Etan [MPa]", 1.0),
     ("tens_stress", "인장 파단응력 [MPa]", 1.0), ("tens_strain", "인장 파단변형률", 1.0),
     ("comp_pressure", "압축 파단압력 [MPa]", 1.0), ("comp_strain", "압축 파단변형률", 1.0),
-    # 경화식·동적 계수(선택). 비우면 쓰지 않는다. [경화식·동적 계수 열] 체크로 숨길 수 있다.
-    ("dynamic_e", "동적 E [MPa]", 1.0),
+    # 경화식·동적 계수(선택). 비우면 쓰지 않는다. [경화식·동적 계수 열] 체크로 숨길 수 있다. 속도 항 C·p(Cowper–Symonds,
+    # 계약 stage29 §17)는 짝으로만 쓰고 충격으로 푼 *MAT_024에만 들어간다(비우면 카드 C·P는 0).
+    ("dynamic_e", "동적 E [MPa]", 1.0), ("cs_c", "속도 항 C [1/s]", 1.0), ("cs_p", "속도 항 p", 1.0),
     ("swift_k", "Swift K [MPa]", 1.0), ("swift_e0", "Swift ε0", 1.0), ("swift_n", "Swift n", 1.0),
     ("hs_sat", "HS σs [MPa]", 1.0), ("hs_m", "HS m", 1.0), ("hs_p", "HS p", 1.0),
     ("hs_weight", "Swift 비중 α", 1.0), ("curve_eps_max", "곡선 끝 εp", 1.0),
@@ -83,6 +85,7 @@ COLUMNS: tuple[tuple[str, str, float], ...] = (
 PARAMS = tuple(p for p, _h, _s in COLUMNS)
 EROSION = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
 HARDENING = ("swift_k", "swift_e0", "swift_n", "hs_sat", "hs_m", "hs_p", "hs_weight", "curve_eps_max")
+RATE = RATE_KEYS                     # 속도 항 C·p 열(경화식·동적 계수 묶음)
 COHESIVE_COLUMNS = tuple(p for p in PARAMS if p.startswith("coh_"))
 
 
@@ -102,7 +105,8 @@ class _View(NamedTuple):
 
 VIEWS: Mapping[str, _View] = {
     "pkg": _View(
-        frozenset(PARAMS) - {"dynamic_e", *HARDENING, *COHESIVE_COLUMNS}, frozenset({"dynamic_e", *HARDENING}), True,
+        frozenset(PARAMS) - {"dynamic_e", *RATE, *HARDENING, *COHESIVE_COLUMNS}, frozenset({"dynamic_e", *RATE, *HARDENING}),
+        True,
         "경화식·동적 계수 열 보기", "PKG 저장",
         "칸을 두 번 눌러 초기값(기준값)을 고치고 [PKG 저장]을 누르면 저장됩니다. 최적화는 이 값에서 출발하며 시험 레시피를 "
         "다시 확정할 필요는 없습니다. 기울임 흐린 값은 기본값, 회색 칸은 고른 재료 모델이 쓰지 않는 값, 빈 칸은 쓰지 "
@@ -117,10 +121,11 @@ VIEWS: Mapping[str, _View] = {
         "시편 재료가 없습니다.", (Qt.Vertical, (150, 250)),          # 늘 두 줄이라 위아래로 놓아 값 열을 넓게 보인다
         True, 150),
     "compression": _View(                                         # 압축 시편: 재료 하나, 탄소성(단계 29 §9.1)
-        frozenset({"rho", "nu", "static_e", "sigma_y", "etan"}), frozenset({"dynamic_e", *HARDENING}), False,
+        frozenset({"rho", "nu", "static_e", "sigma_y", "etan"}), frozenset({"dynamic_e", *RATE, *HARDENING}), False,
         "경화식·동적 계수 열 보기", "시편 저장",
         "칸을 두 번 눌러 초기값(기준값)을 고치고 [시편 저장]을 누르면 저장됩니다. 기울임 흐린 값은 기본값입니다. 경화식(Swift·"
-        "HS)을 쓰면 Etan은 비웁니다.",
+        "HS)을 쓰면 Etan은 비웁니다. 충격 압축에서 속도 항까지 맞추려면 속도 항 C·p에 시작값을 둘 다 넣습니다(비우면 쓰지 "
+        "않음).",
         "시편 재료가 없습니다.", (Qt.Vertical, (150, 250)),          # 테이프 시편과 같은 틀
         True, 150),
 }
@@ -390,6 +395,7 @@ class MaterialTable(QWidget):
         self._remember: dict[str, str] = {}
         self._renamed: dict[str, str] = {}                     # 저장 전에 이름을 바꾼 재료: 지금 이름 → 저장된 이름
         self.table.itemChanged.connect(self._edited)
+        self.table.itemDelegate().commitData.connect(self._committed)    # 보인 처음 값과 같은 값을 넣어도 입력한 값이다
         self.table.cellClicked.connect(lambda r, c: self._card_cell_clicked(r) if c == C_CARD else None)
         self.bounds.itemChanged.connect(self._bound_edited)
         self.set_view("pkg")
@@ -634,7 +640,8 @@ class MaterialTable(QWidget):
             text, tip = self._fam_labels.get(fid, fid), f"{fid} · 두 번 눌러 바꿉니다."
         elif sug:
             text = f"제안: {self._fam_labels.get(sug, sug)} — 확인 필요"
-            tip = ("[재료 추천] 창과 같은 기준(재료 이름·층 이름·입력한 값·적층 위치)로 일치 정도 높음·보통인 재료 종류입니다. "
+            basis = "재료 이름·층 이름·입력한 값·적층 위치)로" if self.view == "pkg" else "재료 이름·입력한 값)으로"   # 시편엔 층이 없다
+            tip = (f"[재료 추천] 창과 같은 기준({basis} 일치 정도 높음·보통인 재료 종류입니다. "
                    "두 번 눌러 고르면 확정됩니다(저장 전엔 검사하지 않음).")
         else:
             text, tip = UNCLASSIFIED_TEXT, "종류를 지정하지 않으면 물리 타당성 검사를 하지 않습니다. 두 번 눌러 고릅니다."
@@ -1113,6 +1120,13 @@ class MaterialTable(QWidget):
         self._update_card_marks()                       # 값 카드 행: 카드 값과 다르면 "수정됨"
         self._user_edit()
 
+    def _committed(self, editor: QWidget) -> None:
+        """값 칸 편집을 마쳤다(`itemChanged` 뒤). 기울임 처음 값과 같은 글을 넣으면 칸이 바뀌지 않아 `itemChanged`가 없으므로
+        여기서 입력한 값으로 바꾼다 — 그래야 [재료 추천]이 저장 전에도 값 근거로 쓴다(`entered_values`)."""
+        it = self.table.itemFromIndex(self.table.indexAt(editor.geometry().center())) or self.table.currentItem()
+        if it is not None and 2 <= it.column() < C_CARD and it.data(Qt.UserRole) == "default" and it.text().strip():
+            self._edited(it)
+
     def _user_exact(self) -> dict[tuple[str, str], tuple[str, float]]:
         """사용자 칸 중 정확한 값을 가진 칸(제안 적용 값) {(재료, 파라미터): (보인 글, 값)}."""
         out: dict[tuple[str, str], tuple[str, float]] = {}
@@ -1187,6 +1201,8 @@ class MaterialTable(QWidget):
                 law_in = {p: v for p, v in row.items() if p in (*HARDENING, "sigma_y", "etan")}
                 for _name, msg in law_from_params(law_in)[1]:
                     errs.append(f"{mat} 경화식: {msg}")
+            if len(set(row) & set(RATE)) == 1:          # 모델 `resolve`와 같은 짝 규칙(하나만 있으면 덱을 만들 수 없다)
+                errs.append(f"{mat} 속도 항: C와 p는 함께 넣어야 합니다(하나만 넣으면 덱에 쓸 수 없습니다)")
             if mode == "plastic_erosion" and not has_erosion:
                 errs.append(f"{mat}: 탄소성+파단(요소 삭제)에는 파단 값(인장·압축) 중 하나 이상이 필요합니다")
         return vals, clear, errs

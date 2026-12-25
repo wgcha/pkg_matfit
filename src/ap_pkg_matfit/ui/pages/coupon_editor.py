@@ -517,10 +517,17 @@ class CouponEditor(QWidget):
         return None if new is None else self._create(new, coupon, f"시편 복사: {src} → {new}(저장됨).")
 
     def delete_coupon(self) -> bool:
-        """[삭제]: 확인창 → 삭제. 케이스가 쓰는 시편이면 서비스가 거절한다. 저장 안 한 편집은 먼저 묻는다(재료 값은 시편을 지워도
-        남으므로 고친 값을 말없이 버리지 않는다)."""
+        """[삭제]: 케이스나 시험 레시피가 쓰는 시편이면 묻기 전에 바로 거절한다(서비스와 같은 검사 `check_delete_package`). 저장 안
+        한 편집은 먼저 묻고(재료 값은 시편을 지워도 남으므로 고친 값을 말없이 버리지 않는다) → 확인창 → 삭제."""
         gone = self.coupon_id
-        if not gone or not self.leave(DELETE) or not self.confirm_delete(f"시편 '{gone}'을(를) 삭제할까요? 재료 값은 남습니다."):
+        if not gone:
+            return False
+        try:
+            self._app.project_service.check_delete_package(gone)      # 지울 수 없는 시편이면 '삭제할까요?'를 묻지 않는다
+        except Exception as e:  # noqa: BLE001 - 거절 이유를 그대로 보인다
+            self.tell(describe_error(e), "danger")
+            return False
+        if not self.leave(DELETE) or not self.confirm_delete(f"시편 '{gone}'을(를) 삭제할까요? 재료 값은 남습니다."):
             return False
         try:
             self._app.project_service.delete_package(gone)

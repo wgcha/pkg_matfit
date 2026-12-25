@@ -816,13 +816,30 @@ class FitTable(theme.Table):
             self._schedule_fit()
 
 
+class _SaveEmphasis(QObject):
+    """[하중 저장]은 저장할 하중 편집이 있을 때만 켜진다: 켜지면 강조색(primary)으로 — 하중 미저장은 하중 쪽에서만 알린다(①
+    시험 조건 단계는 시험 레시피 편집만 본다). 단추의 자식이라 단추와 함께 지워진다."""
+
+    def __init__(self, button: QPushButton) -> None:
+        super().__init__(button)
+        button.installEventFilter(self)
+        self.eventFilter(button, QEvent(QEvent.EnabledChange))
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802 (Qt 이름)
+        if event.type() == QEvent.EnabledChange and isinstance(obj, QPushButton):
+            role = "primary" if obj.isEnabled() else "secondary"
+            if obj.property("role") != role:
+                theme.set_role(role, obj)
+        return False
+
+
 def load_tab_widgets(loads: QWidget) -> tuple[QWidget, QPushButton, QLabel]:
-    """'케이스별 하중' 탭(두 시험 같은 모양): 하중 표(`CaseLoadTable`: [하중 추가]·[하중 삭제]·일괄 편집) +
-    [하중 저장] + 메시지 줄(표의 안내 `notice`도 여기 보인다)."""
+    """'케이스별 하중' 탭(모든 시험 같은 모양): [하중 저장] + 메시지 줄(표의 안내 `notice`·저장 오류도 여기 보인다) + 하중 표
+    (`CaseLoadTable`: [하중 추가]·[하중 삭제]·일괄 편집). 저장 줄은 1280×720에서 스크롤 없이 보이게 표 위에 둔다(시편 설계의
+    [PKG 저장]·[시편 저장]과 같은 자리)."""
     tab = QWidget()
     lay = QVBoxLayout(tab)
     lay.setContentsMargins(0, 8, 0, 0)
-    lay.addWidget(loads, 1)
     save = QPushButton("하중 저장")
     save.setEnabled(False)
     save.setToolTip("바꾼 속도·질량·종료 시간·Time step만 케이스에 저장합니다(시험 레시피와 무관, 다시 확정 불필요).")
@@ -832,10 +849,12 @@ def load_tab_widgets(loads: QWidget) -> tuple[QWidget, QPushButton, QLabel]:
     notice = getattr(loads, "notice", None)
     if notice is not None:
         notice.connect(lambda text, tone: say(msg, text, tone))
+    _SaveEmphasis(save)
     row = QHBoxLayout()
-    row.addWidget(save)
+    row.addWidget(save, 0, Qt.AlignTop)
     row.addWidget(msg, 1)
     lay.addLayout(row)
+    lay.addWidget(loads, 1)
     return tab, save, msg
 
 
