@@ -249,9 +249,10 @@ def package_geometry_hash(pkg: PackageSpec) -> str:
             "kind": c.kind, "arm_material": c.arm_material, "tape_material": c.tape_material,
             **{name: float(getattr(c, name)) for name, _label in COUPON_SIZES}}})
     if is_tape(pkg) and f is not None:
+        moved = {"panel_shift_b_mm": float(f.panel_shift_b_mm)} if f.panel_shift_b_mm else {}    # 0이면 예전 해시 그대로
         return content_hash({"kind": "tape", "frame": {
             "tape_material": f.tape_material, "panel_material": f.panel_material,
-            **{name: float(getattr(f, name)) for name, *_ in FRAME_SIZES}}})
+            **{name: float(getattr(f, name)) for name, *_ in FRAME_SIZES}, **moved}})
     sp = pkg.compression
     if is_compression(pkg) and sp is not None:   # 압축 시편(단계 29): 모양·재료·그 모양이 쓰는 치수만
         return content_hash({"kind": "compression", "compression": {

@@ -1,16 +1,21 @@
-"""테이프 고속 시험(듀폰 지그) LS-DYNA 덱(계약 stage28-tape-impact §7): `rig_fixed.k`·`model.k`(확정본) + `case.k`(케이스) +
-`material.k`(후보).
+"""테이프 고속 시험(듀폰 지그) LS-DYNA 덱(계약 stage28-tape-impact §7, stage30-tape-shear §5): `rig_fixed.k`·`model.k`(확정본) +
+`case.k`(케이스) + `material.k`(후보).
+
+지그 판을 눕히는 노멀과 세우는 전단이 함께 쓴다. 다른 것은 제목, 확정본의 폴더와 자료형, 접촉하는 면의 이름이고 `_Side` 한 줄에 모은다.
 
 - `model.k`는 시험 레시피와 재료 번호에만 의존해 잡끼리 나눠 쓴다. 절점·요소·단면·아워글래스·파트, 받침과 지그 판의 재료,
   세그먼트 세트, 센서 단면, 이력 절점, 접촉이 들어간다. 테이프와 창판의 카드는 `material.k`에만 있다.
 - 번호: 파트 ids.part + 0 ~ 5(`dupont_mesh.PARTS`), 시험 조건 재료 ids.mid + 100 ~ 103, 접촉 ids.contact + 0 ~ 3(`K_*`).
 - 세트의 첫째(ssid)는 요소가 더 잘거나 부딪쳐 가는 쪽이다. 팁이 첫째인 것은 소형충격과 같다.
 - 이력 절점 = 팁 하나와 테이프 네 띠마다 (창판, 지그 판). 결과 읽기는 팁만 쓰고 나머지는 확인 도구(`tape_impact_decks`)가 쓴다.
+- 전단의 팁 ↔ 지그 판, 떨어진 창판 ↔ 스테이지에는 접촉을 넣지 않는다(팁이 지그에 닿을 하중은 실행 전 경고가 알린다).
 
 카드는 소형충격(`chit_deck`)과 테이프 정적(`tape_deck`)의 것이고 이 파일에만 있는 키워드는 없다. 실제 LS-DYNA로 확인할 점은 계약
 §7의 ① ~ ⑤에 있다.
 """
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -18,6 +23,7 @@ from ap_pkg_matfit.application._codec import decode
 from ap_pkg_matfit.application.ports import DeckRef, MaterialEncoder, OutputMapping, SimulationCase
 from ap_pkg_matfit.domain.dupont_case import laws_of
 from ap_pkg_matfit.domain.dupont_mesh import MID_FIXTURE_OFFSET, PARTS, SET_RIG_MOUNT, SET_SENSOR_PARTS
+from ap_pkg_matfit.domain.dupont_shear_spec import TapeShearRecipe
 from ap_pkg_matfit.domain.dupont_spec import TapeImpactRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
@@ -34,9 +40,29 @@ from .raw_cards import check_curve_ids
 from .rig_deck import _check_lines, _contact, _hdr, _part_list, _row, _shared
 from .tape_deck import ELFORM_COHESIVE, ELFORM_SOLID, _mesh_lines
 
-RECIPES_DIR = "tape_impact_recipes"
 K_MOUNT, K_SEAT, K_TIP, K_PANEL = range(4)     # 접촉 ID = ids.contact + k
 HOURGLASS = (6, 1.0)                           # ihq, qm: 지그 판과 창판의 휨(테이프 정적의 팔과 같은 값)
+
+
+@dataclass(frozen=True, slots=True)
+class _Side:
+    """시험 방향마다 다른 것. 면은 접촉 카드의 (첫째, 둘째) 세트 이름이다."""
+    title: str
+    recipes_dir: str
+    recipe_type: type[TapeImpactRecipe]
+    seat: tuple[str, str]                      # k1 지그 판 ↔ 받침
+    tip: tuple[str, str]                       # k2 팁 ↔ 창판
+    panel: tuple[str, str]                     # k3 창판 ↔ 지그 판
+
+
+NORMAL = _Side("tape impact", "tape_impact_recipes", TapeImpactRecipe,
+               ("plate_seat", "support_top"), ("tip_front", "panel_top"), ("panel_top", "plate_bottom"))
+SHEAR = _Side("tape shear", "tape_shear_recipes", TapeShearRecipe,
+              ("plate_seat", "support_front"), ("tip_front", "panel_edge"), ("panel_back", "plate_front"))
+
+
+def _side(recipe: TapeImpactRecipe) -> _Side:
+    return SHEAR if isinstance(recipe, TapeShearRecipe) else NORMAL
 
 
 def _part_ids(mesh: MeshResult) -> dict[str, int]:
@@ -79,18 +105,18 @@ def _part_lines(recipe: TapeImpactRecipe, mesh: MeshResult, mid_map: tuple[tuple
 
 
 def _contact_lines(recipe: TapeImpactRecipe, mesh: MeshResult) -> list[str]:
-    ids, c = recipe.ids, recipe.spec.contacts
+    ids, c, side = recipe.ids, recipe.spec.contacts, _side(recipe)
     tied, auto = "*CONTACT_TIED_SURFACE_TO_SURFACE_ID", "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID"
     friction = (c.friction, c.friction_dynamic, c.friction_decay)
     sid = {s.name: s.set_id for s in mesh.segment_sets}
 
-    def faces(kw: str, k: int, title: str, first: str, second: str) -> list[str]:
-        return _contact(kw, ids.contact + k, title, sid[first], sid[second], 0, 0, *(friction if kw == auto else ()))
+    def faces(kw: str, k: int, title: str, pair: tuple[str, str]) -> list[str]:
+        return _contact(kw, ids.contact + k, title, sid[pair[0]], sid[pair[1]], 0, 0, *(friction if kw == auto else ()))
 
     return [*_contact(tied, ids.contact + K_MOUNT, "matfit_support_mount", sid["support_bottom"], ids.set + SET_RIG_MOUNT, 0, 2),
-            *faces(tied if c.board == "tied" else auto, K_SEAT, "matfit_plate_support", "plate_seat", "support_top"),
-            *faces(auto, K_TIP, "matfit_tip_target", "tip_front", "panel_top"),
-            *faces(auto, K_PANEL, "matfit_panel_plate", "panel_top", "plate_bottom")]
+            *faces(tied if c.board == "tied" else auto, K_SEAT, "matfit_plate_support", side.seat),
+            *faces(auto, K_TIP, "matfit_tip_target", side.tip),
+            *faces(auto, K_PANEL, "matfit_panel_plate", side.panel)]
 
 
 def _history_nodes(mesh: MeshResult) -> list[int]:
@@ -102,7 +128,7 @@ def _history_nodes(mesh: MeshResult) -> list[int]:
 def model_text(recipe: TapeImpactRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, int], ...]) -> str:
     """받침·지그 판·창판·테이프·팁의 `model.k`. `mid_map` = 창판·테이프 재료의 번호."""
     _check_ids(mesh)
-    out = ["*KEYWORD", "$ matfit tape impact model: generated parts (recipe only)", *_mesh_lines(mesh),
+    out = ["*KEYWORD", f"$ matfit {_side(recipe).title} model: generated parts (recipe only)", *_mesh_lines(mesh),
            *_part_lines(recipe, mesh, mid_map),
            *_part_list(recipe.ids.set + SET_RIG_MOUNT, "rig_mount", [recipe.rig.interface.mount_pid])]
     for s in mesh.segment_sets:
@@ -121,8 +147,8 @@ def model_text(recipe: TapeImpactRecipe, mesh: MeshResult, mid_map: tuple[tuple[
 
 def case_text(case: SimulationCase, recipe: TapeImpactRecipe, request: OutputRequest, dt2ms: float | None = None) -> str:
     """종료 시간·출력 간격·팁 재료(밀도 = 질량/부피)·초기 속도. `dt2ms`는 시험기 파일에 `*CONTROL_TIMESTEP`이 없을 때만 준다."""
-    return rig_deck.case_text(case, recipe.rig, recipe.spec.tip.material, request, dt2ms, title="matfit tape impact case",
-                              tip_pid=_part_ids(case.mesh)["tip"], tip_mid=_own_mids(recipe)["tip"])
+    return rig_deck.case_text(case, recipe.rig, recipe.spec.tip.material, request, dt2ms,
+                              title=f"matfit {_side(recipe).title} case", tip_pid=_part_ids(case.mesh)["tip"], tip_mid=_own_mids(recipe)["tip"])
 
 
 def output_mapping(case: SimulationCase, recipe: TapeImpactRecipe) -> OutputMapping:
@@ -134,8 +160,8 @@ def output_mapping(case: SimulationCase, recipe: TapeImpactRecipe) -> OutputMapp
 
 # ---------------------------------------------------------------- 덱 작성
 
-def recipe_dir(recipe_id: str, recipe_hash: str) -> str:
-    return f"{RECIPES_DIR}/{recipe_id}/{recipe_hash[:12]}"
+def recipe_dir(recipe_id: str, recipe_hash: str, side: _Side = NORMAL) -> str:
+    return f"{side.recipes_dir}/{recipe_id}/{recipe_hash[:12]}"
 
 
 def load_recipe(files: LocalProjectFiles, case: SimulationCase) -> TapeImpactRecipe:
@@ -143,10 +169,11 @@ def load_recipe(files: LocalProjectFiles, case: SimulationCase) -> TapeImpactRec
     rid, rh = case.case.test_recipe_id, case.case.test_recipe_hash
     if not rid or not rh:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"케이스 {case.case.case_id}에 확정한 시험 레시피가 없습니다 — 시험 레시피를 확정하세요")
-    rel = f"{recipe_dir(rid, rh)}/recipe.json"
+    side = NORMAL if case.geometry.dupont_shear is None else SHEAR
+    rel = f"{recipe_dir(rid, rh, side)}/recipe.json"
     if not files.exists(rel):
         raise MatfitError(ErrorCode.NOT_FOUND, f"확정 시험 레시피 없음: {rid}@{rh[:12]}", detail=(("path", rel),))
-    recipe = decode(TapeImpactRecipe, files.read_json(rel))
+    recipe = decode(side.recipe_type, files.read_json(rel))
     if (recipe.recipe_id, recipe.recipe_hash) != (rid, rh):
         raise _changed("recipe.json", rid)
     return recipe
@@ -160,7 +187,7 @@ def _changed(what: str, recipe_id: str) -> MatfitError:
 def build(files: LocalProjectFiles, encoder: MaterialEncoder, case: SimulationCase, request: OutputRequest,
           target: WorkspaceRef) -> DeckRef:
     """main.k → rig_fixed.k, model.k, case.k, material.k. 단위계·메쉬·확정값·GPU 검사는 부르는 쪽(`LsDynaDeckBuilder`)이 한다."""
-    asm = case.geometry.dupont
+    asm = case.geometry.dupont or case.geometry.dupont_shear
     assert asm is not None
     laws_of(asm.frame, {m.material: dict(m.fields) for m in case.material.materials})      # 성립하지 않는 값이면 여기서 끝난다
     recipe = load_recipe(files, case)
@@ -171,7 +198,7 @@ def build(files: LocalProjectFiles, encoder: MaterialEncoder, case: SimulationCa
     model = model_text(recipe, case.mesh, case.card_context.mid_map).encode("utf-8")
     if sha256_bytes(model) != recipe.model_sha256:
         raise _changed(MODEL_FILE, rid)
-    source = f"{recipe_dir(rid, recipe.recipe_hash)}/{RIG_FILE}"
+    source = f"{recipe_dir(rid, recipe.recipe_hash, _side(recipe))}/{RIG_FILE}"
     if not files.exists(source):
         raise MatfitError(ErrorCode.NOT_FOUND, f"{RIG_FILE} 없음: {source}")
     rig = files.read_bytes(source)
@@ -210,5 +237,5 @@ def build(files: LocalProjectFiles, encoder: MaterialEncoder, case: SimulationCa
     return DeckRef(main_ref, parts, output_mapping(case, recipe), fingerprint)
 
 
-__all__ = ["K_MOUNT", "K_PANEL", "K_SEAT", "K_TIP", "build", "case_text", "load_recipe", "model_text", "output_mapping",
+__all__ = ["K_MOUNT", "K_PANEL", "K_SEAT", "K_TIP", "NORMAL", "SHEAR", "build", "case_text", "load_recipe", "model_text", "output_mapping",
            "recipe_dir"]

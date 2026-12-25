@@ -45,6 +45,7 @@ from ap_pkg_matfit.application.run_reader import RunReader
 from ap_pkg_matfit.application.run_service import RunService
 from ap_pkg_matfit.application.tape_impact_recipes import TAPE_IMPACT_LINK, TapeImpactRecipeService
 from ap_pkg_matfit.application.tape_recipes import TAPE_LINK, TapeRecipeService
+from ap_pkg_matfit.application.tape_shear_recipes import TAPE_SHEAR_LINK, TapeShearRecipeService
 from ap_pkg_matfit.application.verify_service import VerifyService
 from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
@@ -96,6 +97,7 @@ from ap_pkg_matfit.plugins.test_types.compression_impact import CompressionImpac
 from ap_pkg_matfit.plugins.test_types.compression_static import CompressionStatic
 from ap_pkg_matfit.plugins.test_types.four_point import FourPointBending
 from ap_pkg_matfit.plugins.test_types.tape_impact import TapeImpact
+from ap_pkg_matfit.plugins.test_types.tape_shear import TapeShear
 from ap_pkg_matfit.plugins.test_types.tape_static import TapeStatic
 from ap_pkg_matfit.domain.labels import internal_error
 from ap_pkg_matfit.plugins.test_types.three_point import ThreePointBending
@@ -177,8 +179,9 @@ def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, c
     reg = Registry()
     for t in (ThreePointBending(), FourPointBending(), CompactImpact(), ChitImpact(), TapeStatic()):
         _register_test(reg, t)
-    if TEST_KINDS.get(TapeImpact.test_ref) is not None:         # 설명서가 켜졌을 때만(단계 28 B5가 내장 목록에 넣는다)
-        _register_test(reg, TapeImpact())
+    for tape in (TapeImpact(), TapeShear()):
+        if TEST_KINDS.get(tape.test_ref) is not None:         # 설명서가 켜졌을 때만(단계 28 B5, 단계 30 B3이 내장 목록에 넣는다)
+            _register_test(reg, tape)
     reg.register("material", PlasticErosion.model_ref, PlasticErosion())
     for t in (CompressionStatic(), CompressionImpact()):     # 준정적·충격 압축: 설명서가 켜졌을 때만(단계 29 C3가 내장 목록에 넣음)
         if TEST_KINDS.get(t.test_ref) is not None:
@@ -289,9 +292,11 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     # 시험 레시피 연결 종류 → 확정 서비스(컴파일 검사·S9 파생·재확정 상태가 쓴다)
     tape_recipes = TapeRecipeService(files, projects)
     tape_impact_recipes = TapeImpactRecipeService(files, rigs, rig_io, projects)  # type: ignore[arg-type]
-    links = RecipeLinkService(files, registry, projects, {RIG_LINK.kind: rig_recipes, TAPE_LINK.kind: tape_recipes,
-                                                          TAPE_IMPACT_LINK.kind: tape_impact_recipes})
-    projects.attach_methods_for(links.methods_for)          # 시편 삭제: 대상으로 켠 시험 레시피가 있으면 거절
+    tape_shear_recipes = TapeShearRecipeService(files, rigs, rig_io, projects)  # type: ignore[arg-type]
+    links = RecipeLinkService(files, registry, projects, {
+        RIG_LINK.kind: rig_recipes, TAPE_LINK.kind: tape_recipes, TAPE_IMPACT_LINK.kind: tape_impact_recipes,
+        TAPE_SHEAR_LINK.kind: tape_shear_recipes})
+    projects.attach_methods_for(links.methods_for, links.method_tabs)   # 시편 삭제: 대상으로 켠 시험 레시피가 있으면 거절
     projects.attach_recipe_pruner(prune_case_refs)          # 케이스 삭제 → 레시피 단계 참조 정리
     projects.attach_recipe_joiner(join_case_refs)           # 케이스 추가 → 같은 시험의 피팅 단계에 넣기
     projects.attach_profile_retargeter(retarget_profile_refs)  # 기본 프로필 변경 → 예전 기본을 쓰던 레시피도
@@ -312,6 +317,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     rig_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(RIG_LINK.plan_field), rid))
     tape_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(TAPE_LINK.plan_field), rid))
     tape_impact_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(TAPE_IMPACT_LINK.plan_field), rid))
+    tape_shear_recipes.attach_run_usage(lambda rid: runs.runs_using_snapshot(str(TAPE_SHEAR_LINK.plan_field), rid))
     bend_recipes = BendRecipeService(files, registry, projects, catalog)   # catalog: 방법 메쉬 설정(단계 18)
     links.attach(BEND_LINK.kind, bend_recipes)
     projects.attach_method_friction(bend_recipes.follow_case_friction)   # 조건 케이스 마찰 → 방법(단계 18 D2, E 전까지)
@@ -586,7 +592,8 @@ def build_v2_check(root: Path, library_root: Path | None = None) -> V2Check:
     tape_impact = TapeImpactRecipeService(files, rigs, rig_io, projects)  # type: ignore[arg-type]
     links = RecipeLinkService(files, registry, projects, {
         RIG_LINK.kind: rig_recipes, TAPE_LINK.kind: TapeRecipeService(files, projects),
-        TAPE_IMPACT_LINK.kind: tape_impact})
+        TAPE_IMPACT_LINK.kind: tape_impact,
+        TAPE_SHEAR_LINK.kind: TapeShearRecipeService(files, rigs, rig_io, projects)})  # type: ignore[arg-type]
     bend = BendRecipeService(files, registry, projects, catalog)
     links.attach(BEND_LINK.kind, bend)
     links.attach(COMPRESSION_LINK.kind, CompressionRecipeService(files, projects))

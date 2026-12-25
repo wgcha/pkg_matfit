@@ -73,7 +73,8 @@ def test_other_specimens_are_stored_without_the_new_field():
 
 def test_hash_follows_every_field_of_the_frame():
     base = package_geometry_hash(frame_package("f", FRAME))
-    changed = [{name: 34.0} for name, *_ in FRAME_SIZES] + [{"tape_material": "psa_x"}, {"panel_material": "plate"}]
+    changed = [{name: 34.0} for name, *_ in FRAME_SIZES] + [{"tape_material": "psa_x"}, {"panel_material": "plate"},
+                                                            {"panel_shift_b_mm": 0.5}]
     assert {k for c in changed for k in c} == {f.name for f in dataclasses.fields(TapeFrame)}       # 빠진 칸 없음
     hashes = [package_geometry_hash(frame_package("f", frame(**c))) for c in changed]
     assert len({base, *hashes}) == len(changed) + 1

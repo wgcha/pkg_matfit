@@ -2,15 +2,16 @@
 §2·§3·§5). IO 없음.
 
 프로젝트에는 `geometry.PackageSpec.frame`으로 저장한다. 테이프를 붙이는 지그 판과 받침은 시험 조건(`dupont_spec`)이 갖는다
-(이 모듈은 `errors`만 쓴다).
+(이 모듈은 `errors`와 `hashing`만 쓴다).
 """
 from __future__ import annotations
 
 import math
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .errors import ErrorCode, Issue
+from .hashing import OMIT_DEFAULT
 
 # 치수 칸(필드 이름, 사용자에게 보이는 이름, 하한, 상한 mm)
 FRAME_SIZES: tuple[tuple[str, str, float, float], ...] = (
@@ -23,7 +24,7 @@ _TOL = 1e-9
 
 @dataclass(frozen=True, slots=True)
 class TapeFrame:
-    """창판 가운데에 붙인 사각 테두리 테이프. a·b는 시험기의 가로·세로이고 `tape_a_mm`·`tape_b_mm`는 테두리의 바깥 치수다."""
+    """창판에 붙인 사각 테두리 테이프. a·b는 시험기의 가로·세로이고 `tape_a_mm`·`tape_b_mm`는 테두리의 바깥 치수다."""
     tape_a_mm: float
     tape_b_mm: float
     tape_width_mm: float
@@ -33,6 +34,8 @@ class TapeFrame:
     panel_thickness_mm: float
     tape_material: str
     panel_material: str
+    # 창판 중심 − 테이프 중심(세로, + = 전단 시험에서 팁 쪽). 노멀 시험은 0만 쓴다. 0이면 저장·해시에서 빠진다(계약 stage30 §3)
+    panel_shift_b_mm: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
 
     @property
     def area_mm2(self) -> float:
@@ -67,6 +70,9 @@ def validate_frame(f: TapeFrame, base: str = "frame") -> tuple[Issue, ...]:
         number = isinstance(v, (int, float)) and not isinstance(v, bool)
         if not (number and math.isfinite(v) and lo <= v <= hi):
             bad(name, f"{label} 값이 {f'{v:.6g}' if number else repr(v)} mm입니다 — {lo:g} ~ {hi:g} mm 사이로 넣으세요")
+    shift = f.panel_shift_b_mm
+    if not (isinstance(shift, (int, float)) and not isinstance(shift, bool) and math.isfinite(shift)):
+        bad("panel_shift_b_mm", f"창판이 벗어난 거리는 수로 넣으세요(넣은 값 {shift!r})")
     sized = not out
     if f.tape_material == f.panel_material:
         bad("tape_material", f"테이프와 창판의 재료 이름이 같습니다(둘 다 {f.tape_material!r}) — 서로 다른 이름을 쓰세요")
@@ -83,6 +89,11 @@ def validate_frame(f: TapeFrame, base: str = "frame") -> tuple[Issue, ...]:
         if tape - panel > _TOL:
             bad(name, f"테이프 바깥 {side} {tape:.6g} mm가 창판 {side} {panel:.6g} mm보다 커서 테이프가 창판 밖으로 나갑니다 — "
                       "테이프를 줄이거나 창판을 키우세요")
+    room = (f.panel_b_mm - f.tape_b_mm) / 2.0                   # 창판이 테이프 가운데에서 벗어날 수 있는 거리
+    if room > -_TOL and abs(f.panel_shift_b_mm) - room > _TOL:
+        bad("panel_shift_b_mm", f"창판이 테이프 가운데에서 {abs(f.panel_shift_b_mm):.6g} mm 벗어나 테이프가 창판 밖으로 "
+                                f"{abs(f.panel_shift_b_mm) - room:.4g} mm 나갑니다 — 벗어난 거리를 {room:.4g} mm 이하로 줄이거나 "
+                                "창판 세로를 키우세요")
     return tuple(out)
 
 

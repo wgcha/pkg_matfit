@@ -18,6 +18,7 @@ from .tests import JigProfile, TestSetup
 
 if TYPE_CHECKING:   # chit_spec이 이 모듈(PackageSpec)을 import하므로 순환을 피한다
     from .chit_spec import ChitAssembly
+    from .dupont_shear_spec import ShearAssembly
     from .dupont_spec import DupontAssembly
     from .tape_static import TapeAssembly
 
@@ -159,8 +160,9 @@ def is_specimen(pkg: PackageSpec) -> bool:
 IMPORTED_TESTS: tuple[str, ...] = ("impact.chit@1", "compression.static@1", "compression.impact@1")
 IMPORTED_UNSUPPORTED_MSG = ("가져온 상세 모델은 CHIT 충격과 압축 시험(준정적·충격)에서 씁니다 — 굽힘·소형 충격에는 파라미터 "
                             "적층 PKG를 쓰세요(지지·압자가 닿는 면과 스팬을 정할 수 없습니다)")
-FRAME_TEST = "tape.impact@1"                         # 테이프 시험 가운데 듀폰 프레임 시편을 쓰는 것
-TAPE_TESTS: tuple[str, ...] = ("tape.static@1", FRAME_TEST)
+FRAME_TEST, SHEAR_TEST = "tape.impact@1", "tape.shear@1"
+FRAME_TESTS: tuple[str, ...] = (FRAME_TEST, SHEAR_TEST)      # 듀폰 프레임 시편을 쓰는 시험
+TAPE_TESTS: tuple[str, ...] = ("tape.static@1", *FRAME_TESTS)    # 테이프 시편을 쓰는 시험
 TAPE_UNSUPPORTED_MSG = "테이프 시편은 이 시험에 쓸 수 없습니다 — PKG를 고르세요"
 TAPE_ONLY_MSG = "PKG는 이 시험에 쓸 수 없습니다 — 테이프 시편(DCB·ENF)을 고르세요"
 FRAME_UNSUPPORTED_MSG = "듀폰 프레임 시편은 '테이프 고속'에서 씁니다 — DCB·ENF 시편을 고르세요"
@@ -176,7 +178,7 @@ def mixed_plan_text(test_ids: Iterable[str]) -> str:
 
 def package_test_issue(pkg: PackageSpec, test_id: str) -> Issue | None:
     """이 PKG·시편을 그 시험에 쓸 수 있으면 None, 없으면 이유(시험과 시편의 짝은 이 함수만 정한다)."""
-    if test_id == FRAME_TEST:
+    if test_id in FRAME_TESTS:
         if is_tape(pkg) and pkg.frame is not None:
             return None
         msg = FRAME_ONLY_MSG
@@ -314,6 +316,7 @@ class Geometry:
     tape: TapeAssembly | None = field(default=None, metadata={OMIT_DEFAULT: True})   # tape.static@1 조립 형상
     dupont: DupontAssembly | None = field(default=None, metadata={OMIT_DEFAULT: True})   # tape.impact@1 조립 형상(정준 좌표)
     compression: CompressionAssembly | None = field(default=None, metadata={OMIT_DEFAULT: True})  # 압축 조립 형상
+    dupont_shear: ShearAssembly | None = field(default=None, metadata={OMIT_DEFAULT: True})   # tape.shear@1 조립 형상
 
 
 def _pos(x: object) -> bool:
