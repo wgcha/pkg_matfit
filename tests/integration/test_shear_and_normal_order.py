@@ -73,7 +73,8 @@ def test_the_saved_values_run_to_the_end(flow, order):
     for n in (1, 2, 3):
         folder = fx.root / "runs" / rid / "results" / f"stage{n}"
         rec = json.loads((folder / "estimate_check.json").read_text(encoding="utf-8"))
-        assert rec["values"] and not rec["notes"]
+        told = [note for note in rec["notes"] if note.startswith("단계 shear: 이 속도의 곡선으로는 전단 강도를 확인하지 못했습니다")]
+        assert rec["values"] and rec["notes"] == told and bool(told) == ("tape.coh_s0" in {v["key"] for v in rec["values"]})   # 3 m/s 한 속도
 
 
 @pytest.mark.parametrize("table_rate", [20.0, 100.0, 5000.0])

@@ -14,13 +14,16 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from .cohesive import ModeLaw
 from .dupont_calc import DAMPING, MAX_STEPS, STEP_PART, STEPS_TO_BREAK, STEPS_TO_YIELD, ImpactCurve
 from .errors import ErrorCode, MatfitError
+
+ROUGH_STEPS, ROUGH_TIMES = 2100, 5.0    # `rough_solver`: 스텝이 이 수보다 많으면 시간 간격을 이 배까지 늘린다(안정 한계의 절반까지)
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,7 +265,11 @@ def _march(case: ShearCase, law: ModeLaw, rated: bool, step: float) -> tuple[np.
 def simulate(case: ShearCase, law: ModeLaw, *, rated: bool) -> ShearCurve:
     """팁이 창판 윗변에 닿은 때부터 `end_time_s`까지. `law` = 전단 방향의 법칙, `rated` = 속도 항을 켤 것인가(두 방향 모두)."""
     _check(case)
-    x, _, force, tape = _march(case, law, rated, _time_step(case, law))
+    return _solve(case, law, rated, _time_step(case, law))
+
+
+def _solve(case: ShearCase, law: ModeLaw, rated: bool, step: float) -> ShearCurve:
+    x, _, force, tape = _march(case, law, rated, step)
     count, slip = x.shape[1] - 1, x[1] - x[4] - case.lever_mm * x[3]
     curves = (np.linspace(0.0, case.end_time_s, count + 1), force[2], force[1], x[0], x[1], slip)
     for values in curves:
@@ -272,4 +279,22 @@ def simulate(case: ShearCase, law: ModeLaw, *, rated: bool) -> ShearCurve:
                       tape.peel / slid if slid > 0.0 else 0.0)
 
 
-__all__ = ["ShearCase", "ShearCurve", "contact_force", "simulate"]
+def rough_solver(case: ShearCase, law: ModeLaw) -> Callable[..., ShearCurve] | None:
+    """스텝이 많은 케이스(연한 테이프의 긴 기록)를 어림해 빨리 푸는 `simulate`. 추정이 답을 찾아가는 동안만 쓴다. 이 법칙에서 스텝이
+    `ROUGH_STEPS`까지이거나 셀 수 없으면 None. 시간 간격을 늘리고 옆 띠를 하나로 묶는다: 거른 곡선의 차이는 보통 최대 하중의 1 % 안이지만
+    팁이 여러 번 튀는 케이스는 몇 %까지 커, 마지막 답은 `simulate`로 맞춰야 한다."""
+    _check(case)
+    try:
+        step = _time_step(case, law)
+    except MatfitError:
+        return None
+    times = min(case.end_time_s / step / ROUGH_STEPS, ROUGH_TIMES)
+    if times <= 1.0:
+        return None
+    first, *sides, last = case.strips
+    area = sum(a for _, a in sides)
+    merged = replace(case, strips=(first, (sum(y * a for y, a in sides) / area, area), last))
+    return lambda _case, moved, *, rated: _solve(merged, moved, rated, step * times)
+
+
+__all__ = ["ShearCase", "ShearCurve", "contact_force", "rough_solver", "simulate"]

@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -80,6 +80,14 @@ def _missed(stage_id: str, failed: Iterable[str]) -> str:
             "[초기값 추정]이나 검증 역할 케이스로 확인하세요")
 
 
+def _unchecked(stage_id: str, values: Sequence[StartValue], curves: str) -> str:
+    """어림값이 부정확해 찾은 값과 견주지 않은 변수를 알리는 글. 고칠 법은 어림의 까닭 글 끝 문장이다."""
+    advice = next((t for v in values if (t := (v.reason or v.caution).rpartition(". ")[2]).endswith("세요")),
+                  "다른 속도의 케이스를 검증 역할로 넣어 확인하세요")
+    names = ", ".join(LABELS[v.key.partition(".")[2]] for v in values)
+    return f"단계 {stage_id}: {curves}으로는 {names}를 확인하지 못했습니다. 합격해도 값이 틀릴 수 있습니다 — {advice}"
+
+
 def missed_record(stage_id: str, error: Exception) -> dict[str, Any]:
     """`check_stage`가 끝까지 가지 못했을 때 대신 남길 기록."""
     why = error.message if isinstance(error, MatfitError) else f"예상하지 못한 오류 {type(error).__name__}: {error}"
@@ -90,19 +98,24 @@ def check_stage(st: StagePlan, geometries: Mapping[str, Geometry], observations:
                 values: ParameterSet, units: Mapping[str, str], *, locked: bool, stopped: Callable[[], bool]
                 ) -> dict[str, Any]:
     """단계 결과 폴더에 남길 기록 `{stage_id, notes, differs, values}`. `values` = 이 단계가 끝난 재료 값(기준값 ← 앞 확정값 ← 최적 후보),
-    `locked` = 그 값을 확정했는가. 데이터가 정하지 못하는 값(판정이 "어려움")과 이 단계가 찾지 않은 값은 넣지 않는다."""
+    `locked` = 그 값을 확정했는가. 데이터가 정하지 못하는 값(판정이 "어려움")과 이 단계가 찾지 않은 값은 넣지 않는다. 견주지 못한 값은
+    그렇다고 알린다: 합격해도 값이 크게 틀릴 수 있다."""
     assert st.search is not None
     final = values.as_dict()
     rated = any(map(is_rated, st.search.keys))
     is_shear = any(geometries[c.case_id].dupont_shear is not None for c in st.cases)
     estimated = _estimate(st, geometries, observations, final, rated, stopped)
-    seen = [v for v in estimated.values if v.key in st.search.keys and is_fit_param(v.key) and v.can_fit]
+    asked = [v for v in estimated.values if v.key in st.search.keys and is_fit_param(v.key)]
+    seen = [v for v in asked if v.can_fit]
     # 전단의 어림한 강도는 빠른 속도에서 실제보다 크게 나온다: 판정이 "주의"면 다르다고 해서 찾은 값을 의심하지 않는다
     unsure = {v.key for v in seen if v.caution and v.key.endswith((".coh_s0", ".coh_s1")) and is_shear}
     far = [v for v in seen if v.key not in unsure and _is_far(final[v.key], v.value, is_shear and v.key.endswith(".coh_s0"))]
     advice = _ADVICE["rated" if rated else "static"] + (_SLOW_CASE if any(v.key.endswith(".coh_t0") for v in far) else "")
     note = _note(st.stage_id, [(v, final[v.key]) for v in far], units, "확정값" if locked else "찾은 값", advice)
-    notes = [*([note] if far else []), *([_missed(st.stage_id, estimated.failed)] if estimated.failed else [])]
+    lost = [v for v in asked if v.key in unsure or not v.can_fit]
+    curves = "이 속도의 곡선" if any(geometries[c.case_id].tape is None for c in st.cases) else "이 곡선"
+    notes = [*([note] if far else []), *([_unchecked(st.stage_id, lost, curves)] if lost else []),
+             *([_missed(st.stage_id, estimated.failed)] if estimated.failed else [])]
     return {"stage_id": st.stage_id, "notes": notes, "differs": [v.key for v in far],
             "values": [{"key": v.key, "found": final[v.key], "estimate": v.value, "caution": v.caution} for v in seen]}
 

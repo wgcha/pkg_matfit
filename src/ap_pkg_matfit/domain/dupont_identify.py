@@ -2,13 +2,14 @@
 
 계수 이름은 `ModeLaw`의 것이다(재료 파라미터로 옮기는 것은 부르는 쪽): 속도 항을 켜면 `RATED`(고속 강도 기울기·고속 파괴
 에너지), 끄면 `STATIC`(정적 단계의 강도·파괴 에너지)만 본다. 빠른 계산기만 쓰는 순수 계산이고 난수가 없다. 판정은 수십 ms, 추정은
-1초 안팎(떨어지지 않은 전단 곡선은 2초쯤) 걸린다. 처음 값은 두께 방향 시험이고, 전단 방향은 `Reading`(계산기, 거르는 주파수, 글)만 바꿔 쓴다.
+1초 안팎(떨어지지 않은 전단 곡선은 2 ~ 3초) 걸린다. 처음 값은 두께 방향 시험이고, 전단 방향은 `Reading`(계산기, 거르는 주파수, 글)만 바꿔 쓴다.
 """
 from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import product
 from typing import Literal
 
@@ -36,8 +37,11 @@ MIN_POINTS = 10
 SCAN = 8                           # 출발값을 고를 때 계수 하나에 넣어 보는 값의 수
 TRY_BEST = 3                       # 끝까지 맞춰 보는 출발값 수(둘이면 드물게 다른 골에 빠진다)
 FINE_SCAN, FINE_BEST = 16, 5       # 다시 찾을 때(`Reading.many_valleys`) 계수 하나에 넣어 보는 값의 수와 끝까지 맞춰 보는 골의 수
+LEAST_STRENGTH = 0.45              # 어림한 계산기로 찾을 때, (센서 최대 힘 ÷ 테이프 넓이)의 이 몫보다 약한 강도는 풀지 않는다(예시 조건 240개에서 0.54 ~ 1.33)
+SAME_VALLEY = 0.02                 # 어림한 계산기로 찾을 때, 앞서 찾은 답과 로그 거리가 이 안이면 같은 골이라 그만 맞춘다
 LOG_STEP, LOG_LIMIT = 0.03, 0.7    # 로그 공간의 차분 간격, 한 걸음 한도
 MAX_ROUNDS, MAX_DAMPING_TRIES = 12, 5
+QUICK_ROUNDS = 4                   # 어림한 계산기로 찾은 답을 `simulate`로 고치는 걸음 수
 STOP = 1e-4                        # 오차 제곱이 한 걸음에 이 비율보다 적게 줄면 멈춘다
 SPEED_LEVEL = 2.0                  # 테이프 속도가 이 배수 이상 다르면 다른 속도 수준이다
 
@@ -52,6 +56,8 @@ class Reading:
     strength_caution: float = 0.0  # 강도 쪽 민감도가 이보다 작으면 "caution"
     moved: tuple[str, str] = ("벌어짐", "벌어져")
     many_valleys: bool = False     # 떨어지지 않은 곡선에서는 틀린 값에서도 오차가 작은 골이 여럿이라 출발값을 촘촘히 놓고 다시 찾는다
+    # 답을 찾아가는 동안 쓰는 어림한 계산기를 (케이스, 법칙)으로 고른다. 없거나 None을 내면 `simulate`로 찾고, 마지막은 늘 `simulate`로 맞춘다
+    rough: Callable[..., Callable[..., ImpactCurve] | None] | None = None
 
     def seen(self, time: np.ndarray, force: np.ndarray) -> np.ndarray:
         """견줄 때 쓰는 하중."""
@@ -223,11 +229,15 @@ def _valleys(residual: Callable[[np.ndarray], np.ndarray | None], starts: Sequen
     return [np.array([s[i - 1] for s, i in zip(starts, at)]) for _error, at in low[:FINE_BEST]]
 
 
-def _least_squares(residual: Callable[[np.ndarray], np.ndarray | None], x: np.ndarray) -> tuple[np.ndarray, float]:
-    """로그 공간의 감쇠 최소제곱(LM). 계산할 수 없는 값(None)은 나쁜 걸음으로 본다. 결과 (x, 오차 제곱 평균)."""
+def _least_squares(residual: Callable[[np.ndarray], np.ndarray | None], x: np.ndarray,
+                   known: np.ndarray | None = None, rounds: int = MAX_ROUNDS) -> tuple[np.ndarray, float]:
+    """로그 공간의 감쇠 최소제곱(LM). 계산할 수 없는 값(None)은 나쁜 걸음으로 본다. 결과 (x, 오차 제곱 평균). `known` = 다른 출발값에서
+    찾은 답: 그 답으로 모이면 일찍 그만둔다."""
     r = residual(x)
     error, damping = float((r ** 2).mean()), 1e-2
-    for _ in range(MAX_ROUNDS):
+    for _ in range(rounds):
+        if known is not None and np.abs(x - known).max() < SAME_VALLEY:
+            break
         columns = []
         for axis in np.eye(x.size) * LOG_STEP:
             moved = residual(x + axis)
@@ -265,27 +275,48 @@ def estimate(case: ImpactCase, law: ModeLaw, time: np.ndarray, force: np.ndarray
     def fitted(x: np.ndarray) -> ModeLaw:
         return replace(law, **dict(zip(keys, np.exp(x).tolist())))
 
-    def residual(x: np.ndarray) -> np.ndarray | None:        # 하중 차이 ÷ 최대 하중(시작점을 맞춘 뒤)
+    def compared(solve: Callable[..., ImpactCurve], x: np.ndarray) -> np.ndarray | None:      # 하중 차이 ÷ 최대 하중(시작점을 맞춘 뒤)
         try:
-            curve = how.simulate(case, fitted(x), rated=rated)
+            curve = solve(case, fitted(x), rated=rated)
         except MatfitError:
             return None
         begin = _onset(curve.time, curve.force, ONSET * peak)
         return None if begin is None else (how.seen(t, np.interp(t + begin, curve.time, curve.force)) - seen) / size
+    starts = _starts(case, law, peak, keys)
+    probe = fitted(np.array([s[-1 if k in _ENERGIES else len(s) // 2] for k, s in zip(keys, starts)]))
+    exact, quick = partial(compared, how.simulate), how.rough and how.rough(case, probe)
+    least = LEAST_STRENGTH * peak / case.area_mm2
+
+    def residual(x: np.ndarray) -> np.ndarray | None:
+        if not quick:
+            return exact(x)
+        return None if "strength" in keys and x[keys.index("strength")] < math.log(least) else compared(quick, x)
+    tried: list[tuple[np.ndarray, float]] = []
+
+    def deepest(starts: Iterable[np.ndarray]) -> tuple[np.ndarray, float]:
+        """출발값마다 끝까지 맞춰, 지금까지의 답 가운데 오차가 가장 작은 것."""
+        for start in starts:
+            tried.append(_least_squares(residual, start, min(tried, key=lambda f: f[1])[0] if quick and tried else None))
+        return min(tried, key=lambda f: f[1])
 
     # 테이프가 항복하지 않는 출발값은 모두 곡선이 같아 더 고칠 방향이 없다: 오차가 같은 것은 하나만 둔다
     scanned: dict[float, np.ndarray] = {}
-    for x in map(np.array, product(*_starts(case, law, peak, keys))):
+    for x in map(np.array, product(*starts)):
         if (r := residual(x)) is not None:
             scanned.setdefault(round(float((r ** 2).mean()), 12), x)
     if not scanned:
         raise MatfitError(ErrorCode.NUMERICAL_FAILURE, "빠른 계산기가 이 조건에서 측정 곡선과 견줄 곡선을 만들지 못했습니다 — "
                                                        "팁의 속도와 질량, 테이프의 강성 계수가 맞는지 확인하세요")
-    x, error = min((_least_squares(residual, scanned[e]) for e in sorted(scanned)[:TRY_BEST]),
-                   key=lambda found: found[1])
+    first = [scanned[e] for e in sorted(scanned)[:TRY_BEST]]
+    x, error = deepest(first[:1] if quick else first)
     if how.many_valleys and (math.sqrt(error) > REFERENCE_ONLY or how.simulate(case, fitted(x), rated=rated).break_time is None):
-        again = [_least_squares(residual, start) for start in _valleys(residual, _starts(case, law, peak, keys, fine=True))]
-        x, error = min([(x, error), *again], key=lambda found: found[1])
+        x, error = deepest(_valleys(residual, _starts(case, law, peak, keys, fine=True)))
+    elif quick:
+        x, error = deepest(first[1:])
+    if quick:                                                # 어림한 오차는 골의 순서가 바뀔 만큼 틀릴 수 있어 앞의 몇 개를 다시 견준다
+        near = [(float((r ** 2).mean()), y) for y, _e in sorted(tried, key=lambda f: f[1])[:TRY_BEST] if (r := exact(y)) is not None]
+        if near:
+            x, error = _least_squares(exact, min(near, key=lambda f: f[0])[1], rounds=QUICK_ROUNDS)
     best = fitted(x)
     return ImpactEstimate(tuple((k, getattr(best, k)) for k in keys), math.sqrt(error),
                           judge(case, best, rated=rated, how=how))

@@ -44,6 +44,7 @@ JOINT_FIXED = " · {}는 재료 값(없으면 참고값표의 값)으로 고정"
 OWN_SPEED_NOTE = "단계 표가 두 방식과 다릅니다. 하나를 고르면 표가 그 방식으로 바뀝니다"
 
 SourceOf = Callable[[str], str | None]              # 보통 `ScatterService.source_of`
+Clear = Callable[[str], bool]                       # 케이스의 곡선 하나로 한 속도 카드의 두 값을 모두 정할 수 있는가. 보통 `dupont_fit.clear_curves`
 # (시험, 케이스, 단계의 속도 구분) → 새 단계. 피팅 변수는 그 구분에서 찾을 수 있는 `TestKind.fit_keys`, 나머지는 시험 종류의 기본값이다
 NewRow = Callable[[str, tuple[str, ...], Literal["static", "dynamic"]], StageRow]
 Changed = tuple[list[StageRow], Sequence[StageRow], str]      # (단계들, 되돌릴 수 있게 빼 둔 단계들, 안내 글)
@@ -120,9 +121,13 @@ def not_faster(cases: Iterable[CaseSpec], base: Iterable[CaseSpec]) -> tuple[tup
             bool(slow) and found[-1] <= under[0])
 
 
-def default_speed(groups: Sequence[SpeedGroup]) -> SpeedGroup | None:
-    """한 속도 카드의 처음 묶음: 데이터가 있는 가장 빠른 것(빨라야 재료가 끝까지 가서 값이 모두 정해진다), 없으면 가장 빠른 것."""
-    return max(groups, key=lambda g: (g.has_data, g.speed_mm_s), default=None)
+def default_speed(groups: Sequence[SpeedGroup], clear: Clear | None = None) -> SpeedGroup | None:
+    """한 속도 카드의 처음 묶음: `clear`가 참인 케이스가 있는 묶음 가운데 가장 빠른 것(전단은 너무 빠르면 강도를 정하기 어렵다,
+    `dupont_fit.clear_curves`). 그런 묶음이 없으면 데이터가 있는 가장 빠른 것(빨라야 재료가 끝까지 가서 값이 모두 정해진다), 없으면 가장
+    빠른 것."""
+    def told(g: SpeedGroup) -> bool:
+        return clear is not None and g.has_data and any(map(clear, g.case_ids))
+    return max(groups, key=lambda g: (told(g), g.has_data, g.speed_mm_s), default=None)
 
 
 def base_speed(groups: Sequence[SpeedGroup]) -> SpeedGroup | None:
@@ -245,7 +250,7 @@ def saved_stages(texts: Iterable[str]) -> list[list[StageRow]]:
 
 
 def first_choice(choices: Sequence[SpeedChoice], plans: Iterable[Sequence[StageRow]], manifest: Any, test: str,
-                 source_of: SourceOf | None = None) -> SpeedChoice:
+                 source_of: SourceOf | None = None, clear: Clear | None = None) -> SpeedChoice:
     """[초기값 추정] 창이 처음 고르는 것(`choices` 가운데). 저장된 계획(`plans`, 최근 것부터)이 하나라도 속도 항까지면 속도 항까지, 아니면
     한 속도 계획의 속도, 그것도 없으면 `default_speed`. `manifest` = 계획을 읽을 프로젝트(창이 보는 케이스보다 넓을 수 있다)."""
     planned = [c for rows in plans if (c := current_choice(rows, manifest, test, source_of)) is not None]
@@ -256,7 +261,7 @@ def first_choice(choices: Sequence[SpeedChoice], plans: Iterable[Sequence[StageR
         for c in single if p.group is not None else ():
             if set(c.group.case_ids) & set(p.group.case_ids):
                 return c
-    first = default_speed([c.group for c in single])
+    first = default_speed([c.group for c in single], clear)
     return next(c for c in single if c.group == first)
 
 

@@ -25,6 +25,7 @@ import yaml
 
 from ap_pkg_matfit.application import agent_policy as P
 from ap_pkg_matfit.application import plan_builder as PB
+from ap_pkg_matfit.application.dupont_fit import clear_curves
 from ap_pkg_matfit.application.nondefault import bounds_nondefault
 from ap_pkg_matfit.domain.digest import clip_text
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
@@ -654,7 +655,8 @@ def _plan_draft(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         if args.get("base_recipe"):
             base = _read_yaml(app, _existing_recipe(app, args["base_recipe"], "base_recipe"), "base_recipe")
         source_of = getattr(getattr(app, "scatter", None), "source_of", None)
-        all_cases = [c for d in drafts for c in (d.cases or PB.fit_cases(m, d.test, source_of, lock_from=d.lock_from))]
+        clear = clear_curves(ps)
+        all_cases = [c for d in drafts for c in (d.cases or PB.fit_cases(m, d.test, source_of, lock_from=d.lock_from, clear=clear))]
         package_id = _plan_package(app, m, list(dict.fromkeys(all_cases)), base)
         rel = PB.agent_recipe_path(recipe_id)
         files = app.project_files
@@ -676,7 +678,8 @@ def _plan_draft(ctx: ToolContext, args: Mapping[str, Any]) -> object:
                 revision = 1
         recipe, issues = PB.draft_recipe(
             m, drafts, recipe_id=recipe_id, base=base, execution_profile=profile, package_id=package_id,
-            adaptive=True, created_by=f"agent:{ctx.session.session_id}", revision=revision, source_of=source_of)
+            adaptive=True, created_by=f"agent:{ctx.session.session_id}", revision=revision, source_of=source_of,
+            clear=clear)
         if issues:
             rows = tuple(Issue(ErrorCode.INVALID_INPUT,
                                "execution_profile" if row == PB.RECIPE_ISSUE_ROW else f"stages.{row}", msg)
@@ -710,7 +713,7 @@ _STAGE_ITEM = {
                           "description": "피팅 변수 쉼표 목록(예 \"emc.static_e, die.static_e\", fit_key_options)"},
         "cases": {"type": "string", "maxLength": 2000,
                   "description": "케이스 ID 쉼표 목록(생략·\"\" = 그 시험의 fit 케이스, 산포 대표 케이스 제외. 테이프 고속·고속 전단은 "
-                                 "lock_from이 없으면 가장 빠른 속도만, 뒤 단계가 lock_from으로 받는 바탕이면 가장 느린 속도만. 충격 압축은 "
+                                 "lock_from이 없으면 가장 빠른 속도만(고속 전단은 두 값을 모두 정할 수 있는 가장 빠른 속도), 뒤 단계가 lock_from으로 받는 바탕이면 가장 느린 속도만. 충격 압축은 "
                                  "lock_from이 없으면 가장 빠른 속도만, material_keys에 cs_c가 있으면 모든 속도)"},
         "max_evaluations": {"type": "integer", "minimum": 1, "maximum": MAX_EVALUATIONS,
                             "description": "최대 시도 횟수(생략 = max(12, 변수 수 × 10))"},

@@ -299,6 +299,7 @@ def _fit_advise(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         if not keys:
             raise invalid("keys", "run_id 없이 부르면 keys(<재료>.<파라미터> 쉼표 목록)가 필요합니다", ("fit_key_options",))
         cases = _csv(args.get("case_ids"), "case_ids", MAX_CASE_IDS, _CASE_RE)
+        _check_known(app, test, cases)
         budget = args.get("budget")
         fa = adv.advise_plan(stage_id, test, cases, keys, None if budget is None else int(budget))
     starts, start_notes = _start_values(app, _advised_cases(app, args, run_id, stage_id), [str(k.key) for k in fa.keys])
@@ -319,6 +320,15 @@ def _fit_advise(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     return fit_budget(data, ("keys", "groups", "notes"))
 
 
+def _check_known(app: Any, test: str, cases: Sequence[str]) -> None:
+    """없는 시험·케이스로 물으면 `plan_draft`와 같은 글로 알린다(그대로 두면 근거 없는 추천이 정상 답처럼 나온다)."""
+    if test not in app.registry.refs("test"):
+        raise invalid("test", f"등록되지 않은 시험입니다: {test!r} (registry_list kind=test)", ("registry_list",))
+    known = {c.case_id for c in app.project_service.load().cases}
+    if lost := [c for c in cases if c not in known]:
+        raise invalid("case_ids", f"프로젝트에 없는 케이스입니다: {', '.join(map(repr, lost))}", ("project_overview",))
+
+
 def _advised_cases(app: Any, args: Mapping[str, Any], run_id: str, stage_id: str) -> Sequence[str]:
     """추천한 케이스: 실행이면 그 단계의 케이스, 계획이면 `case_ids`."""
     if not run_id:
@@ -330,15 +340,20 @@ def _advised_cases(app: Any, args: Mapping[str, Any], run_id: str, stage_id: str
 def _start_values(app: Any, case_ids: Sequence[str], keys: Sequence[str]) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
     """(테이프 케이스의 데이터로 추정한 재료 시작값 행, 메모). 테이프 케이스가 없으면 빈 것. `suggested`는 화면의 [초기값 추정]
     창이 처음부터 체크하는 값과 같다. 고속 케이스에서 정적 값만 물으면(`keys`) 창의 한 속도 카드와 같은 값이다. 창처럼 피팅 역할만 쓰고,
-    뺀 케이스는 메모에 적는다."""
+    뺀 케이스와 까닭은 메모에 적는다."""
     m = app.project_service.load()
     checks = [c.case_id for cid in dict.fromkeys(case_ids) if (c := m.case(cid)) is not None and c.test_id in TAPE_TESTS and c.role != "fit"]
     left = (f"{', '.join(checks)}: 검증용 케이스라 시작값을 추정하지 않습니다 — 3번 탭에서 역할을 피팅으로 바꾸거나 피팅 케이스로 물으세요",
             ) if checks else ()
     # DCB·ENF, 듀폰 프레임의 노멀과 전단: 저마다 자기 시험의 케이스만 고른다
-    for fit in (tape_fit_for(app), dupont_fit_for(app), dupont_fit_for(app, TAPE_SHEAR.test_id)):
-        cases = fit.fit_cases(case_ids) if fit is not None else ()
-        if fit is not None and cases:
+    fits = [fit for fit in (tape_fit_for(app), dupont_fit_for(app), dupont_fit_for(app, TAPE_SHEAR.test_id)) if fit is not None]
+    lost: dict[str, str] = {}
+    ready = [(fit, fit.fit_cases(case_ids, lost)) for fit in fits]
+    if empty := [cid for cid in lost if m.case(cid).dataset_id is None]:
+        left += (f"{', '.join(empty)}: 시험 데이터가 없어 시작값을 추정하지 않습니다 — 데이터를 등록한 뒤 다시 물으세요",)
+    left += tuple(f"{cid}: 시작값을 추정하지 못했습니다 — {why}" for cid, why in lost.items() if cid not in empty)
+    for fit, cases in ready:
+        if cases:
             found = fit.estimate_keys(keys, cases) if isinstance(fit, DupontFit) else fit.estimate(cases)
             return [{"key": v.key, "value": sig4(v.value), "can_fit": v.can_fit, "suggested": v.suggested,
                      "note": " · ".join(t for t in (v.reason or (f"주의: {v.caution}" if v.caution else ""), v.remark) if t)}

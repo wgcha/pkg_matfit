@@ -71,6 +71,30 @@ def test_a_shear_strength_that_is_too_high_passes_and_is_told(app):
     assert f"ESTIMATE_DIFFERS:{S0}" in flags
 
 
+def test_a_strength_the_curve_cannot_check_is_told(app):
+    """3 m/s 한 속도 카드: 강도가 1.4배 틀려도 합격하고 어림값도 부정확해 견주지 못한다. 그렇다고 알린다."""
+    path = app.project_root / RECIPE
+    path.write_text(path.read_text(encoding="utf-8").replace("cases: [shear_2]", "cases: [shear_3]"), encoding="utf-8")
+    fit, ps = dupont_fit.dupont_fit_for(app, TAPE_SHEAR.test_id), app.project_service
+    guess = next(v.value for v in fit.estimate_speed(fit.fit_cases(["shear_3"])).values if v.key == S0)
+    ps.update_baseline({S0: 1.4 * guess})
+    ps.set_search_bounds([(S0, 1.38 * guess, 1.45 * guess)])
+    rid, run, rec = _run(app)
+    (note,) = rec["notes"]
+    assert "이 속도의 곡선으로는 전단 강도를 확인하지 못했습니다" in note and "더 느린 속도의 곡선" in note and rec["differs"] == []
+    _said_everywhere(app, rid, run, note)
+    approvals = app.approval_service
+    assert note in approvals._warnings(rid, approvals._plan(rid))                                 # noqa: SLF001 - 승인 화면의 경고
+    old = {**rec, "notes": []}                                                                    # 이 알림이 없던 때의 실행
+    (run / "results/stage1" / estimate_check.FILE).write_text(json.dumps(old), encoding="utf-8")
+    assert "확인하지 못했습니다" not in run_data.tape_warnings(app.project_root, rid, run_data.load_plan(app.project_root, rid), ())
+    assert not [n for n in app.run_reader.stage_digest(rid, "shear_fit").get("notes", ()) if "확인하지 못했습니다" in n]
+
+
+def test_a_card_from_a_clear_speed_is_quiet(app):
+    assert _run(app)[2]["notes"] == []
+
+
 def test_a_check_that_breaks_leaves_the_reason(app, monkeypatch):
     def broken(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
         raise RuntimeError("계산 실패")
