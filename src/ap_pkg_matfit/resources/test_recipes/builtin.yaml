@@ -37,6 +37,7 @@ recipes:
         friction_decay: 0.0
         crack_friction: 0.0
   - {recipe_id: tape_impact_std, kind: tape_impact, template: {}}
+  - {recipe_id: tape_shear_std, kind: tape_shear, template: {}}
   - recipe_id: compression_std
     kind: compression
     body:

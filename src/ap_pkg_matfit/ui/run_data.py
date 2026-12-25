@@ -18,8 +18,8 @@ from ap_pkg_matfit.domain import labels as _labels
 from ap_pkg_matfit.domain.curves import ABSORBED_ENERGY
 from ap_pkg_matfit.domain.energy_check import FLAG_NOTES
 from ap_pkg_matfit.domain.run_view import (  # noqa: F401 - 화면 모듈·시험이 이 이름들을 run_data에서 import한다
-    AlignedCurve, Candidate, Observation, ParamRow, StageLive, align_for_display, as_float, best_of, best_so_far,
-    candidates_of, case_of_job, curve_from_result, param_rows, plan_stage, stage_live_from,
+    AlignedCurve, Candidate, FilteredCurves, Observation, ParamRow, StageLive, align_for_display, as_float, best_of, best_so_far,
+    candidates_of, case_of_job, curve_from_result, filtered_for_display, judging_stage, param_rows, plan_stage, stage_live_from,
 )
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files
@@ -297,21 +297,20 @@ def read_observation(root: Path, meta_rel: str) -> Observation | None:
     meta = _read_json(mp)
     if not isinstance(meta, dict):
         return None
-    band = _read_csv(mp.parent / "band.csv")
+    band, tgt = (_read_csv(mp.parent / f"{name}.csv") for name in ("band", "target"))
+    target = (np.array([_f(r["x"]) for r in tgt]), np.array([_f(r["y"]) for r in tgt])) if tgt else None
     if band:
         x = np.array([_f(r["x"]) for r in band])
         mean = np.array([_f(r["mean"]) for r in band])
         lo = np.array([_f(r["min"]) for r in band])
         hi = np.array([_f(r["max"]) for r in band])
     else:
-        tgt = _read_csv(mp.parent / "target.csv")
-        if not tgt:
+        if target is None:
             return None
-        x = np.array([_f(r["x"]) for r in tgt])
-        mean = np.array([_f(r["y"]) for r in tgt])
+        x, mean = target
         lo, hi = mean, mean
     return Observation(str(meta.get("case_id")), str(meta.get("x_kind", "")), str(meta.get("x_unit", "")),
-                       str(meta.get("y_unit", "N")), x, mean, lo, hi, bool(meta.get("synthetic")))
+                       str(meta.get("y_unit", "N")), x, mean, lo, hi, bool(meta.get("synthetic")), target)
 
 
 def stage_observations(root: Path, stage: Mapping[str, Any] | None) -> dict[str, Observation]:
@@ -359,6 +358,7 @@ class Kpi:
     case_id: str = ""          # 값이 한 케이스의 것이면 그 케이스(테이프 시험)
     detail: str = ""           # 케이스별 값(툴팁)
     reference: bool = False    # 점수에 넣지 않는 지표(무게 0): 합격·불합격 색을 쓰지 않는다
+    label: str = ""            # `METRIC_KO` 대신 쓸 이름(거른 곡선에서 잰 최대 충격력)
 
     @property
     def level(self) -> str:
@@ -444,10 +444,14 @@ def tape_rows(rows: Sequence[Mapping[str, str]], best: Mapping[str, str] | None 
 
 
 def mark_reference(rows: Sequence[Mapping[str, str]], plan: Mapping[str, Any] | None) -> list[Mapping[str, str]]:
-    """목적함수의 무게가 0인 지표(점수에 넣지 않고 참고로만 재는 것)의 행에 `reference` 표시를 더한다."""
-    zero = {(str(st.get("stage_id")), str(m.get("name"))) for st in (plan or {}).get("stages", [])
-            for m in (st.get("objective") or {}).get("metrics") or () if not m.get("weight", 1.0)}
-    return [{**r, "reference": "1"} if (r.get("stage_id"), r.get("metric")) in zero else r for r in rows]
+    """목적함수의 무게가 0인 지표(점수에 넣지 않고 참고로만 재는 것)의 행에 `reference` 표시를, 거른 곡선에서 잰 최대 충격력의 행에
+    그 이름(`label`)을 더한다."""
+    specs = {str(st.get("stage_id")): st.get("objective") or {} for st in (plan or {}).get("stages", [])}
+    zero = {(sid, str(m.get("name"))) for sid, spec in specs.items() for m in spec.get("metrics") or () if not m.get("weight", 1.0)}
+    hz = {sid: float(spec.get("lowpass_hz") or 0.0) for sid, spec in specs.items()}
+    rows = [{**r, "reference": "1"} if (r.get("stage_id"), r.get("metric")) in zero else r for r in rows]
+    return [{**r, "label": name} if (name := _labels.filtered_name(str(r.get("metric")), hz.get(str(r.get("stage_id")), 0.0))) else r
+            for r in rows]
 
 
 def best_ids(root: Path, run_id: str, plan: Mapping[str, Any] | None) -> dict[str, str]:
@@ -465,7 +469,7 @@ def tape_kpis(rows: Sequence[Mapping[str, str]], metrics: Sequence[str] = TAPE_M
     out = []
     for m in metrics:
         ks = [Kpi(m, r.get("unit", ""), _f(r.get("observed")), _f(r.get("simulated")), abs(_f(r.get("rel_error_pct"))),
-                  str(r.get("case_id", "")), reference=bool(r.get("reference"))) for r in rows if r.get("metric") == m]
+                  str(r.get("case_id", "")), reference=bool(r.get("reference")), label=r.get("label", "")) for r in rows if r.get("metric") == m]
         ks = [k for k in ks if np.isfinite(k.simulated)]
         if not ks:
             out.append(Kpi(m, "", float("nan"), float("nan"), float("nan")))
@@ -536,7 +540,8 @@ def validation_view(plan: Mapping[str, Any] | None, cases: Sequence[Any]) -> Val
         view.rows.extend({"stage_id": sid, "candidate_id": "c0001", "case_id": cid, "metric": m.name, "unit": m.unit,
                           **{k: "" if v is None else str(v) for k, v in (("observed", m.observed), ("simulated", m.simulated),
                                                                         ("rel_error_pct", m.rel_error_pct))},
-                          "verdict": m.verdict, "reference": "1" if m.name in c.unscored else ""}
+                          "verdict": m.verdict, "reference": "1" if m.name in c.unscored else "",
+                          "label": _labels.filtered_name(m.name, getattr(c, "lowpass_hz", 0.0))}
                          for m in c.evaluation.metrics)
     return view
 

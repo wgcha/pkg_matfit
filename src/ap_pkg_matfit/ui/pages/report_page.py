@@ -114,7 +114,7 @@ class ReportPage(QWidget):
         self.stepper = Stepper(("검토", "승인", "내보내기"))
         self.kpi_cards = [KpiCard(m) for m in rd.FIVE_METRICS]     # 5대 지표 단계(굽힘)
         self.tape_cards = [KpiCard(m) for m in rd.TAPE_METRICS]     # 흡수 에너지를 재는 단계(테이프 정적·준정적 압축)
-        self.fast_cards = [KpiCard(m) for m in rd.FAST_METRICS]     # 하중–시간 단계(CHIT·테이프 고속·충격 압축)
+        self.fast_cards = [KpiCard(m) for m in rd.FAST_METRICS]     # 하중–시간 단계(CHIT·테이프 고속·고속 전단·충격 압축)
         # 지표 묶음 → 카드. 고른 단계의 시험 설명서가 묶음을 정하고(`rd.card_metrics`), 처음 보는 묶음이면 카드를 더 만든다
         self._card_sets: dict[tuple[str, ...], list[KpiCard]] = {
             rd.FIVE_METRICS: self.kpi_cards, rd.TAPE_METRICS: self.tape_cards, rd.FAST_METRICS: self.fast_cards}
@@ -368,8 +368,9 @@ class ReportPage(QWidget):
 
     def _show_cards(self) -> None:
         """지표 카드: 고른 단계의 시험이 재는 지표(시험 설명서, `rd.card_metrics`) — 굽힘은 5대 지표, 테이프 정적·준정적 압축은 강성·
-        최대 하중·흡수 에너지, 하중–시간 시험(CHIT·테이프 고속·충격 압축)은 최대 충격력·충격량·접촉 시간. 값은 그 단계의 최적 후보
-        것이다. '검증'이면 고른 케이스와 같은 시험의 검증 케이스만으로, 그 시험이 재는 지표를 보인다."""
+        최대 하중·흡수 에너지, 하중–시간 시험(CHIT·테이프 고속·고속 전단·충격 압축)은 최대 충격력·충격량·접촉 시간. 값은 그 단계의
+        최적 후보 것이다(단계마다 따로: 노멀과 전단은 하중의 크기와 재는 방법이 달라 섞지 않는다). '검증'이면 고른 케이스와 같은
+        시험의 검증 케이스만으로, 그 시험이 재는 지표를 보인다."""
         v = self._picked_validation()
         if v is not None:
             test = v.tests.get(self.overlay.case(), "")
@@ -472,8 +473,12 @@ class ReportPage(QWidget):
         stages = sorted({st for st, _, _ in data})
         names = rd.METRIC_KO
         ref = {(r.get("stage_id"), f"{r.get('case_id')}:{r.get('metric')}") for r in rows if r.get("reference")}
+        # 눈금은 짧은 이름, 거른 값이라는 말은 축 아래에. 거르지 않은 케이스가 함께 있으면 눈금에서 거른 것을 가리킨다
+        long = {(r.get("stage_id"), f"{r.get('case_id')}:{r.get('metric')}"): r["label"] for r in rows if r.get("label")}
+        mixed = bool(long) and any(lab.endswith(":peak_force") and (st, lab) not in long for st, lab, _ in data)
+        filtered = sorted({f"* {name}" if mixed else name for name in long.values()})
         labels = [f"{lab.partition(':')[0]} · {names.get(lab.partition(':')[2], lab.partition(':')[2])}"
-                  + ("(참고)" if (st, lab) in ref else "") for st, lab, _ in data]
+                  + ("*" if mixed and (st, lab) in long else "") + ("(참고)" if (st, lab) in ref else "") for st, lab, _ in data]
         colors = [REFERENCE_COLOR if (st, lab) in ref else theme.CHART_COLORS[stages.index(st) % len(theme.CHART_COLORS)]
                   for st, lab, _ in data]
         errs = [abs(e) for _, _, e in data]
@@ -488,7 +493,7 @@ class ReportPage(QWidget):
             if lim <= top * 1.6:
                 ax.axvline(lim, color=col, linewidth=1, linestyle=(0, (3, 3)))
         ax.set_xlim(0, top * 1.45)
-        ax.set_xlabel("상대 오차 |%|  (점선: 5%·10% 기준)")
+        ax.set_xlabel("\n".join(["상대 오차 |%|  (점선: 5%·10% 기준)", *filtered]))
         from matplotlib.patches import Patch
 
         shown = {self._validation.stage_id: VALIDATION_ITEM} if self._validation is not None else {}
@@ -513,8 +518,9 @@ class ReportPage(QWidget):
         self.overlay.set_cases(sorted(set(curves) | set(obs)))
         case = self.overlay.case()
         sim = curves.get(case, {}).get("simulated")
-        self.overlay.draw(obs.get(case), {"후보": sim} if sim is not None else {}, "후보", None,
-                          "단계 결과가 아직 없습니다.")
+        drawn = {"후보": sim} if sim is not None else {}
+        self.overlay.draw(obs.get(case), drawn, "후보", None, "단계 결과가 아직 없습니다.", scored=stage.get("kind") != "validate",
+                          filtered=rd.filtered_for_display(rd.judging_stage(self._plan, stage, case), obs.get(case), drawn))
 
     def _show_ranks(self) -> None:
         ranks = rd.rank_summary(self._app.project_root, self.run_id) if self.run_id else []

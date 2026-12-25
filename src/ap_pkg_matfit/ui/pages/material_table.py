@@ -53,6 +53,7 @@ from ap_pkg_matfit.domain.knowledge.plausibility import ROOM_TEMPERATURE_KO, Gra
 from ap_pkg_matfit.domain.materials import ParameterSpec
 from ap_pkg_matfit.domain.search_bounds import (SOURCE_KO, KeyBounds, Limit, auto_rule_text, check_bounds,
                                                 key_bounds, model_lower)
+from ap_pkg_matfit.application.dupont_fit import NORMAL, SHEAR, frame_side
 from ap_pkg_matfit.application.material_card_library import values_match
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.coupon_editor import CouponEditor
@@ -81,8 +82,11 @@ COLUMNS: tuple[tuple[str, str, float], ...] = (
     ("coh_fg1", "평탄 비율 I", 1.0), ("coh_fg2", "평탄 비율 II", 1.0),
     ("coh_t1", "고속 강도 기울기 [MPa]", 1.0), ("coh_edot_t", "강도 기준 속도 [1/s]", 1.0),
     ("coh_g1c_inf", "고속 파괴에너지 I [N/mm]", 1.0), ("coh_edot_g1", "파괴에너지 기준 속도 [1/s]", 1.0),
+    ("coh_s1", "고속 전단 강도 기울기 [MPa]", 1.0), ("coh_edot_s", "전단 강도 기준 속도 [1/s]", 1.0),
+    ("coh_g2c_inf", "고속 파괴에너지 II [N/mm]", 1.0), ("coh_edot_g2", "파괴에너지 II 기준 속도 [1/s]", 1.0),
 )
-PARAMS = tuple(p for p, _h, _s in COLUMNS)
+COLUMN_OF = {p: 2 + k for k, (p, _h, _s) in enumerate(COLUMNS)}          # 파라미터 → 표의 열 번호
+PARAMS = tuple(p for p in COLUMN_OF if p not in SHEAR.rates)              # 전단의 속도 열은 따로다: 전단 시편에서만 보인다(`_show_extra`)
 EROSION = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
 HARDENING = ("swift_k", "swift_e0", "swift_n", "hs_sat", "hs_m", "hs_p", "hs_weight", "curve_eps_max")
 RATE = RATE_KEYS                     # 속도 항 C·p 열(경화식·동적 계수 묶음)
@@ -114,7 +118,7 @@ VIEWS: Mapping[str, _View] = {
         "패키지 재료가 없습니다.", (Qt.Horizontal, (600, 400)),      # 3 : 2(사용자가 끌어 바꿀 수 있다)
         False, 320),
     "tape": _View(
-        frozenset({"rho", "nu", "static_e", *COH_REQUIRED}), frozenset(COHESIVE_COLUMNS) - set(COH_REQUIRED), False,
+        frozenset({"rho", "nu", "static_e", *COH_REQUIRED}), frozenset({*COHESIVE_COLUMNS, *SHEAR.rates}) - set(COH_REQUIRED), False,
         "강성·평탄 비율·속도 열 보기", "시편 저장",
         "칸을 두 번 눌러 초기값(기준값)을 고치고 [시편 저장]을 누르면 저장됩니다. 기울임 흐린 값은 기본값, 회색 칸은 그 재료가 "
         "쓰지 않는 값입니다. 강성은 비우면 E와 ν로 정하고, 평탄 비율은 비우면 0입니다.",
@@ -289,7 +293,7 @@ class MaterialTable(QWidget):
                                    | QAbstractItemView.AnyKeyPressed | QAbstractItemView.SelectedClicked)
         self.note = QLabel()
         self.view = "pkg"
-        self._extra_on = {**{v: spec.extra_on for v, spec in VIEWS.items()}, "frame": True}      # `_extra_slot` → 켜짐
+        self._extra_on = {**{v: spec.extra_on for v, spec in VIEWS.items()}, "frame": True, "shear": True}      # `_extra_slot` → 켜짐
         self._editor: CouponEditor | None = None           # 시편 편집기: 처음 테이프 보기로 바꿀 때 찾는다
         self.extra_check = QCheckBox()
         self.extra_check.toggled.connect(self._show_extra)
@@ -465,7 +469,7 @@ class MaterialTable(QWidget):
             return
         why = self._estimator.reason()
         self.estimate_btn.setEnabled(not why)
-        curve = "하중–시간" if self._extra_slot() == "frame" else "하중–변위"
+        curve = "하중–시간" if self._extra_slot() in ("frame", "shear") else "하중–변위"
         self.estimate_btn.setToolTip(why or f"등록한 {curve} 데이터로 테이프 재료의 시작값을 추정합니다. 고른 값은 표에만 들어가고 "
                                             f"[{self.save_name}] 때 저장됩니다.")
 
@@ -478,8 +482,13 @@ class MaterialTable(QWidget):
             self._editor.checked.connect(self._sync_extra)
 
     def _extra_slot(self) -> str:
-        """체크 칸을 따로 기억하는 이름: "pkg" | "tape" | "frame"(테이프 보기에서 듀폰 프레임을 열었을 때)."""
-        return "frame" if self.view == "tape" and self._editor is not None and self._editor.is_frame else self.view
+        """체크 칸을 따로 기억하는 이름: "pkg" | "tape" | "frame"(테이프 보기에서 듀폰 프레임을 열었을 때) | "shear"(그 가운데 전단
+        시험의 시편)."""
+        if self.view != "tape" or self._editor is None or not self._editor.is_frame:
+            return self.view
+        package = self._editor.package()
+        side = None if package is None else frame_side(self._editor.app.project_service.load(), package)
+        return "shear" if side is SHEAR else "frame"
 
     def _sync_extra(self) -> None:
         """체크 칸과 열을 기억한 상태로 맞춘다."""
@@ -490,9 +499,11 @@ class MaterialTable(QWidget):
         self._show_extra(on)
 
     def _show_extra(self, on: bool) -> None:
-        self._extra_on[self._extra_slot()] = bool(on)
+        slot = self._extra_slot()
+        self._extra_on[slot] = bool(on)
+        other = (NORMAL if slot == "shear" else SHEAR).rates           # 속도 열은 지금 시편의 시험이 정하는 것만
         for p in VIEWS[self.view].extra:
-            self.table.setColumnHidden(2 + PARAMS.index(p), not on)
+            self.table.setColumnHidden(COLUMN_OF[p], not on or p in other)
 
     # ---- 채우기
     def set_bounds_context(self, specs: Mapping[str, ParameterSpec],
@@ -725,9 +736,9 @@ class MaterialTable(QWidget):
                 if g not in GRADE_BG:
                     continue
                 mat, _, p = key.partition(".")
-                if mat not in rows or p not in PARAMS:
+                if mat not in rows or p not in COLUMN_OF:
                     continue
-                r, c = rows[mat], 2 + PARAMS.index(p)
+                r, c = rows[mat], COLUMN_OF[p]
                 it = self.table.item(r, c)
                 if it is None:
                     continue
@@ -760,8 +771,8 @@ class MaterialTable(QWidget):
 
     def grade_of(self, material: str, param: str) -> str:
         """기준값 칸 등급 표시(시험용): "" | caution | at_limit | unphysical(배경색으로)."""
-        it = self.table.item(self._row_of(material), 2 + PARAMS.index(param))
-        if it is None or (self._row_of(material), 2 + PARAMS.index(param)) not in self._grade_marked:
+        it = self.table.item(self._row_of(material), COLUMN_OF[param])
+        if it is None or (self._row_of(material), COLUMN_OF[param]) not in self._grade_marked:
             return ""
         col = it.background().color().name().upper()
         return "unphysical" if col == GRADE_BG[Grade.UNPHYSICAL] else "caution"
@@ -881,7 +892,7 @@ class MaterialTable(QWidget):
         r = self._row_of(material)
         mode = self._rows[r][1]
         cur = self._row_numbers(r)
-        want = {k: v for k, v in card.values if k in PARAMS and applicable(mode, k)}
+        want = {k: v for k, v in card.values if k in COLUMN_OF and applicable(mode, k)}
         return cur is None or not values_match(want, cur)
 
     def _card_cell(self, r: int, mat: str) -> None:
@@ -1091,7 +1102,7 @@ class MaterialTable(QWidget):
         first = self.table.item(r, 2)
         first.setText(f"카드 원본 사용 · {short_keyword(card.keyword)} (값 칸 잠금)")
         first.setToolTip(_raw_tip(card))
-        self.table.setSpan(r, 2, 1, len(COLUMNS))
+        self.table.setSpan(r, 2, 1, len(PARAMS))              # 전단의 속도 열은 숨어 있거나 빈 잠긴 칸으로 보인다
 
     def _mark_default(self, it: QTableWidgetItem) -> None:
         f = QFont(it.font())
@@ -1149,15 +1160,15 @@ class MaterialTable(QWidget):
     # ---- 읽기
     def set_value(self, material: str, param: str, text: str) -> None:
         r = next(i for i, (m, _md) in enumerate(self._rows) if m == material)
-        self.table.item(r, 2 + PARAMS.index(param)).setText(text)
+        self.table.item(r, COLUMN_OF[param]).setText(text)
 
     def cell_text(self, material: str, param: str) -> str:
         r = next(i for i, (m, _md) in enumerate(self._rows) if m == material)
-        return self.table.item(r, 2 + PARAMS.index(param)).text()
+        return self.table.item(r, COLUMN_OF[param]).text()
 
     def is_default(self, material: str, param: str) -> bool:
         r = next(i for i, (m, _md) in enumerate(self._rows) if m == material)
-        return self.table.item(r, 2 + PARAMS.index(param)).data(Qt.UserRole) == "default"
+        return self.table.item(r, COLUMN_OF[param]).data(Qt.UserRole) == "default"
 
     def empty_columns(self, material: str, params: Iterable[str]) -> list[str]:
         """이 재료 행에서 비어 있는 칸의 열 이름(단위 뺌)."""
@@ -1209,7 +1220,7 @@ class MaterialTable(QWidget):
 
     # ---- 탐색 범위
     def _initial(self, r: int, p: str) -> float | None:
-        it = self.table.item(r, 2 + PARAMS.index(p))
+        it = self.table.item(r, COLUMN_OF[p])
         text = it.text().strip() if it is not None and it.flags() & Qt.ItemIsEnabled else ""
         try:
             return float(text) if text else None
@@ -1225,7 +1236,7 @@ class MaterialTable(QWidget):
         """이 표에는 행이 생길 수 없는 계수인데 그 재료를 `modes`(저장된 PKG·시편들이 쓰는 모델)로 쓰는 곳에서는 탐색하는가.
         그런 계수의 범위와 한계는 여기서 보고 지운 것이 아니므로 저장할 때 남긴다. 값을 비워 행이 사라진 계수는 아니다."""
         mat, _, p = key.partition(".")
-        here = p in PARAMS and self._searched(self.row_modes().get(mat, "auto"), p)
+        here = p in COLUMN_OF and self._searched(self.row_modes().get(mat, "auto"), p)
         return not here and any(self._searched(mode, p) for mode in modes)
 
     def key_bounds(self) -> dict[str, tuple[ParameterSpec, KeyBounds]]:
@@ -1234,13 +1245,13 @@ class MaterialTable(QWidget):
         out: dict[str, tuple[ParameterSpec, KeyBounds]] = {}
         self._derived: dict[str, str] = {}
         for r, (mat, mode) in enumerate(self._rows):
-            for p in PARAMS:
+            for p in COLUMN_OF:
                 if not self._searched(mode, p):
                     continue
                 spec = self._specs[p]
                 key = f"{mat}.{p}"
                 x0 = self._initial(r, p)
-                if x0 is None and spec.initial_from in PARAMS:
+                if x0 is None and spec.initial_from in COLUMN_OF:
                     x0 = self._initial(r, spec.initial_from)
                     if x0 is not None:
                         self._derived[key] = _head(spec.initial_from)
@@ -1586,13 +1597,13 @@ class MaterialTable(QWidget):
         it.setData(EXACT_VALUE_ROLE, v)
 
     def _value_item(self, rows: Mapping[str, int], mat: str, p: str) -> QTableWidgetItem | None:
-        if mat not in rows or p not in PARAMS:
+        if mat not in rows or p not in COLUMN_OF:
             return None
         r = rows[mat]
         mode = self._rows[r][1]
         if mode == RAW_MODE or not applicable(mode, p):
             return None
-        return self.table.item(r, 2 + PARAMS.index(p))
+        return self.table.item(r, COLUMN_OF[p])
 
     def _mark_user(self, it: QTableWidgetItem, source: str = "재료 추천") -> None:
         f = QFont(it.font())

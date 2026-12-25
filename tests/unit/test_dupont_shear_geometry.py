@@ -1,6 +1,7 @@
 """테이프 고속 전단 시험의 조건·조합 검사와 조립 형상(계약 stage30-tape-shear §2·§5). 치수는 일반 예시값이다."""
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 import pytest
@@ -8,7 +9,7 @@ from chit_q2_helpers import fixed_parts, rig
 
 from ap_pkg_matfit.domain import dupont_geometry
 from ap_pkg_matfit.domain.dupont_shear_geometry import (
-    build_assembly, check, fall_room, mount_issues, spec_issues, standout, travel_room,
+    MAKE_FRAME, build_assembly, check, fall_room, mount_issues, rise_limit, spec_issues, standout, suits, travel_room,
 )
 from ap_pkg_matfit.domain.dupont_shear_spec import ShearAssembly, default_shear_spec
 from ap_pkg_matfit.domain.dupont_spec import default_spec
@@ -92,6 +93,67 @@ def test_each_check_on_both_sides(text, path, good, bad, level):
         return [i.severity for i in check(frame, spec) if text in i.message]
 
     assert levels(good) == [] and levels(bad) == [level]
+
+
+def test_advice_does_not_send_back_and_forth():
+    """팁이 높은 받침을 때리는 배치: 벌리면 좁은 지그 판이 받침에 걸치지 않게 되면 벌리라고 하지 않는다."""
+    def told(width):
+        spec = SPEC
+        for path, value in (("supports.thickness_mm", 70.0), ("supports.span_mm", 30.0), ("tip.diameter_mm", 30.0),
+                            ("jig_plate.size_a_mm", width)):
+            spec = changed(spec, path, value)
+        return next(i for i in check(FRAME, spec) if "팁이 받침을 때립니다" in i.message), spec
+    wide, spec = told(33.0)
+    assert wide.path == "spec.supports.span_mm" and wide.message.endswith("간격을 45 mm 이상으로 벌리거나 받침을 낮추세요")
+    assert [i.message for i in check(FRAME, changed(spec, "supports.span_mm", 45.1)) if "간격을 줄이" in i.message] == []
+    narrow, spec = told(25.0)
+    assert narrow.path == "spec.supports.thickness_mm" and narrow.message.endswith("때립니다. 받침 높이를 57 mm 이하로 낮추세요")
+    assert any("간격을 줄이" in i.message for i in check(FRAME, changed(spec, "supports.span_mm", 45.0)))
+
+
+def _told_to_lower(issues):
+    return [i for i in issues if i.path.startswith("spec.supports.") and i.message.endswith("낮추세요")]
+
+
+@pytest.mark.parametrize(("height", "level"), [(70.0, "error"), (60.0, "warning")])
+def test_the_told_support_height_is_enough_at_once(height, level):
+    """받침을 낮추면 판과 창판도 절반만큼 내려간다: 적은 높이로 한 번에 풀리고, 그보다 조금 높으면 아직 남는다."""
+    spec = SPEC
+    for path, value in (("supports.span_mm", 30.0), ("tip.diameter_mm", 30.0), ("jig_plate.size_a_mm", 25.0),
+                        ("jig_plate.opening.diameter_mm", 11.0), ("supports.thickness_mm", height)):
+        spec = changed(spec, path, value)
+    (issue,) = _told_to_lower(check(FRAME, spec))
+    assert (issue.path, issue.severity) == ("spec.supports.thickness_mm", level)
+    assert issue.message.endswith("받침 높이를 57 mm 이하로 낮추세요")
+    assert _told_to_lower(check(FRAME, changed(spec, "supports.thickness_mm", 57.0))) == []
+    assert _told_to_lower(check(FRAME, changed(spec, "supports.thickness_mm", 57.1)))
+
+
+@pytest.mark.parametrize(("height", "plate", "panel"), [
+    (-8.0, 2.5, 35.0),                                       # 받침을 낮춰도 창판이 지그 위로 2.5 mm만 나온다
+    (4.0, -10.0, 35.0),                                      # 지그 판의 아랫변이 스테이지보다 내려간다
+    (-7.0, 2.5, 60.0)])                                      # 창판의 아랫변이 스테이지보다 내려간다
+def test_no_height_is_told_when_lowering_is_not_enough(height, plate, panel):
+    frame, spec = replace(FRAME, panel_b_mm=panel), replace(SPEC, specimen_offset_b_mm=height)
+    for path, value in (("supports.span_mm", 30.0), ("tip.diameter_mm", 30.0), ("jig_plate.size_a_mm", 25.0),
+                        ("supports.thickness_mm", 90.0), ("jig_plate.offset_b_mm", plate)):
+        spec = changed(spec, path, value)
+    (issue,) = _told_to_lower(check(frame, spec))
+    assert issue.path == "spec.supports.thickness_mm" and issue.message.endswith("때립니다. 받침을 낮추세요")
+
+
+def test_messages_do_not_show_negative_lengths():
+    """판이나 구멍, 창판이 밖으로 나간 배치는 나간 길이로 말한다."""
+    def texts(**values):
+        spec = SPEC
+        for path, value in values.items():
+            spec = changed(spec, path.replace("__", "."), value)
+        return [i.message for i in check(FRAME, spec)]
+    hole = texts(jig_plate__opening__diameter_mm=30.0)
+    assert any(m.startswith("구멍이 지그 판 밖으로 3 mm 나갑니다") for m in hole)
+    for found in (hole, texts(jig_plate__offset_b_mm=-60.0), texts(supports__span_mm=5.0),
+                  texts(supports__thickness_mm=80.0, specimen_offset_b_mm=-90.0)):
+        assert found and not any(re.search(r"(?<![\w.)])-\d", m) for m in found), found
 
 
 @pytest.mark.parametrize(("path", "value"), [
@@ -181,3 +243,51 @@ def test_the_normal_test_takes_only_a_centred_panel():
                              "벗어난 거리가 0인 시편을 고르세요")
     small = changed(changed(normal, "jig_plate.opening", Opening("circle", 15.0)), "tip.diameter_mm", 10.0)
     assert dupont_geometry.check(replace(FRAME, panel_shift_b_mm=0.0), small) == ()
+
+
+# ---------------------------------------------------------------- 전단용이 아닌 시편, 거의 나오지 않은 창판
+
+@pytest.mark.parametrize(("height", "level", "text"), [
+    (6.5, "error", "이 시편은 테이프를 지그 판 안에 붙이면 창판이 지그 위로 최대 1 mm만 나옵니다. "),
+    (1.0, "error", "이 시편은 테이프를 지그 판 안에 붙이면 창판이 지그 위로 최대 1 mm만 나옵니다. "),
+    (1.5, "warning", "창판이 지그 위로 0.5 mm만 나와 팁이 지그 판을 먼저 때릴 수 있습니다. 이 시편으로는 최대 1 mm만 나옵니다. ")])
+def test_a_normal_specimen_is_sent_to_the_specimen_design(height, level, text):
+    """노멀 시편(벗어남 0): 옮기라는 글을 따라가면 0.5 mm만 나오므로, 옮기라고 하지 않고 시편을 만들라고 한다."""
+    normal = new_frame()
+    first, *rest = check(normal, changed(SPEC, "specimen_offset_b_mm", height))
+    assert not suits(normal) and rise_limit(normal) == 1.0
+    assert (first.path, first.severity) == ("frame.panel_shift_b_mm", level) and first.message.startswith(text)
+    assert first.message.endswith(MAKE_FRAME) and [i for i in rest if "위치" in i.message] == []
+
+
+@pytest.mark.parametrize(("shift", "wanted"), [(5.0, True), (0.0, True), (-3.1, False), (-5.0, False)])
+def test_which_specimens_suit_the_shear_test(shift, wanted):
+    """벗어남이 0이어도 테이프가 창판보다 많이 작으면 쓸 수 있다: 창판이 지그 위로 3 mm 이상 나온다."""
+    assert suits(replace(FRAME, panel_shift_b_mm=shift)) is wanted
+
+
+@pytest.mark.parametrize(("path", "good", "bad", "text"), [
+    ("specimen_offset_b_mm", -1.0, -1.1, "창판이 지그 위로 2.9 mm만 나와 팁이 지그 판을 먼저 때릴 수 있습니다. 3 mm 이상 나오게 시편을 올리세요"),
+    ("supports.thickness_mm", 57.0, 58.0, "창판 윗변이 받침 윗변보다 2.5 mm만 높아 팁이 받침을 먼저 때릴 수 있습니다. ")])
+def test_a_panel_that_hardly_stands_out_is_told_before_confirming(path, good, bad, text):
+    spec = SPEC if path.startswith("specimen") else changed(SPEC, "supports.span_mm", 30.0)        # 받침이 팁의 길에 있다
+    seen = [[i for i in check(FRAME, changed(spec, path, v)) if "먼저 때릴" in i.message] for v in (good, bad)]
+    assert seen[0] == [] and [i.severity for i in seen[1]] == ["warning"] and seen[1][0].message.startswith(text)
+
+
+# ---------------------------------------------------------------- 고치는 방향: 칸의 값이 음수면 0 쪽으로 옮기라고 한다
+
+@pytest.mark.parametrize(("path", "value", "fix"), [
+    ("specimen_offset_b_mm", 10.0, "높이 위치를 줄이세요"), ("specimen_offset_b_mm", -10.0, "높이 위치를 0 쪽으로 올리세요"),
+    ("specimen_offset_a_mm", 20.0, "위치 a를 줄이세요"), ("specimen_offset_a_mm", -20.0, "위치 a를 0 쪽으로 키우세요"),
+    ("tip.offset_a_mm", 18.0, "팁 위치 a를 줄이세요"), ("tip.offset_a_mm", -18.0, "팁 위치 a를 0 쪽으로 키우세요"),
+    ("tip.offset_a_mm", 9.0, "팁 위치 a를 줄이거나"), ("tip.offset_a_mm", -9.0, "팁 위치 a를 0 쪽으로 키우거나"),
+    ("jig_plate.offset_b_mm", 45.0, "판을 내리거나"), ("jig_plate.offset_b_mm", -70.0, "판을 올리세요")])
+def test_the_fix_points_the_right_way(path, value, fix):
+    assert any(fix in i.message for i in check(FRAME, changed(SPEC, path, value)))
+
+
+@pytest.mark.parametrize(("path", "value", "fix"), [
+    ("specimen_offset_b_mm", 20.0, "위치 b를 줄이"), ("specimen_offset_b_mm", -20.0, "위치 b를 0 쪽으로 키우")])
+def test_the_normal_tab_points_the_right_way_too(path, value, fix):
+    assert any(fix in i.message for i in dupont_geometry.check(new_frame(), changed(default_spec(), path, value)))

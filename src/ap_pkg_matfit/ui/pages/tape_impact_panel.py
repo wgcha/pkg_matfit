@@ -6,20 +6,22 @@
 
 어림 줄은 고른 케이스(없으면 첫 케이스)의 하중을 화면의 시험 조건으로 푼 빠른 계산이다. 칸을 고칠 때마다 `ESTIMATE_MS` 뒤에 한 번
 계산하고 같은 값은 다시 풀지 않는다(`tape_impact_model.estimate`).
+
+지그를 세운 전단 시험의 탭(`TapeShearPanel`)은 이 클래스에서 방향(`dupont`), 폼, 도식, 어림 줄의 계산만 바꾼다.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import math
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from ap_pkg_matfit.application.dupont_layout import NORMAL, DupontLayout
 from ap_pkg_matfit.application.plan_builder import DEFAULT_MATERIAL_MODEL
 from ap_pkg_matfit.application.recipe_combos import condition_method
-from ap_pkg_matfit.application.tape_impact_recipes import TAPE_IMPACT_FOLDER
-from ap_pkg_matfit.domain.dupont_geometry import build_assembly
 from ap_pkg_matfit.domain.dupont_spec import TapeImpactMethod
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.geometry import material_modes
@@ -27,6 +29,7 @@ from ap_pkg_matfit.domain.labels import MESH_CHECK_KO
 from ap_pkg_matfit.ui import chit_model, combo_model as cm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.mesh_view import MeshViewer
+from ap_pkg_matfit.ui.pages.case_loads import LOAD_LABELS
 from ap_pkg_matfit.ui.pages.combo_tabs import ComboLinkState
 from ap_pkg_matfit.ui.pages.coupon_editor import FRAME
 from ap_pkg_matfit.ui.pages.material_table import column_head
@@ -37,7 +40,7 @@ from ap_pkg_matfit.ui.pages.tape_impact_editor import TapeImpactEditor
 from ap_pkg_matfit.ui.pages.tape_panel import SpecimenFlow
 from ap_pkg_matfit.ui.pages.test_panel import PanelContext, TestPanelFrame, say
 from ap_pkg_matfit.ui.tape_impact_diagram import TapeImpactDiagram
-from ap_pkg_matfit.ui.tape_impact_model import estimate, material_fields, missing_values
+from ap_pkg_matfit.ui.tape_impact_model import LoadEstimate, estimate, material_fields, missing_values
 
 DESCRIPTION = ("시험기와 듀폰 지그의 조건을 정하고 대상 시편을 고른 뒤 [미리보기]로 시편마다 메쉬를 검사하고 "
                "[시험 레시피 확정]으로 시편별 시험 모델을 확정합니다.")
@@ -75,24 +78,27 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
     applies_empty = EMPTY_TEXT
     design_hint = "시편 설계 탭에서 듀폰 프레임 시편을 만드세요"
     design_kinds = (FRAME,)
+    targets_text = "창판이 벗어나지 않은 듀폰 프레임 시편만"     # 새 시험 레시피가 처음에 켜는 시편(`first_targets`)
     form_fields = ("spec",)
     form_paths, specimen_paths = "spec.", "frame."
     check_labels = MESH_CHECK_KO
     fixes = FIXES
+    dupont: DupontLayout = NORMAL                                 # 지그의 방향
+    editor_type, diagram_type = TapeImpactEditor, TapeImpactDiagram
 
     def __init__(self, ctx: PanelContext, parent: QWidget | None = None) -> None:
         super().__init__(ctx.label or "시험", DESCRIPTION, parent, titles=cm.step_titles(self.noun))
         self.init_flow(ctx)
         self._rigs: dict[str, tuple[Any, Any]] = {}               # 방법 ID → 그 시험기의 (설정, 파트)
         self._drawn: Any = None                                   # 3D에 지금 그려 둔 미리보기 모델(시험기만 보일 때는 None)
-        self.new_btn.setToolTip("시험기 탭에서 고른 시험기와 처음 지그 값으로 새 시험 레시피를 만들고 듀폰 프레임 시편 전부에 적용합니다.")
+        self.new_btn.setToolTip(f"시험기 탭에서 고른 시험기와 처음 지그 값으로 새 시험 레시피를 만들고 {self.targets_text} 대상으로 켭니다.")
         self.issue_field_btn.setToolTip("이 실패를 고칠 입력 칸(시험기, 지그·치수 또는 시편 설계 탭)으로 이동합니다.")
         self.generate_btn.setToolTip("시편·시험기·지그 편집을 저장하고 대상 시편마다 메쉬를 만들어 검사합니다(덱은 만들지 않습니다).")
 
         self.rig_box = RigBox(ctx.app, say=self.say, run_task=self._run_rig_task, viewer=self._rig_viewer,
                               snapshots=self._snapshots)
         self.add_tab("rig", self.rig_box)
-        self.add_form_tab(TapeImpactEditor())
+        self.add_form_tab(self.editor_type())
         self.add_flow_tabs()
         self.loads.hint.setText(LOAD_HINT)
         self.loads.table.set_caps(LOAD_CAPS, grow=0)
@@ -117,7 +123,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
         applies: QVBoxLayout = self.applies.layout()                                 # type: ignore[assignment]
         applies.insertWidget(1, self._empty_row)
 
-        self.set_diagram(TapeImpactDiagram())
+        self.set_diagram(self.diagram_type())
         self.split.widget(0).setMinimumWidth(LEFT_WIDTH)
         self.rig_box.saved.connect(self._rig_saved)
         self.rig_box.imported.connect(self._rig_imported)
@@ -151,7 +157,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
 
     def _snapshots(self) -> list[tuple[str, str]]:
         """확정본(조합 ID, 폴더), 지금 확정인 것부터."""
-        return [(st.combo_id, TAPE_IMPACT_FOLDER.snapshot_dir(st.combo_id, st.recipe_hash))
+        return [(st.combo_id, self.dupont.folder.snapshot_dir(st.combo_id, st.recipe_hash))
                 for st in sorted((s for s in self._statuses if s.recipe_hash), key=lambda s: s.state != "확정")]
 
     def _rig_saved(self) -> None:
@@ -186,6 +192,21 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
     def takes(self, package: Any) -> bool:
         return getattr(package, "frame", None) is not None
 
+    def first_targets(self, packages: Sequence[Any]) -> Sequence[Any]:
+        """새 시험 레시피에 처음 켤 시편: 창판을 벗어나게 붙인 전단용 시편은 이 시험에 쓸 수 없어 뺀다."""
+        return [p for p in packages if not p.frame.panel_shift_b_mm]
+
+    def usable_packages(self) -> Sequence[Any]:
+        """켠 시편이 없으면 처음에 켤 만한 시편만 센다: 다른 방향의 시편뿐이면 시편 설계로 보낸다."""
+        m = self.method()
+        return self._packages if m is not None and m.applies_to else self.first_targets(self._packages)
+
+    def fits(self, package: Any) -> bool:
+        return self.takes(package) and bool(self.first_targets([package]))
+
+    def valid_targets(self, method_id: str, packages: Sequence[Any]) -> tuple[str, ...]:
+        return super().valid_targets(method_id, self.first_targets(packages))
+
     def new_method(self) -> str | None:
         """[새 시험 레시피]: 시험기 탭의 시험기가 있어야 한다."""
         self.rig_box.flush_interface()
@@ -196,7 +217,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
         return super().new_method()
 
     def default_method(self, method_id: str) -> TapeImpactMethod:
-        """시험기 탭의 시험기와 처음 지그 값, 듀폰 프레임 시편 전부 적용."""
+        """시험기 탭의 시험기와 처음 지그 값, 이 방향에 맞는 시편(`first_targets`)만 적용."""
         return self.svc.new_method(method_id, self.rig_box.current_rig().model.rig_id,
                                    self.valid_targets(method_id, self._packages))
 
@@ -209,7 +230,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
                 self._methods[mid] = replace(m, rig=rig)
             if rig is not None:
                 self._rigs[mid] = rig, self._app.rigs.get(rig.rig_id).model.parts
-        self._empty_row.setVisible(not self._packages)
+        self._empty_row.setVisible(not self.usable_packages())
         self._estimate_timer.start()
 
     def fill_form(self, method: Any) -> None:
@@ -337,6 +358,10 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
             say(lab, text, tone)
             lab.setVisible(bool(text))
 
+    def load_estimate(self, *load: Any) -> LoadEstimate:
+        """(배치, 재료 필드, 속도 mm/s, 질량 t, 종료 시간 s) → 어림 줄과 경고."""
+        return estimate(*load)
+
     def _estimate_text(self, case: Any) -> tuple[str, str]:
         """(어림 줄, 경고). 어림할 수 없으면 줄은 비우고 무엇을 고치면 되는지를 경고로."""
         head = f"{case.case_id}: "
@@ -351,16 +376,19 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
             missing = missing_values(frame, project.baseline.as_dict(), lambda p: column_head(p).split(" [")[0])
             if missing:
                 return "", f"⚠ {head}{missing}"
+            load = dict(case.load)                                # 비운 칸은 nan이다
+            empty = [LOAD_LABELS[k] for k in ("velocity", "mass", "end_time") if not 0 < load.get(k, 0.0) < math.inf]
+            if empty:
+                return "", f"⚠ {head}{'·'.join(empty)} 값을 넣으세요(0보다 큰 숫자)"
             package = next(p for p in self._packages if p.package_id == package_id)
             model = self._app.registry.get("material", DEFAULT_MATERIAL_MODEL)
-            load = dict(case.load)
-            asm = build_assembly(method.rig, self._app.rigs.get(method.rig.rig_id).model.parts, frame, method.spec)
-            out = estimate(asm, material_fields(model, project.baseline, material_modes(package)), load["velocity"],
-                           load["mass"], load["end_time"])
+            asm = self.dupont.build_assembly(method.rig, self._app.rigs.get(method.rig.rig_id).model.parts, frame, method.spec)
+            out = self.load_estimate(asm, material_fields(model, project.baseline, material_modes(package)),
+                                     load["velocity"], load["mass"], load["end_time"])
         except MatfitError as e:
             return "", f"⚠ {head}{NO_ESTIMATE} — {e.issues[0].message if e.issues else e.message}"
         except (KeyError, ValueError, ZeroDivisionError):
-            return "", f"⚠ {head}{NO_ESTIMATE} — 속도·질량·종료 시간에 0보다 큰 숫자를 넣으세요"
+            return "", f"⚠ {head}{NO_ESTIMATE} — 속도·질량·종료 시간의 값을 확인하세요"
         return head + out.line, "\n".join(f"⚠ {w}" for w in out.warnings)
 
 

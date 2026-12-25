@@ -110,10 +110,13 @@ def _value_issues(spec: DupontSpec, support_sizes: Sequence[tuple[str, str]] = _
     out.offsets(t, "tip", "팁")
     out.within("tip.initial_gap_mm", "팁의 처음 틈", t.initial_gap_mm, TIP_GAP_RANGE_MM)
     if t.cap_radius_mm is not None:
-        out.positive("tip.cap_radius_mm", "팁 끝 R", t.cap_radius_mm)
+        if _number(t.cap_radius_mm) and t.cap_radius_mm <= 0:       # 화면의 0은 비움으로 저장한다: 도구로 넣은 값만 여기 온다
+            out.bad("tip.cap_radius_mm", f"팁 끝 R 값은 0보다 큰 수로 넣으세요(넣은 값 {t.cap_radius_mm!r}). 평평한 팁이면 값을 비우세요")
+        else:
+            out.positive("tip.cap_radius_mm", "팁 끝 R", t.cap_radius_mm)
         if _number(t.cap_radius_mm) and _number(t.diameter_mm) and 0 < t.cap_radius_mm < t.diameter_mm / 2.0:
             out.bad("tip.cap_radius_mm", f"팁 끝 R {t.cap_radius_mm:.6g} mm가 팁 반지름 {t.diameter_mm / 2.0:.6g} mm보다 "
-                                         "작습니다 — R을 키우거나 평평하게(비움) 하세요")
+                                         "작습니다 — R을 키우거나 0(평평)으로 하세요")
     _tip_material(out, t.material)
     c = spec.contacts
     out.items += friction_issues(c.friction, c.friction_dynamic, c.friction_decay, "spec.contacts.friction")
@@ -159,6 +162,11 @@ def _tip_material(out: _Found, imp: ImpactorSpec) -> None:
             out.poisson("tip.material.nu", "팁 재질의", imp.nu)
 
 
+def _nearer(at: float) -> str:
+    """부호가 있는 위치 칸을 기준 가운데로 당기라는 말: "줄이" 또는 "0 쪽으로 키우"(뒤에 "세요"·"거나"를 붙인다)."""
+    return "줄이" if at > 0 else "0 쪽으로 키우"
+
+
 def _hole_path(o: Opening) -> str:
     """구멍의 크기를 고치는 칸."""
     return f"jig_plate.opening.{OPENING_SIZES[o.shape][0][0]}"
@@ -179,8 +187,9 @@ def _rim_issues(out: _Found, spec: DupontSpec) -> None:
     p, o = spec.jig_plate, spec.jig_plate.opening
     rim = edge_gap(o, -o.offset_a_mm, -o.offset_b_mm, p.size_a_mm / 2.0, p.size_b_mm / 2.0)
     if rim < MIN_PLATE_RIM_MM - _TOL:
-        out.bad(_hole_path(o), f"지그 판의 구멍 둘레가 {rim:.4g} mm로 너무 얇습니다 — {MIN_PLATE_RIM_MM:g} mm 이상 남게 "
-                                     "구멍을 줄이거나 옮기거나 판을 키우세요")
+        now = f"구멍이 지그 판 밖으로 {-rim:.4g} mm 나갑니다 — 둘레가" if rim < -_TOL else (
+            f"지그 판의 구멍 둘레가 {max(rim, 0.0):.4g} mm로 너무 얇습니다 —")
+        out.bad(_hole_path(o), f"{now} {MIN_PLATE_RIM_MM:g} mm 이상 남게 구멍을 줄이거나 옮기거나 판을 키우세요")
 
 
 def _tip_issues(out: _Found, spec: DupontSpec) -> None:
@@ -243,7 +252,7 @@ def _seat_issues(out: _Found, spec: DupontSpec) -> None:
     seat_b = min(half_b + db, s.length_mm / 2.0) - max(db - half_b, -s.length_mm / 2.0)
     if seat_b < MIN_SEAT_MM - _TOL:
         out.bad("jig_plate.offset_b_mm", f"지그 판이 받침(길이 {s.length_mm:.6g} mm)에 b 방향으로 {MIN_SEAT_MM:g} mm 이상 걸치지 "
-                                         "않습니다 — 판의 위치 b를 줄이거나 받침을 늘리세요")
+                                         f"않습니다 — 판의 위치 b를 {_nearer(db)}거나 받침을 늘리세요")
     _seat_over(out, max(over_a, half_b + abs(db) - s.length_mm / 2.0))
 
 
@@ -282,7 +291,7 @@ def _joint_issues(frame: TapeFrame, spec: DupontSpec) -> list[Issue]:
     _tape_gap_issues(out, frame, spec)
     _tape_on_plate(out, frame, spec)
     inner, moved = (s.span_mm - s.width_mm) / 2.0, abs(p.offset_a_mm + spec.specimen_offset_a_mm)
-    if inner - moved - frame.panel_a_mm / 2.0 <= _TOL:
+    if inner > _TOL and inner - moved - frame.panel_a_mm / 2.0 <= _TOL:      # 두 받침이 겹치면 `_supports_apart`가 먼저 알린다
         shift = f", 가운데에서 {moved:.6g} mm 옮김" if moved > _TOL else ""
         out.bad("supports.span_mm", f"창판({frame.panel_a_mm:.6g} mm{shift})이 받침 사이({2.0 * inner:.6g} mm)에 들어가지 않습니다 — "
                                     f"받침 중심 간격을 늘리거나 창판{'이나 옮긴 거리를' if shift else '을'} 줄이세요")
@@ -308,8 +317,9 @@ def _tape_on_plate(out: _Found, frame: TapeFrame, spec: DupontSpec) -> None:
                                   ("b", p.size_b_mm, spec.specimen_offset_b_mm, frame.tape_b_mm)):
         room = plate / 2.0 - abs(at) - tape / 2.0
         if room < -_TOL:
-            out.bad(f"jig_plate.size_{axis}_mm", f"테이프가 지그 판 밖으로 {-room:.4g} mm 나갑니다 — 판을 키우거나 시편을 붙이는 "
-                                                 f"위치 {axis}를 줄이세요")
+            # 테이프가 판보다 크면 시편을 어디에 붙여도 나간다
+            fix = "테이프를 줄이세요" if tape > plate + _TOL else f"시편을 붙이는 위치 {axis}를 {_nearer(at)}세요"
+            out.bad(f"jig_plate.size_{axis}_mm", f"테이프가 지그 판 밖으로 {-room:.4g} mm 나갑니다 — 판을 키우거나 {fix}")
 
 
 def _size_issues(out: _Found, frame: TapeFrame, spec: DupontSpec) -> None:

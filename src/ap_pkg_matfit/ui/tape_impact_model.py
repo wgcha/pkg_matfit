@@ -81,7 +81,8 @@ class Place:
         return ((o0, i0), (i1, o1)) if abs(self.tip.b - self.inner.b) < self.inner.size_b / 2.0 else ((o0, o1),)
 
 
-def _hole_size(o: Opening) -> tuple[float, float]:
+def hole_size(o: Opening) -> tuple[float, float]:
+    """구멍의 가로·세로(원형이면 둘 다 지름)."""
     if o.shape == "circle":
         return float(o.diameter_mm or 0.0), float(o.diameter_mm or 0.0)
     return float(o.size_a_mm or 0.0), float(o.size_b_mm or 0.0)
@@ -92,7 +93,7 @@ def place(spec: DupontSpec, frame: TapeFrame | None) -> Place:
     s, p, t, o = spec.supports, spec.jig_plate, spec.tip, spec.jig_plate.opening
     base = (s.offset_a_mm, s.offset_b_mm)
     pa, pb = base[0] + p.offset_a_mm, base[1] + p.offset_b_mm
-    ha, hb = _hole_size(o)
+    ha, hb = hole_size(o)
     sa, sb = pa + spec.specimen_offset_a_mm, pb + spec.specimen_offset_b_mm
     top = s.thickness_mm
     panel_top = top - (frame.tape_thickness_mm if frame is not None else 0.0)
@@ -190,22 +191,27 @@ class LoadEstimate:
     warnings: tuple[str, ...]
 
 
+def estimate_line(velocity: float, mass_t: float, need: float, curve: ImpactCurve, moved: str = "벌어짐") -> str:
+    """어림 줄의 글. `need` = 테이프를 다 떼는 데 드는 에너지 mJ, `moved` = 테이프가 움직이는 방향의 이름."""
+    speed = "항복하지 않음" if curve.rate is None else f"{curve.rate:,.3g} /s" if curve.rate < 1000 else f"{curve.rate:,.0f} /s"
+    fall = (f"{curve.break_time * 1e3:.3g} ms에 떨어짐" if curve.break_time is not None else
+            f"떨어지지 않음(끊어지는 {moved}의 {100.0 * curve.opening_ratio:.0f} %까지)")
+    return (f"충격 에너지 {0.5 * mass_t * velocity ** 2:.3g} mJ / 필요한 에너지 {need:.3g} mJ / 테이프 속도 {speed} / "
+            f"예상: {fall}")
+
+
 def estimate(asm: DupontAssembly, materials: Mapping[str, Mapping[str, float]], velocity: float, mass_t: float,
              end_time_s: float) -> LoadEstimate:
     """케이스 하중의 어림: 충격 에너지, 필요한 에너지, 테이프 속도, 떨어지는 때. 재료 값이 없거나 풀 수 없으면 MatfitError."""
     frame, spec = asm.frame, asm.spec
     panel, law = laws_of(frame, materials)
     curve = _solved(frame, spec, panel, law.mode1, velocity, mass_t, end_time_s)
-    energy, need = 0.5 * mass_t * velocity ** 2, needed_energy(law.mode1, curve.rate, frame.area_mm2)
-    speed = "항복하지 않음" if curve.rate is None else f"{curve.rate:,.3g} /s" if curve.rate < 1000 else f"{curve.rate:,.0f} /s"
-    fall = (f"{curve.break_time * 1e3:.3g} ms에 떨어짐" if curve.break_time is not None else
-            f"떨어지지 않음(끊어지는 벌어짐의 {100.0 * curve.opening_ratio:.0f} %까지)")
     warnings = [i.message for i in load_issues(
         asm, panel, law, velocity=velocity, mass_t=mass_t, end_time_s=end_time_s, rated=True, tape_rate=curve.rate,
         panel_travel_mm=float(curve.panel_x.max()), panel_force_n=curve.bend_force_max)]
     note = offset_note(spec)
-    return LoadEstimate(f"충격 에너지 {energy:.3g} mJ / 필요한 에너지 {need:.3g} mJ / 테이프 속도 {speed} / 예상: {fall}",
-                        (*warnings, *((note,) if note else ())))
+    line = estimate_line(velocity, mass_t, needed_energy(law.mode1, curve.rate, frame.area_mm2), curve)
+    return LoadEstimate(line, (*warnings, *((note,) if note else ())))
 
 
 def material_fields(model: Any, baseline: Any, modes: Sequence[tuple[str, str]]) -> dict[str, dict[str, float]]:
@@ -214,4 +220,4 @@ def material_fields(model: Any, baseline: Any, modes: Sequence[tuple[str, str]])
 
 
 __all__ = ["PANEL_REQUIRED", "TAPE_REQUIRED", "Dimension", "LoadEstimate", "Place", "Rect", "dimensions", "estimate",
-           "material_fields", "missing_values", "needed_energy", "place"]
+           "estimate_line", "hole_size", "material_fields", "missing_values", "needed_energy", "place"]

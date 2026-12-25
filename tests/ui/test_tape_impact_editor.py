@@ -4,11 +4,16 @@ from __future__ import annotations
 from dataclasses import fields, replace
 
 import pytest
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QFocusEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from ap_pkg_matfit.domain.dupont_spec import TapeImpactMethod, default_spec
 from ap_pkg_matfit.domain.opening import Opening
 from ap_pkg_matfit.domain.tape_frame import new_frame
 from ap_pkg_matfit.ui.pages.tape_impact_editor import OTHER_TEXT, TapeImpactEditor
+from ap_pkg_matfit.ui.pages.tape_shear_editor import TapeShearEditor
 
 OPENING = "jig_plate.opening."
 
@@ -82,3 +87,23 @@ def test_checks_show_below_their_group(ed):
     ed.opening.spins["diameter_mm"].setValue(25.0)
     ed.set_frame("frame_a", replace(new_frame(), tape_width_mm=40.0))
     assert "시편 frame_a: " in ed.messages["specimen"].text()
+
+
+@pytest.mark.parametrize("editor", [TapeImpactEditor, TapeShearEditor])
+def test_an_erased_cap_radius_is_flat(qapp, editor):
+    """끝 R을 지우고 Enter를 누르거나 다른 칸으로 가면 평평이다. 다른 칸은 지우면 앞의 값으로 돌아간다."""
+    w = editor()
+    w.load(_method())
+    cap, length = w.fields["tip.cap_radius_mm"], w.fields["tip.length_mm"]
+    for leave in (lambda c: QTest.keyClick(c, Qt.Key_Return), lambda c: QApplication.sendEvent(c, QFocusEvent(QEvent.FocusOut))):
+        cap.setValue(30.0)
+        assert w.spec().tip.cap_radius_mm == 30.0
+        cap.selectAll()
+        QTest.keyClick(cap, Qt.Key_Backspace)
+        leave(cap)
+        assert cap.text() == "평평" and w.spec().tip.cap_radius_mm is None
+    before = length.value()
+    length.selectAll()
+    QTest.keyClick(length, Qt.Key_Backspace)
+    QTest.keyClick(length, Qt.Key_Return)
+    assert length.value() == before

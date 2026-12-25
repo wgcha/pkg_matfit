@@ -97,12 +97,12 @@ def _status_cell(win, case_id: str) -> str:  # noqa: ANN001
 
 
 def test_builtin_links_follow_test_kinds():
-    assert RECIPE_LINKS.kinds() == ("bend", "rig", "tape", "tape_impact", "compression")
+    assert RECIPE_LINKS.kinds() == ("bend", "rig", "tape", "tape_impact", "tape_shear", "compression")
     assert {k.test_id: getattr(link_for(k.test_id), "kind", None) for k in TEST_KINDS.all()} == {
         "bending.3point@1": "bend", "bending.4point@1": "bend", "impact.compact@1": None, "impact.chit@1": "rig",
-        "tape.static@1": "tape", "tape.impact@1": "tape_impact",
+        "tape.static@1": "tape", "tape.impact@1": "tape_impact", "tape.shear@1": "tape_shear",
         "compression.static@1": "compression", "compression.impact@1": "compression"}       # 압축 둘은 한 연결(C3)
-    assert [lk.kind for lk in RECIPE_LINKS.all() if lk.builds_model] == ["rig", "tape", "tape_impact", "compression"]
+    assert [lk.kind for lk in RECIPE_LINKS.all() if lk.builds_model] == ["rig", "tape", "tape_impact", "tape_shear", "compression"]
     other = type("OtherBend", (ProbeLink,), {"kind": "bend"})
     with pytest.raises(MatfitError) as e:
         RECIPE_LINKS.register(other())

@@ -32,7 +32,7 @@ from ap_pkg_matfit.domain.knowledge import identify as I
 from ap_pkg_matfit.domain.knowledge.stack import center_stack
 from ap_pkg_matfit.domain.run_view import BASIS_UNKNOWN, plan_stage
 from ap_pkg_matfit.domain.scatter import MIN_REPLICATES
-from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC, TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_SHEAR, TAPE_STATIC, TEST_KINDS
 
 from ._codec import decode
 from .dupont_fit import DupontFit, dupont_fit_for, is_rated, speed_note
@@ -96,9 +96,10 @@ class _Prior:
 
 class FitAdvisor:
     def __init__(self, knowledge: Any, projects: ProjectService, reader: RunReader, tape: TapeFit | None = None,
-                 dupont: DupontFit | None = None) -> None:
-        """knowledge = `KnowledgeService`(없으면 카탈로그 규칙·대표값·범위 없이 계산), tape·dupont = 테이프 정적·고속의 곡선 판정."""
-        self._tape, self._dupont = tape, dupont
+                 dupont: DupontFit | None = None, shear: DupontFit | None = None) -> None:
+        """knowledge = `KnowledgeService`(없으면 카탈로그 규칙·대표값·범위 없이 계산), tape·dupont·shear = 테이프 정적·고속·고속 전단의
+        곡선 판정."""
+        self._curves = {TAPE_STATIC.test_id: tape, TAPE_IMPACT.test_id: dupont, TAPE_SHEAR.test_id: shear}
         self._knowledge = knowledge
         self._projects = projects
         self._reader = reader
@@ -498,7 +499,7 @@ class FitAdvisor:
         flags |= set(prior.flags)
         notes += [n for n in prior.notes if n not in notes]
         non_doe = tuple(k for k in s_keys if k not in doe_keys)
-        tape_test = test_id in (TAPE_STATIC.test_id, TAPE_IMPACT.test_id)
+        tape_test = test_id in self._curves
         basis_note = NOTE_TAPE if tape_test else NOTE_PRIOR
         if doe_keys and (non_doe or others):
             notes.append(f"실행에 없는 변수 {len(non_doe) + len(others)}개: {basis_note}")
@@ -532,17 +533,22 @@ class FitAdvisor:
         """테이프 단계: DOE 근거도 규칙도 없는 변수를 곡선 판정으로 다시 나눈다. 정하기 어려우면 선택 추천이고, 남은 자리(시도
         횟수 한도)는 정할 수 있다고 나온 변수부터 채운다. 판정하지 못한 케이스는 notes에."""
         open_keys = [a for a in adv.keys if a.key not in doe_keys and a.reasons in (("NO_ESTIMATE",), ("BUDGET",))]
-        fit = self._tape if test_id == TAPE_STATIC.test_id else self._dupont
+        fit = self._curves[test_id]
         if fit is None or not open_keys:
             return adv
         kinds = tuple(fit.coupon_kinds(case_ids).values()) if case_ids else ()
         found, speed = self._senses(fit, case_ids, [a.key for a in adv.keys])
         senses = combine_senses(found)
         notes = {k: n for k, n in senses.items() if n.status != "empty"}
+        kind = TEST_KINDS.require(test_id)
+        # 정적 시험이 없으면 창과 4번 탭이 빼는 값(`TestKind.slow_base_unseen`)은 여기서도 추천하지 않는다
+        slow_base = kind.slow_base_unseen if isinstance(fit, DupontFit) and not fit.has_static() else ()
         why: dict[str, str] = {}
         for a in open_keys:
             note = notes.get(a.key)
-            if not is_fit_param(a.key):
+            if a.key.partition(".")[2] in slow_base:
+                why[a.key] = "TAPE_WEAK"
+            elif not is_fit_param(a.key):
                 why[a.key] = "TAPE_OTHER_VALUE"
             elif kinds and missing_coupon(a.key, kinds):
                 why[a.key] = "TAPE_NO_COUPON"
@@ -561,7 +567,9 @@ class FitAdvisor:
                                           fixed_value=value, fixed_source=source)
             again[a.key] = new
         told = [f"{c.case_id}: 정할 수 있는 변수를 계산하지 못함 — {c.error}" for c in found if c.error]
-        told += [f"{n.key}: {n.caution}" for n in senses.values() if n.caution]
+        for n in senses.values():
+            if text := kind.slow_base_reason if n.key.partition(".")[2] in slow_base else n.caution:
+                told.append(f"{n.key}: {text}")
         told += dict.fromkeys(t for t in (*(c.remark for c in found), speed) if t)
         return dataclasses.replace(adv, keys=tuple(again.get(a.key, a) for a in adv.keys), notes=(*adv.notes, *told),
                                    flags=I.ordered_flags((*adv.flags, *(("TAPE_CURVES",) if notes else ()))))
@@ -573,4 +581,5 @@ def advisor_for(app: Any) -> FitAdvisor | None:
     reader = getattr(app, "run_reader", None)
     if projects is None or reader is None:
         return None
-    return FitAdvisor(getattr(app, "knowledge", None), projects, reader, tape_fit_for(app), dupont_fit_for(app))
+    return FitAdvisor(getattr(app, "knowledge", None), projects, reader, tape_fit_for(app), dupont_fit_for(app),
+                      dupont_fit_for(app, TAPE_SHEAR.test_id))

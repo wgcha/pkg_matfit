@@ -16,8 +16,8 @@ from typing import Any
 from ap_pkg_matfit.application.method_fields import method_fields
 from ap_pkg_matfit.application.recipe_combos import split_combo
 from ap_pkg_matfit.application.compression_recipes import CompressionMethod
+from ap_pkg_matfit.application.dupont_layout import NORMAL, SHEAR, DupontLayout
 from ap_pkg_matfit.application.tape_recipes import TapeMethod
-from ap_pkg_matfit.domain.dupont_spec import TapeImpactMethod, default_spec
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import chit_model
@@ -257,17 +257,17 @@ def _tape_labels(kind: str, *methods: Any) -> dict[str, ValueLabel]:
     return out
 
 
-def _tape_impact_labels() -> dict[str, ValueLabel]:
+def _dupont_labels(layout: DupontLayout) -> dict[str, ValueLabel]:
     """구멍은 모양마다 쓰는 칸이 달라 두 모양의 방법에서 이름을 모은다."""
-    circle = TapeImpactMethod("labels", None, default_spec())   # type: ignore[arg-type] # 시험기 칸은 아래에서 따로 더한다
+    circle = layout.method_type("labels", None, layout.default_spec())   # type: ignore[arg-type] # 시험기 칸은 아래에서 따로 더한다
     plate = circle.spec.jig_plate
     rect = replace(circle, spec=replace(circle.spec, jig_plate=replace(plate, opening=replace(plate.opening, shape="rect"))))
-    return {**{f"rig.{k}": v for k, v in RIG_LABELS.items()}, **_tape_labels("tape_impact", circle, rect), **ID_LABELS}
+    return {**{f"rig.{k}": v for k, v in RIG_LABELS.items()}, **_tape_labels(layout.test.recipe_link or "", circle, rect), **ID_LABELS}
 
 
 VALUE_LABELS: dict[str, Mapping[str, ValueLabel]] = {"rig": _chit_labels(), "bend": _bend_labels(),
                                                      "tape": _tape_labels("tape", TapeMethod("labels")),
-                                                     "tape_impact": _tape_impact_labels(),
+                                                     "tape_impact": _dupont_labels(NORMAL), "tape_shear": _dupont_labels(SHEAR),
                                                      "compression": _tape_labels("compression", CompressionMethod("labels"))}
 
 

@@ -41,6 +41,7 @@ FRAME_DESCRIPTIONS: Mapping[str, str] = {
     "panel_b_mm": "창판의 세로: 테이프 바깥 세로와 같거나 커야 합니다.",
     "panel_thickness_mm": "창판의 두께입니다.",
     "panel_material": "창판의 재료 이름: 테이프와 다른 이름을 씁니다.",
+    "panel_shift_b_mm": "창판 벗어남: 테이프 중심에서 창판 중심까지 위로 잰 거리입니다. 노멀 시험은 0입니다.",
 }
 
 
@@ -189,21 +190,26 @@ class CouponDiagram(VariableDiagram):
 
     def _frame_top(self, p: QPainter, r: QRectF) -> None:
         panel, tape = ((self._num(f"{who}_a_mm"), self._num(f"{who}_b_mm")) for who in ("panel", "tape"))
+        up = self._num("panel_shift_b_mm")                     # 창판 가운데의 높이(테이프 가운데에서)
+        high, low = max(tape[1] / 2, up + panel[1] / 2), min(-tape[1] / 2, up - panel[1] / 2)
         room = r.adjusted(RIGHT, 26, -RIGHT, -32)              # 둘레는 치수 자리
-        scale = min(room.width() / max(panel[0], tape[0], 1e-9), room.height() / max(panel[1], tape[1], 1e-9))
-        c = room.center()
+        scale = min(room.width() / max(panel[0], tape[0], 1e-9), room.height() / max(high - low, 1e-9))
+        c = room.center() + QPointF(0, (high + low) / 2 * scale)          # 테이프의 가운데
 
-        def box(size: tuple[float, float]) -> QRectF:
+        def box(size: tuple[float, float], rise: float = 0.0) -> QRectF:
             w, h = size[0] * scale, size[1] * scale
-            return QRectF(c.x() - w / 2, c.y() - h / 2, w, h)
-        plate, outer = box(panel), box(tape)
+            return QRectF(c.x() - w / 2, c.y() - rise * scale - h / 2, w, h)
+        plate, outer = box(panel, up), box(tape)
         band = self._band(min(outer.width(), outer.height()), scale)
         inner = outer.adjusted(band, band, -band, -band)
         self._outline(p, plate, "panel_material", ARM_COLOR)
         self._outline(p, outer, "tape_material", TAPE_COLOR)
         self._outline(p, inner, "tape_material", ARM_COLOR)
-        self._inside(p, QRectF(inner.left(), inner.top(), inner.width(), inner.height() / 2),
-                     f"창판 · {self.value_text('panel_material')}")
+        half = QRectF(inner.left(), inner.top(), inner.width(), inner.height() / 2)
+        if up > 0:                                             # 위 절반에는 벗어남의 가운데 선이 있다
+            half.setTop(outer.top() + outer.height() * 0.68 + 7)
+            half.setBottom(inner.bottom())
+        self._inside(p, half, f"창판 · {self.value_text('panel_material')}")
         p.setPen(QPen(FAINT, 1))                               # 바깥 변에서 치수선까지
         for x in (outer.left(), outer.right()):
             p.drawLine(QPointF(x, outer.top()), QPointF(x, room.top() - 9))
@@ -220,6 +226,26 @@ class CouponDiagram(VariableDiagram):
         p.setFont(self._small_font(on))
         p.drawText(QRectF(inner.left() + 6, y - 9, 120, 18), Qt.AlignLeft | Qt.AlignVCenter,
                    f"폭 {self.value_text('tape_width_mm')}")
+        if up or self._is("panel_shift_b_mm"):
+            self._shift(p, r, plate, outer, inner)
+
+    def _shift(self, p: QPainter, r: QRectF, plate: QRectF, outer: QRectF, inner: QRectF) -> None:
+        """창판 벗어남: 테이프의 가운데 선에서 창판의 가운데 선까지. 값은 창판 세로의 글 아래에 적는다."""
+        on, x = self._is("panel_shift_b_mm"), inner.right() - 6
+        ends = [QPointF(x, box.center().y()) for box in (outer, plate)]
+        p.setPen(QPen(ACCENT if on else FAINT, 1, Qt.DashLine))
+        start = inner.left() + 6 if ends[1].y() <= ends[0].y() else inner.center().x() + 14     # 아래에는 폭의 글이 있다
+        for q in ends:
+            p.drawLine(QPointF(start, q.y()), QPointF(q.x() + 4, q.y()))
+        if abs(ends[0].y() - ends[1].y()) >= 8:
+            self._dim(p, *ends, "", on)
+        text = QRectF(max(plate.right(), outer.right()) + 17, plate.center().y() + 22, 0, 18)
+        text.setRight(r.right())
+        p.setPen(QPen(ACCENT if on else FAINT, 1))
+        p.drawLine((ends[0] + ends[1]) / 2, QPointF(text.left() - 3, text.center().y()))
+        p.setPen(self._pen(on))
+        p.setFont(self._small_font(on))
+        p.drawText(text, Qt.AlignLeft | Qt.AlignVCenter, f"벗어남 {self.value_text('panel_shift_b_mm')}")
 
     def _frame_section(self, p: QPainter, r: QRectF) -> None:
         panel, tape = self._num("panel_a_mm"), self._num("tape_a_mm")

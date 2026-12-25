@@ -14,7 +14,7 @@ from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain import labels as KO
 from ap_pkg_matfit.domain.curves import ABSORBED_ENERGY, AxisKind, CurveBand, CurveSeries, MetricSummary
 from ap_pkg_matfit.domain.energy_check import FLAG_NOTES
-from ap_pkg_matfit.domain.objectives import Evaluation
+from ap_pkg_matfit.domain.objectives import Evaluation, judged_curves
 from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
@@ -121,16 +121,34 @@ _AXIS_KO = {"displacement": "변위", "time": "시간"}
 _LINE_NAMES = {"obs": "시험(관측 평균)", "sim": "해석(최적 후보)"}
 
 
-def _overlay_svg(ov: CurveOverlay) -> str:
+# 떨림을 거르는 단계의 그림: 판정에 쓴 거른 곡선은 굵게, 거르지 않은 곡선은 옅고 가늘게. 다른 리포트의 CSS가 바뀌지 않게 선에 바로 적는다.
+_FILTERED_STYLE = {"obs-raw": "stroke:#9CA3AF;fill:none;stroke-width:.8", "sim-raw": "stroke:#93C5FD;fill:none;stroke-width:.8",
+                   "obs": "stroke-width:2.6", "sim": "stroke-width:2.6"}
+
+
+def _overlay_svg(ov: CurveOverlay, lowpass_hz: float = 0.0, scored: bool = True) -> str:
+    if lowpass_hz and ov.observed is not None:
+        obs, sim = judged_curves(ov.observed, ov.simulated or ov.observed, lowpass_hz)
+        used = KO.filtered_curve(lowpass_hz, scored)
+        names = {"obs-raw": f"시험 · {KO.RAW_CURVE}", "sim-raw": f"해석 · {KO.RAW_CURVE}", "obs": f"시험 · {used}", "sim": f"해석 · {used}"}
+        lines = [("obs-raw", ov.observed), ("sim-raw", ov.simulated),              # 점선인 시험을 해석 위에: 겹쳐도 둘 다 보인다
+                 ("sim", sim if ov.simulated is not None else None), ("obs", obs)]
+        return _plot_svg(ov.case_id, lines, ov.band, title=ov.case_id, names=names, styles=_FILTERED_STYLE)
     return _plot_svg(ov.case_id, [("obs", ov.observed), ("sim", ov.simulated)], ov.band, title=ov.case_id)
 
 
 def _plot_svg(label: str, lines: Sequence[tuple[str, CurveSeries | None]], band: CurveBand | None,
-              title: str | None = None, names: Mapping[str, str] | None = None) -> str:
+              title: str | None = None, names: Mapping[str, str] | None = None, styles: Mapping[str, str] | None = None) -> str:
     """공용 오버레이 SVG: 제목·범례·옅은 그리드 + 밴드 polygon + 곡선 polyline(클래스별) + 축 눈금·단위.
 
-    리포트·설계안 비교가 같이 쓴다. 관측은 회색 점선·밴드, 해석은 강조색 실선.
+    리포트·설계안 비교가 같이 쓴다. 관측은 회색 점선·밴드, 해석은 강조색 실선. `styles`(클래스 → CSS)를 주면 그 모양으로 그리고, 이름이
+    긴 범례를 한 줄에 둘씩 놓는다.
     """
+    items = [(cls, (names or _LINE_NAMES).get(cls, cls)) for cls, c in lines if c is not None]      # 범례: 관측·해석 또는 설계안별
+    if band is not None and band.x.size:
+        items.insert(len(items) if styles else 0, ("band", "시험 범위(최소–최대)"))
+    top = _MT + (18 * ((len(items) - 1) // 2) if styles else 0)
+    height = _H + top - _MT
     xs: list[np.ndarray] = []
     ys: list[np.ndarray] = []
     for _, c in lines:
@@ -151,23 +169,26 @@ def _plot_svg(label: str, lines: Sequence[tuple[str, CurveSeries | None]], band:
     x1 = x1 if x1 > x0 else x0 + 1.0
     y1 = y1 if y1 > y0 else y0 + 1.0
     y1 = y1 + (y1 - y0) * 0.05
-    pw, ph = _W - _ML - _MR, _H - _MT - _MB
+    pw, ph = _W - _ML - _MR, height - top - _MB
 
     def px(x: float) -> float:
         return _ML + (x - x0) / (x1 - x0) * pw
 
     def py(y: float) -> float:
-        return _MT + ph - (y - y0) / (y1 - y0) * ph
+        return top + ph - (y - y0) / (y1 - y0) * ph
 
     def pts(x: np.ndarray, y: np.ndarray) -> str:
         return " ".join(f"{px(a):.2f},{py(b):.2f}" for a, b in zip(x.tolist(), y.tolist()))
 
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{_W}" height="{_H}" viewBox="0 0 {_W} {_H}" '
+    def drawn(cls: str) -> str:
+        return f'class="{cls}" style="{styles[cls]}"' if styles else f'class="{cls}"'
+
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{_W}" height="{height}" viewBox="0 0 {_W} {height}" '
            f'role="img" aria-label="{_esc(label)}">']
-    bx, by = _ML, _MT + ph
+    bx, by = _ML, top + ph
     xt, yt = _ticks(x0, x1), _ticks(y0, y1)
     for t in xt:
-        out.append(f'<line class="grid" x1="{px(t):.2f}" y1="{_MT}" x2="{px(t):.2f}" y2="{by}"/>')
+        out.append(f'<line class="grid" x1="{px(t):.2f}" y1="{top}" x2="{px(t):.2f}" y2="{by}"/>')
     for t in yt:
         out.append(f'<line class="grid" x1="{bx}" y1="{py(t):.2f}" x2="{bx + pw}" y2="{py(t):.2f}"/>')
     if band is not None and band.x.size:
@@ -175,31 +196,28 @@ def _plot_svg(label: str, lines: Sequence[tuple[str, CurveSeries | None]], band:
         out.append(f'<polygon class="band" points="{poly}"/>')
     for cls, c in lines:
         if c is not None:
-            out.append(f'<polyline class="{cls}" points="{pts(c.x, c.y)}"/>')
+            out.append(f'<polyline {drawn(cls)} points="{pts(c.x, c.y)}"/>')
     out.append(f'<line class="axis" x1="{bx}" y1="{by}" x2="{bx + pw}" y2="{by}"/>')
-    out.append(f'<line class="axis" x1="{bx}" y1="{_MT}" x2="{bx}" y2="{by}"/>')
+    out.append(f'<line class="axis" x1="{bx}" y1="{top}" x2="{bx}" y2="{by}"/>')
     for t in xt:
         out.append(f'<text class="tick" x="{px(t):.2f}" y="{by + 15}" text-anchor="middle">{_tick_label(t)}</text>')
     for t in yt:
         out.append(f'<text class="tick" x="{bx - 6}" y="{py(t) + 3:.2f}" text-anchor="end">{_tick_label(t)}</text>')
-    out.append(f'<text class="lab" x="{bx + pw / 2:.1f}" y="{_H - 8}" text-anchor="middle">{_esc(_AXIS_KO.get(x_kind, x_kind))} '
+    out.append(f'<text class="lab" x="{bx + pw / 2:.1f}" y="{height - 8}" text-anchor="middle">{_esc(_AXIS_KO.get(x_kind, x_kind))} '
                f'[{_esc(x_unit)}]</text>')
-    out.append(f'<text class="lab" x="14" y="{_MT + ph / 2:.1f}" text-anchor="middle" transform="rotate(-90 14 '
-               f'{_MT + ph / 2:.1f})">힘 [{U.FORCE}]</text>')
+    out.append(f'<text class="lab" x="14" y="{top + ph / 2:.1f}" text-anchor="middle" transform="rotate(-90 14 '
+               f'{top + ph / 2:.1f})">힘 [{U.FORCE}]</text>')
     if title:
         out.append(f'<text class="ttl" x="{bx}" y="18">{_esc(title)}</text>')
-    # 범례(선 견본 + 이름): 관측 밴드·관측·해석 또는 설계안별
-    items: list[tuple[str, str]] = []
-    if band is not None and band.x.size:
-        items.append(("band", "시험 범위(최소–최대)"))
-    items += [(cls, (names or _LINE_NAMES).get(cls, cls)) for cls, c in lines if c is not None]
-    lx = float(bx)
-    for cls, name in items:
+    lx, ly = float(bx), 35                            # 범례: 선 견본 + 이름
+    for i, (cls, name) in enumerate(items):
+        if styles and i and i % 2 == 0:
+            lx, ly = float(bx), ly + 18
         if cls == "band":
-            out.append(f'<rect class="band" x="{lx:.1f}" y="30" width="18" height="10" rx="2"/>')
+            out.append(f'<rect class="band" x="{lx:.1f}" y="{ly - 5}" width="18" height="10" rx="2"/>')
         else:
-            out.append(f'<line class="{cls}" x1="{lx:.1f}" y1="35" x2="{lx + 18:.1f}" y2="35"/>')
-        out.append(f'<text class="lg" x="{lx + 23:.1f}" y="39">{_esc(name)}</text>')
+            out.append(f'<line {drawn(cls)} x1="{lx:.1f}" y1="{ly}" x2="{lx + 18:.1f}" y2="{ly}"/>')
+        out.append(f'<text class="lg" x="{lx + 23:.1f}" y="{ly + 4}">{_esc(name)}</text>')
         lx += 23 + sum(11.0 if ord(ch) > 0x2000 else 6.2 for ch in name) + 16
     out.append("</svg>")
     return "".join(out)
@@ -340,19 +358,25 @@ def _kpis(st: StageReport) -> str:
     return ""
 
 
-def _error_table(evaluations: Sequence[tuple[Evaluation, tuple[str, ...]]]) -> str:
+def _metric_ko(name: str, lowpass_hz: float) -> str:
+    return KO.filtered_name(name, lowpass_hz) or _METRIC_KO.get(name, name)
+
+
+def _error_table(evaluations: Sequence[tuple[Evaluation, tuple[str, ...], float]]) -> str:
     """케이스마다 평가한 지표의 시험값·해석값·오차. 5대 지표 요약이 없는 하중–시간 단계와 검증 케이스가 쓴다. 평가와 함께 점수에
-    넣지 않은 지표 이름을 받아, 그 줄은 판정 대신 "참고"로 적는다(합격한 단계에 "기준 초과"가 보이지 않게)."""
-    rows = [(ev.case_id, _METRIC_KO.get(m.name, m.name), m.unit, _cell(m.observed), _cell(m.simulated),
+    넣지 않은 지표 이름을 받아, 그 줄은 판정 대신 "참고"로 적는다(합격한 단계에 "기준 초과"가 보이지 않게). 마지막 값은 지표를 재기 전에
+    곡선을 거른 주파수다: 거르지 않은 곡선의 최대와 다르므로 이름에 적는다."""
+    rows = [(ev.case_id, _metric_ko(m.name, hz), m.unit, _cell(m.observed), _cell(m.simulated),
              "-" if m.rel_error_pct is None else f"{m.rel_error_pct:.1f}%",
              "참고(점수에 안 들어감)" if m.name in unscored else _VERDICT_KO.get(m.verdict, m.verdict))
-            for ev, unscored in evaluations for m in ev.metrics]
+            for ev, unscored, hz in evaluations for m in ev.metrics]
     return _table(("케이스", "지표", "단위", "시험", "해석", "오차", "판정"), rows, left=3) if rows else ""
 
 
-def _overlay_figs(overlays: Sequence[CurveOverlay]) -> str:
-    return '<div class="figs">' + "".join(f"<figure>{_overlay_svg(ov)}<figcaption>{_esc(ov.case_id)}</figcaption></figure>"
-                                          for ov in overlays) + "</div>"
+def _overlay_figs(figures: Sequence[tuple[CurveOverlay, float]], scored: bool = True) -> str:
+    """케이스마다 그림 하나. 곡선과 함께 지표를 재기 전에 거른 주파수를 받는다(0 = 거르지 않음)."""
+    return '<div class="figs">' + "".join(f"<figure>{_overlay_svg(ov, hz, scored)}<figcaption>{_esc(ov.case_id)}</figcaption></figure>"
+                                          for ov, hz in figures) + "</div>"
 
 
 def _validation_section(data: ReportData) -> str:
@@ -369,11 +393,11 @@ def _validation_section(data: ReportData) -> str:
     if data.validation:
         h.append('<h3>최종 값으로 푼 검증 케이스</h3><p class="meta">피팅에 넣지 않은 시험입니다. 오차가 크면 재료 값이 이 조건에서는 '
                  "맞지 않는 것입니다. 합격 판정에는 쓰지 않습니다.</p>")
-        h.append(_error_table([(v.evaluation, v.unscored) for v in data.validation if v.evaluation is not None]))
+        h.append(_error_table([(v.evaluation, v.unscored, v.lowpass_hz) for v in data.validation if v.evaluation is not None]))
         missing = [v.overlay.case_id for v in data.validation if v.overlay.simulated is None]
         if missing:
             h.append(f'<p class="meta">해석 결과가 없어 견주지 못한 케이스: {_esc(", ".join(missing))}</p>')
-        h.append(_overlay_figs([v.overlay for v in data.validation]))
+        h.append(_overlay_figs([(v.overlay, v.lowpass_hz) for v in data.validation], scored=False))
     h.append("</section>")
     return "\n".join(x for x in h if x)
 
@@ -512,10 +536,10 @@ def _report_html(data: ReportData) -> str:
         if rows:
             h.append(f"<h3>{_metrics_title(max(len(v) for _k, v in shown))}</h3>"
                      + _table(("케이스·출처", "지표", "단위", "값"), rows, left=3))
-        elif st.best is not None and (errors := _error_table([(ev, st.unscored) for ev in st.best.evaluations])):      # 하중–시간 단계
+        elif st.best is not None and (errors := _error_table([(ev, st.unscored, st.lowpass_hz) for ev in st.best.evaluations])):      # 하중–시간 단계
             h.append("<h3>지표</h3>" + errors)
         if st.overlays:
-            h.append("<h3>시험·해석 곡선 겹쳐 보기</h3>" + _overlay_figs(st.overlays))
+            h.append("<h3>시험·해석 곡선 겹쳐 보기</h3>" + _overlay_figs([(ov, st.lowpass_hz) for ov in st.overlays]))
         h.append("</section>")
     if data.given:
         units = dict(data.units)
@@ -525,11 +549,11 @@ def _report_html(data: ReportData) -> str:
     if data.ranks or data.validation:
         h.append(_validation_section(data))
     if data.lsdyna_checks:
-        rows = []
+        rows, hz = [], {st.stage_id: st.lowpass_hz for st in data.stages}
         for chk in data.lsdyna_checks:
             for c in chk.cases:
                 d = c.diff
-                verdicts = ", ".join(f"{_METRIC_KO.get(m.name, m.name)} {_VERDICT_KO.get(m.gpu_verdict, m.gpu_verdict)}→"
+                verdicts = ", ".join(f"{_metric_ko(m.name, hz.get(chk.stage_id, 0.0))} {_VERDICT_KO.get(m.gpu_verdict, m.gpu_verdict)}→"
                                      f"{_VERDICT_KO.get(m.lsdyna_verdict, m.lsdyna_verdict)}"
                                      for m in c.metrics)
                 rows.append((chk.stage_id, chk.candidate_id, c.case_id, _CHECK_STATUS_KO.get(c.status, c.status),

@@ -31,11 +31,14 @@ def test_the_kind_differs_from_the_normal_test_only_where_the_direction_matters(
     k = TAPE_SHEAR
     assert {f.name for f in fields(k) if getattr(k, f.name) != getattr(TAPE_IMPACT, f.name)} == {
         "test_id", "label", "model_tab", "model_tab_label", "jig_kind", "default_jig", "input_panel", "recipe_link", "load_defaults",
-        "fit_keys", "objective", "gate_profile", "unseen_keys", "unseen_reason", "speed_values"}
+        "fit_keys", "objective", "gate_profile", "unseen_keys", "unseen_reason", "speed_values",
+        "curve_label", "slow_base_unseen", "slow_base_reason", "lowpass_hz"}
     assert set(k.fit_keys[0]) == set(TAPE_IMPACT.unseen_keys) and set(k.unseen_keys) == set(TAPE_IMPACT.fit_keys[0])
     catalog = FileProfileCatalog(tmp_path)
-    assert catalog.objective(k.objective).lowpass_hz == 5000 and k.role_metric in catalog.gate(k.gate_profile, "stop").required_metrics
+    assert catalog.objective(k.objective).lowpass_hz == k.lowpass_hz == 5000 and k.role_metric in catalog.gate(k.gate_profile, "stop").required_metrics
     assert k.recipe_link == TAPE_SHEAR_LINK.kind
+    # 노멀과 같은 것: 하중–시간 결과 카드(빈 칸 = x 축으로), [초기값 추정], 시편 이름만 쓰는 새 케이스 ID, 충격 기록이라 보이지 않는 파손
+    assert (k.kpi_metrics, k.x_axis, k.start_estimate, k.case_tag, k.impact_record) == ((), "time", True, "", True)
 
 
 def test_a_case_is_checked_with_the_shear_names():

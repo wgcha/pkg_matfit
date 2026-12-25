@@ -11,23 +11,25 @@ from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 from ap_pkg_matfit.domain.chit_spec import RigMethod
-from ap_pkg_matfit.domain.dupont_spec import TapeImpactMethod, default_spec
+from ap_pkg_matfit.domain.dupont_spec import TapeImpactMethod
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec, package_test_issue
 from ap_pkg_matfit.domain.labels import internal_error
 from ap_pkg_matfit.domain.hashing import to_jsonable
 from ap_pkg_matfit.domain.recipe_library import flatten
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
-from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC, TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import TAPE_STATIC, TEST_KINDS
 
 from ._codec import decode
 from .bend_recipes import BEND_LINK, BendMethod, BendRecipeService
 from .compression_recipes import COMPRESSION_LINK, CompressionMethod
+from .dupont_layout import NORMAL, SHEAR
 from .recipe_links import side_name
 from .rig_methods import RigMethodStore
 from .rig_recipes import RIG_LINK, RigRecipeService
 from .tape_impact_recipes import TAPE_IMPACT_LINK, TapeImpactRecipeService
 from .tape_recipes import TAPE_LINK, TapeMethod
+from .tape_shear_recipes import TAPE_SHEAR_LINK
 
 if TYPE_CHECKING:
     from ap_pkg_matfit.domain.rig import RigConfig
@@ -220,22 +222,32 @@ class TapeLibraryKind(RecipeLibraryKind):
 
 class TapeImpactLibraryKind(_RigUsingKind):
     """테이프 고속 시험 레시피 `TapeImpactMethod`: 시험기 설정과 듀폰 지그(받침·지그 판·구멍·팁)·마찰·메쉬가 한 조합으로 저장된다.
-    만드는 법(`template`)에는 정할 것이 없다: 고른 시험기에 지그의 처음 치수(`default_spec`)를 쓴다."""
+    만드는 법(`template`)에는 정할 것이 없다: 고른 시험기에 지그의 처음 치수(`layout.default_spec`)를 쓴다."""
 
+    layout = NORMAL
     kind = TAPE_IMPACT_LINK.kind
-    method_type = TapeImpactMethod
+    method_type = NORMAL.method_type
     subject = TAPE_IMPACT_LINK.noun
 
     def draft(self, service: TapeImpactRecipeService, template: Mapping, rig_id: str | None) -> TapeImpactMethod:
         if template:
             raise _invalid(f"기본 시험 레시피의 만드는 법을 읽을 수 없습니다: {dict(template)}")
-        return TapeImpactMethod("draft", self._draft_rig(service, rig_id), default_spec())
+        return self.method_type("draft", self._draft_rig(service, rig_id), self.layout.default_spec())
 
     def summary(self, method: TapeImpactMethod) -> tuple[str, str]:
-        return TAPE_IMPACT.label, ""
+        return self.layout.test.label, ""
 
     def template_summary(self, template: Mapping) -> tuple[str, str]:
-        return TAPE_IMPACT.label, ""
+        return self.layout.test.label, ""
+
+
+class TapeShearLibraryKind(TapeImpactLibraryKind):
+    """테이프 고속 전단 시험 레시피 `TapeShearMethod`(단계 30): 노멀과 같고 지그의 방향만 다르다."""
+
+    layout = SHEAR
+    kind = TAPE_SHEAR_LINK.kind
+    method_type = SHEAR.method_type
+    subject = TAPE_SHEAR_LINK.noun
 
 
 LIST_TEST = "압축(준정적·충격)"          # 라이브러리 목록의 "시험" 글: 한 레시피를 두 방식이 같이 쓴다
@@ -301,9 +313,8 @@ class RecipeLibraryKinds:
 
 
 RECIPE_LIBRARY_KINDS = RecipeLibraryKinds((BendLibraryKind(), RigLibraryKind(), TapeLibraryKind(), TapeImpactLibraryKind(),
-                                           CompressionLibraryKind()))
+                                           TapeShearLibraryKind(), CompressionLibraryKind()))
 
 
 __all__ = ["RecipeLibraryKind", "BendLibraryKind", "RigLibraryKind", "TapeLibraryKind", "TapeImpactLibraryKind",
-           "CompressionLibraryKind",
-           "RecipeLibraryKinds", "RECIPE_LIBRARY_KINDS", "missing_rig_error", "unfit_rig_error", "MESH_HASH_KEY", "LOAD_TEXTS"]
+           "TapeShearLibraryKind", "CompressionLibraryKind", "RecipeLibraryKinds", "RECIPE_LIBRARY_KINDS", "missing_rig_error", "unfit_rig_error", "MESH_HASH_KEY", "LOAD_TEXTS"]
