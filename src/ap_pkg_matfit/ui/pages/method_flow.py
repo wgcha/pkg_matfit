@@ -544,10 +544,11 @@ class MethodFlow:
         return mid
 
     def new_method(self) -> str | None:
-        """[새로 만들기]: 그 시험의 기본값(`default_method`)."""
+        """[새로 만들기]: 그 시험의 기본값(`default_method`). ID는 연결의 `new_method_id`(없으면 `<kind>_std`)."""
         if not self.tests or not self.flush("새 시험 레시피"):
             return None
-        mid = self._new_id(f"{self.link_kind}_std")
+        link = RECIPE_LINKS.get(self.link_kind)              # 짧은 처음 ID를 정한 연결(압축 comp_std), 없으면 "<kind>_std"
+        mid = self._new_id(getattr(link, "new_method_id", "") or f"{self.link_kind}_std")
         if mid is None:
             return None
         return self._create(self.default_method(mid), f"새 시험 레시피 {mid}")

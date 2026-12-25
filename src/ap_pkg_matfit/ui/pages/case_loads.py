@@ -873,9 +873,10 @@ class CaseLoadTable(QWidget):
             m0 = svc.load()
             taken = {c.case_id for c in m0.cases}
             specs = {sp.specimen_id for sp in m0.specimens}
+            tag = self._new_case_tag(src)
             if src is not None and self._linkable(src):
-                other = bool(naming) and (src.condition_id != cond or self._case_package(src) != p)
-                cid = self.new_id.text().strip() or (self._combo_case_id(naming, key, p, taken) if other
+                other = naming == "target_tag" or (bool(naming) and (src.condition_id != cond or self._case_package(src) != p))
+                cid = self.new_id.text().strip() or (self._combo_case_id(naming, key, p, taken, tag) if other
                                                      else next_case_id(src.case_id, taken))
                 link = link_for(src)
                 case = replace(src, case_id=cid, dataset_id=None)
@@ -888,7 +889,7 @@ class CaseLoadTable(QWidget):
                 copied = ""
                 note = self._join_stages(svc, cid, note)
             else:
-                cid = self.new_id.text().strip() or self._combo_case_id(naming, key, p, taken)
+                cid = self.new_id.text().strip() or self._combo_case_id(naming, key, p, taken, tag)
                 case = self._as_new_mode(links.case_for_condition(self._kind, cond, cid, svc.specimen_for(p)))
                 svc.add_case(case, join_stages=True)
                 added = cid
@@ -914,10 +915,23 @@ class CaseLoadTable(QWidget):
         link = link_for(case)
         return link.retarget(case, str(test)) if test and link is not None and test != case.test_id else case
 
+    def _new_case_tag(self, src: Any) -> str:
+        """새 케이스가 될 방식(추가 줄 [방식 ▾], 없으면 고른 행의 시험)의 ID 기호(`TestKind.case_tag`)."""
+        test = (self.new_test.currentData() if self.modes else None) or (src.test_id if src is not None else "")
+        kind = TEST_KINDS.get(str(test)) if test else None
+        return kind.case_tag if kind is not None else ""
+
     @staticmethod
-    def _combo_case_id(naming: str, key: str, package_id: str, taken: set[str]) -> str:
+    def _combo_case_id(naming: str, key: str, package_id: str, taken: set[str], tag: str = "") -> str:
         """조건·대상에서 지은 새 케이스 ID(`tape_std_enf`, 있으면 뒤에 번호). 연결이 `new_case_id == "target"`이면(테이프 고속:
-        조건 이름이 길다) 시편 이름만 쓴다(`dupont`, `dupont_l2`: 표의 좁은 칸에서도 끝의 번호가 보이게. 조건은 옆 칸에 있다)."""
+        조건 이름이 길다) 시편 이름만 쓴다(`dupont`, `dupont_l2`: 표의 좁은 칸에서도 끝의 번호가 보이게. 조건은 옆 칸에 있다).
+        "target_tag"면 시편 + 방식 기호 + 1부터 빈 번호(압축 `cyl_s1`·`cyl_i1`, 기호가 없으면 `cyl_1`)."""
+        if naming == "target_tag":
+            stem = f"{package_id[:52]}_{tag}"
+            n = 1
+            while f"{stem}{n}" in taken:
+                n += 1
+            return f"{stem}{n}"
         stem = package_id[:56] if naming == "target" else f"{key}_{package_id}"[:56]
         return stem if stem not in taken else next_case_id(stem, taken)
 

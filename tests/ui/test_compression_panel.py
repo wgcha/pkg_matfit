@@ -207,10 +207,38 @@ def test_a_new_case_takes_the_chosen_mode(comp):
     loads.select_case("cyl_1")
     loads.new_test.setCurrentIndex(loads.new_test.findData(IMPACT))
     cid = loads.add_load_case()
-    assert cid
+    assert cid == "cyl_demo_i1"                                                    # 시편 + 방식 기호 + 번호(QA 6)
     case = _case(app, cid)
     assert case.test_id == IMPACT and dict(case.load)["mass"] > 0 and case.dataset_id is None
     assert case.test_recipe_id == "comp_std--cyl_demo"                             # 확정본을 함께 쓴다
+
+
+def test_new_ids_are_short_and_the_cut_cells_show_them_whole(comp, make_window, project):
+    """QA 6: 새로 짓는 압축 ID는 좁은 칸에서도 구분되게 짧다 — 시험 레시피 comp_std, 케이스 = 시편 + 방식 기호(준정적 s·충격 i,
+    설명서 `case_tag`) + 1부터 빈 번호. 고른 행을 복사해도 같은 규칙이고, 기존 케이스 ID는 그대로다. 잘리는 칸은 말풍선에 전체 ID."""
+    app, _mp, cp = comp
+    cp.show_tab("loads")
+    loads = cp.loads
+    made = []
+    for row, mode in (("cyl_1", IMPACT), ("cyl_impact", STATIC), ("cyl_1", IMPACT), (None, STATIC)):
+        if row is None:
+            loads.table.clearSelection()
+        else:
+            loads.select_case(row)
+        loads.new_test.setCurrentIndex(loads.new_test.findData(mode))
+        made.append(loads.add_load_case())
+    assert made == ["cyl_demo_i1", "cyl_demo_s1", "cyl_demo_i2", "cyl_demo_s2"]
+    assert [_case(app, c).test_id for c in made] == [IMPACT, STATIC, IMPACT, STATIC]
+    assert {"cyl_1", "cyl_impact"} <= {c.case_id for c in app.project_service.load().cases}     # 기존 ID는 그대로
+    for c in ("cyl_1", *made):
+        assert loads.table.item(_row(cp, c), 0).toolTip() == c
+    cond = loads.table.cellWidget(_row(cp, made[0]), 1)
+    assert cond.toolTip().splitlines()[0] == cond.currentText() == "comp_std"
+    loads.new_id.setText("my_case")                                                # 직접 넣은 ID는 그대로 쓴다
+    assert loads.add_load_case() == "my_case"
+    # 빈 프로젝트의 [새로 만들기]: 짧은 레시피 ID, 또 누르면 _2
+    empty = make_window(project.app()).pages["model"].test_panels["compression"]
+    assert empty.new_method() == "comp_std" and empty.new_method() == "comp_std_2"
 
 
 # ---------------------------------------------------------------- 가져온 상세 모델(.k, C4)
