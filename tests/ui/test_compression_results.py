@@ -2,6 +2,7 @@
 
 - 6번 결과: 지표 카드는 고른 단계의 시험 설명서가 정한다(준정적 압축 = 강성·최대 하중·흡수 에너지, 충격 압축 = 최대 충격력·충격량·
   접촉 시간). 지표 오차 그래프의 축은 한국어 지표 이름이다.
+- 4번 검사: 압축 시편 케이스와 가져온 모델 케이스를 한 단계에 넣으면 검사 오류(빨강)이고 실행하지 않는다.
 
 치수·재료 값은 교과서 예시값(tests/fixtures/compression.py)이고 측정 데이터는 Mock 식으로 만든 가상 데이터다. 솔버는 Mock."""
 from __future__ import annotations
@@ -17,6 +18,7 @@ from tests.fixtures.compression import (
 )
 from tests.fixtures.make_project import submit_and_run
 from tests.integration.test_compression_impact_run import FLOW_A, HIT, IMPACT, _isolated, _open, add_method_case, write_recipe
+from tests.integration.test_compression_mixed_plan import MIXED, RECIPE, build_mixed
 
 STATIC_CARDS = ["강성", "최대 하중", "흡수 에너지"]
 IMPACT_CARDS = ["최대 충격력", "충격량", "접촉 시간"]
@@ -102,3 +104,18 @@ def test_card_groups_come_from_the_test_kinds(tmp_path):
         plugin = reg.get("test", kind.test_id)
         case = CaseSpec("c", "s", kind.test_id, kind.default_jig, "front", None, "fit", kind.load_defaults)
         assert set(rd.card_metrics(kind.test_id)) <= set(plugin.profile(case).metrics), kind.test_id
+
+
+# ---------------------------------------------------------------- 4번: 한 계획에 넣을 수 없는 대상
+
+def test_mixed_targets_are_a_red_check_error_and_do_not_run(tmp_path, make_window, monkeypatch):
+    _isolated(monkeypatch, tmp_path)
+    fx = build_mixed(tmp_path)
+    app = fx.app()
+    st = make_window(app).pages["stage"]
+    st.picker.choose(RECIPE)
+    assert (st.verdict.text(), st.verdict.property("badge")) == ("오류 1건", "danger")
+    assert [st.issue_table.item(r, 1).text() for r in range(st.issue_table.rowCount())] == [MIXED]
+    assert st.message.text().startswith(f"{RECIPE}: 단계 1개를 불러왔습니다. ⚠") and st.message.property("tone") == "danger"
+    assert st.run_plan() is None and not app.run_service.list_runs()
+    assert st.verdict.property("badge") == "danger"

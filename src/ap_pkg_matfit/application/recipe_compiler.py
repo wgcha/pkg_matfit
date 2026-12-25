@@ -13,7 +13,8 @@ from ap_pkg_matfit.domain.dupont_spec import TapeImpactRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues
 from ap_pkg_matfit.domain.geometry import (
-    BLOCK_BEND_TESTS_MSG, FRAME_TEST, PackageSpec, mixed_plan_text, package_test_issue, tape_material_of,
+    BLOCK_BEND_TESTS_MSG, FRAME_TEST, PackageSpec, is_compression, is_specimen, mixed_package_text, mixed_plan_text,
+    package_test_issue, tape_material_of,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
@@ -41,7 +42,7 @@ from .project_service import (
 )
 from .bend_recipes import BLOCK_BEND_WARNING  # noqa: F401 - 예전 경로(recipe_compiler.BLOCK_BEND_WARNING) 유지
 from .evaluations import material_rate, stage_rate
-from .recipe_combos import check_combo_compile, linked_combo
+from .recipe_combos import check_combo_compile, linked_combo, specimen_package
 from .recipe_links import (
     RECIPE_LINKS, CompileScope, LinkEnv, SnapshotKey, link_for, plan_link_snapshots, plan_order, snapshot_key,
 )
@@ -408,6 +409,19 @@ class RecipeCompiler:
                         out[k] = (start[0], start[3])
         return out
 
+    def _mixed_targets(self, recipe: RecipeSpec, case_ids: Sequence[str]) -> str:
+        """계획 케이스의 시편 대상에 압축 시편과 PKG(가져온 상세 모델 포함)가 섞였으면 안내 글(`mixed_package_text`, 4번 탭
+        경고·확정 PKG 맞춤과 같은 판정), 아니면 "". 계획 하나는 대상 하나만 해석해 다른 쪽 케이스는 모두 실패한다."""
+        want = dict.fromkeys([*(cid for st in recipe.stages for cid in st.cases), *case_ids])
+        of = {cid: self._project.package(specimen_package(self._project, c) or "")
+              for cid in want if (c := self._project.case(cid)) is not None}
+        text = mixed_package_text(p for p in of.values() if p is not None)
+        if not text:
+            return ""
+        spec = ", ".join(cid for cid, p in of.items() if p is not None and is_compression(p))
+        other = ", ".join(cid for cid, p in of.items() if p is not None and not is_specimen(p))
+        return f"{text} (압축 시편 케이스: {spec} · PKG 케이스: {other})"
+
     def _stage_cases(self, stage: StageSpec) -> list[CaseSpec]:
         return [c for cid in stage.cases if (c := self._project.case(cid)) is not None and c.test_id == stage.test]
 
@@ -428,7 +442,8 @@ class RecipeCompiler:
     def compile(self, recipe: RecipeSpec, profile: ExecutionProfile, *, recipe_sha256: str,
                 mode: Literal["recipe", "model_only", "verify"] = "recipe",
                 case_ids: Sequence[str] = ()) -> RunPlan:
-        if mixed := mixed_plan_text(st.test for st in recipe.stages):       # 대상이 하나로 정해지지 않아 나머지 검사는 뜻이 없다
+        # 대상이 하나로 정해지지 않아 나머지 검사는 뜻이 없다: PKG 시험·테이프 시험, 압축 시편·PKG(가져온 상세 모델 포함) 케이스
+        if mixed := mixed_plan_text(st.test for st in recipe.stages) or self._mixed_targets(recipe, case_ids):
             self.warnings = ()
             raise MatfitError(ErrorCode.INVALID_INPUT, f"계획 파일 {recipe.id} 컴파일 실패: {mixed}",
                               issues=(Issue(ErrorCode.INVALID_INPUT, "stages", mixed),))

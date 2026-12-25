@@ -358,8 +358,14 @@ class StagePage(QWidget):
         self._mark_dirty()
         self.mark_unknown_keys()
         if note:
-            self.message.setText(note if mixed_text([r.test for r in self.model.rows]) else note + " — 저장하면 반영됩니다.")
+            self._note(note if note.startswith("⚠") else note + " — 저장하면 반영됩니다.", note)
         return True
+
+    def _note(self, text: str, note: str = "") -> None:
+        """아래 안내 한 줄. 계획 대상 맞춤 글(`sync_package`)이 "⚠"로 시작하면(한 계획에 넣을 수 없는 케이스 — 검사가 오류로
+        막는다) 빨강, 아니면 보통 글."""
+        self.message.setText(text)
+        theme.set_tone(self.message, "danger" if (note or text).startswith("⚠") else "")
 
     def recipe_package(self) -> str | None:
         """레시피 project_inputs.package(피팅 키 후보를 그 PKG 재료로 한정). 없으면 None(모든 PKG)."""
@@ -577,7 +583,7 @@ class StagePage(QWidget):
             self.save_and_validate()      # 맞춘 PKG를 파일에도 바로 써서 검증이 그 PKG를 본다
             self.message.setText(f"{loaded} {note} — 저장했습니다.")
             return
-        self.message.setText(f"{loaded} {note}" if note else loaded)
+        self._note(f"{loaded} {note}" if note else loaded, note)
         self._validate(rel, "불러옴")
         self._dirty = False
 
@@ -756,7 +762,7 @@ class StagePage(QWidget):
         if ends:
             note = " ".join(n for n in (note, ends) if n)
         if note:
-            self.message.setText(note)
+            self._note(note)
         try:
             rel = to_project_relative(self._app.project_root, self.target_path())
             if self._new_plan:
