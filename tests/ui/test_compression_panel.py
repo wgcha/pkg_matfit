@@ -20,7 +20,9 @@ from ap_pkg_matfit.ui.compression_diagram import CompressionJigDiagram
 from ap_pkg_matfit.ui.pages.case_loads import C_MODE, MODE_HEAD
 from ap_pkg_matfit.ui.pages.combo_tabs import A_KIND, A_ON
 from ap_pkg_matfit.ui.pages.compression_jig_editor import SIZE_KEY, CompressionJigEditor
-from ap_pkg_matfit.ui.pages.compression_panel import CHECK_LABELS, DESIGN_HINT, EMPTY_TEXT, LEFT_WIDTH, CompressionPanel
+from ap_pkg_matfit.ui.pages.compression_panel import (
+    CHECK_LABELS, DESIGN_HINT, EMPTY_TEXT, IMPORTED_MOCK_NOTE, LEFT_WIDTH, CompressionPanel,
+)
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
 from tests.fixtures.make_project import FakeClock, Sleeper
 from tests.fixtures.package_models import synthetic_package_bytes
@@ -240,10 +242,13 @@ def test_imported_model_is_listed_picked_and_previewed(made, tmp_path, make_wind
     assert all(t.item(i, 1).text() == "통과" for i in range(t.rowCount()))
     legend = [n for n, _c in cp.viewer.canvas.legend]
     assert {"시편(die)", "시편(emc)", "평판(위·아래)"} <= set(legend)
-    assert any(n.startswith("시편(원본 MID ") for n in legend) and not any("keep:" in n for n in legend)
+    assert any(n.startswith("시편(원본 재료 번호(MID) ") for n in legend) and not any("keep:" in n for n in legend)
+    assert cp.warn_label.isVisible() and f"⚠ {IMPORTED_MOCK_NOTE}" in cp.warn_label.text().splitlines()
     assert cp.diagram.values["shape"] == "box" and cp.diagram.values["height_mm"] == pytest.approx(pkg.imported.height_mm)
     assert mp.compression_editor.kfile_note.text() == (
         "실물 모델(.k)은 PKG 쪽의 '상세 모델 가져오기'로 가져오면 압축 탭에서 고를 수 있습니다.")
+    cp.applies.select_package("cyl_demo")                                      # 압축 시편에는 그 줄이 없다
+    assert IMPORTED_MOCK_NOTE not in cp.warn_label.text()
 
 
 # ---------------------------------------------------------------- 시편이 없을 때

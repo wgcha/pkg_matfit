@@ -69,6 +69,8 @@ FIXES: Mapping[str, tuple[str | None, str | None, str]] = {
     "imported_volume": ("pkg", None, "가져온 모델에 부피가 0 이하인 요소가 있습니다 — 원본 모델을 고쳐 다시 가져오세요."),
     "mount_segments": ("pkg", None, "장착면이 아래 평판에 닿지 않습니다 — 시편 설계 탭의 상세 모델 장착면 방향을 확인하세요."),
 }
+# 가져온 모델을 고르면 메쉬 검사 카드의 경고 줄에 한 줄(계약 §7 끝: Mock은 같은 부피·높이의 원기둥과 등가 재료로 푼다)
+IMPORTED_MOCK_NOTE = "가져온 모델의 시험용 가상 솔버 결과는 같은 부피 원기둥 근사입니다 — 흐름 확인용(값은 실제 해석으로 판정)"
 LEGEND = {"지지 지그": "평판(위·아래)"}          # 3D 범례의 공용 이름 → 이 시험의 이름(시편 층은 `legend_name`)
 _FIELD_OF = {"friction": "friction_static"}     # 값 오류의 경로(`jig.` 뒤) → 칸 이름. 없는 것은 경로가 그대로 칸 이름이다
 
@@ -115,6 +117,13 @@ class CompressionPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestP
     def field_of(self, path: str) -> str:
         return _FIELD_OF.get(path, path)
 
+    def package_warnings(self, package_id: str) -> list[str]:
+        """방법 검사의 그 대상 경고에, 가져온 모델이면 시험용 가상 솔버가 같은 부피 원기둥으로 푼다는 한 줄(`IMPORTED_MOCK_NOTE`)."""
+        out = super().package_warnings(package_id)
+        if any(p.package_id == package_id and is_imported(p) for p in self._packages):
+            out.append(IMPORTED_MOCK_NOTE)
+        return out
+
     def library_dirty(self) -> bool:
         return self.method_editor.dirty                 # 하중 편집은 시험 레시피 값이 아니다
 
@@ -142,11 +151,12 @@ class CompressionPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestP
 
 
 def legend_name(text: str) -> str:
-    """3D 범례 이름: 평판은 이 시험의 말로, 시편 층은 "시편(재료)", 가져온 모델의 원본 재료 파트("keep:<MID>")는 "시편(원본 MID n)"."""
+    """3D 범례 이름: 평판은 이 시험의 말로, 시편 층은 "시편(재료)", 가져온 모델의 원본 재료 파트("keep:<MID>")는
+    "시편(원본 재료 번호(MID) n)"."""
     if not text.startswith("층 "):
         return LEGEND.get(text, text)
     material = text[2:]
-    return f"시편(원본 MID {material[5:]})" if material.startswith("keep:") else f"시편({material})"
+    return f"시편(원본 재료 번호(MID) {material[5:]})" if material.startswith("keep:") else f"시편({material})"
 
 
 def diagram_specimen(package: Any) -> CompressionSpecimen | None:
@@ -159,5 +169,5 @@ def diagram_specimen(package: Any) -> CompressionSpecimen | None:
     return None
 
 
-__all__ = ["CHECK_LABELS", "DESCRIPTION", "EMPTY_TEXT", "FIXES", "LEFT_WIDTH", "LOAD_CAPS", "LOAD_HINT", "MODE_TIPS", "CompressionPanel",
-           "diagram_specimen", "legend_name"]
+__all__ = ["CHECK_LABELS", "DESCRIPTION", "EMPTY_TEXT", "FIXES", "IMPORTED_MOCK_NOTE", "LEFT_WIDTH", "LOAD_CAPS", "LOAD_HINT",
+           "MODE_TIPS", "CompressionPanel", "diagram_specimen", "legend_name"]
