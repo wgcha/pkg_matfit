@@ -64,6 +64,7 @@ from ap_pkg_matfit.infrastructure.files.profiles import (
 )
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.files.project_lock import OsProjectLock
+from ap_pkg_matfit.infrastructure.files.replacing import read_bytes
 from ap_pkg_matfit.infrastructure.files.version_guard import (
     GuardedProjectFiles, NewerProject, ProjectVersionGuard, backup_user_settings,
 )
@@ -200,7 +201,7 @@ def _default_profile(root: Path, catalog: FileProfileCatalog, profile: str | Non
     pid = profile
     if pid is None and (root / "project.json").is_file():
         try:
-            pid = json.loads((root / "project.json").read_text(encoding="utf-8")).get("default_profile")
+            pid = json.loads(read_bytes(root / "project.json").decode("utf-8")).get("default_profile")
         except (OSError, json.JSONDecodeError):
             pid = None
     if pid:
@@ -481,7 +482,7 @@ class AgentProgram:
         data: object = None
         if is_project:
             try:
-                data = json.loads((p / PROJECT_FILE).read_text(encoding="utf-8-sig"))
+                data = json.loads(read_bytes(p / PROJECT_FILE).decode("utf-8-sig"))
             except (OSError, ValueError):
                 data = None
         meta = data if isinstance(data, dict) else {}
