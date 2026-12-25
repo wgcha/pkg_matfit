@@ -577,8 +577,8 @@ class MethodFlow:
         self._read()
         self._show()
         saved = f" 저장 안 된 편집을 먼저 저장했습니다({self._flushed})." if self._flushed else ""
-        self.say_done(f"{done} — 대상 {self.noun} {', '.join(method.applies_to) or '없음'}. [미리보기] 뒤 "
-                      f"[시험 레시피 확정].{saved}", "success")
+        todo = "[미리보기] 뒤 [시험 레시피 확정]" if method.applies_to else f"먼저 대상 {cm.josa(self.noun, '을/를')} 만들거나 켜세요"
+        self.say_done(f"{done} — 대상 {self.noun} {', '.join(method.applies_to) or '없음'}. {todo}.{saved}", "success")
         return method.method_id
 
     def delete_method(self) -> bool:

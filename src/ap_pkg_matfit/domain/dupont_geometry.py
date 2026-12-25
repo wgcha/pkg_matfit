@@ -187,8 +187,9 @@ def _rim_issues(out: _Found, spec: DupontSpec) -> None:
     p, o = spec.jig_plate, spec.jig_plate.opening
     rim = edge_gap(o, -o.offset_a_mm, -o.offset_b_mm, p.size_a_mm / 2.0, p.size_b_mm / 2.0)
     if rim < MIN_PLATE_RIM_MM - _TOL:
-        out.bad(_hole_path(o), f"지그 판의 구멍 둘레가 {rim:.4g} mm로 너무 얇습니다 — {MIN_PLATE_RIM_MM:g} mm 이상 남게 "
-                                     "구멍을 줄이거나 옮기거나 판을 키우세요")
+        now = f"구멍이 지그 판 밖으로 {-rim:.4g} mm 나갑니다 — 둘레가" if rim < -_TOL else (
+            f"지그 판의 구멍 둘레가 {max(rim, 0.0):.4g} mm로 너무 얇습니다 —")
+        out.bad(_hole_path(o), f"{now} {MIN_PLATE_RIM_MM:g} mm 이상 남게 구멍을 줄이거나 옮기거나 판을 키우세요")
 
 
 def _tip_issues(out: _Found, spec: DupontSpec) -> None:
@@ -290,7 +291,7 @@ def _joint_issues(frame: TapeFrame, spec: DupontSpec) -> list[Issue]:
     _tape_gap_issues(out, frame, spec)
     _tape_on_plate(out, frame, spec)
     inner, moved = (s.span_mm - s.width_mm) / 2.0, abs(p.offset_a_mm + spec.specimen_offset_a_mm)
-    if inner - moved - frame.panel_a_mm / 2.0 <= _TOL:
+    if inner > _TOL and inner - moved - frame.panel_a_mm / 2.0 <= _TOL:      # 두 받침이 겹치면 `_supports_apart`가 먼저 알린다
         shift = f", 가운데에서 {moved:.6g} mm 옮김" if moved > _TOL else ""
         out.bad("supports.span_mm", f"창판({frame.panel_a_mm:.6g} mm{shift})이 받침 사이({2.0 * inner:.6g} mm)에 들어가지 않습니다 — "
                                     f"받침 중심 간격을 늘리거나 창판{'이나 옮긴 거리를' if shift else '을'} 줄이세요")

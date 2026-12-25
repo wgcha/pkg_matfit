@@ -78,6 +78,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
     applies_empty = EMPTY_TEXT
     design_hint = "시편 설계 탭에서 듀폰 프레임 시편을 만드세요"
     design_kinds = (FRAME,)
+    targets_text = "창판이 벗어나지 않은 듀폰 프레임 시편만"     # 새 시험 레시피가 처음에 켜는 시편(`first_targets`)
     form_fields = ("spec",)
     form_paths, specimen_paths = "spec.", "frame."
     check_labels = MESH_CHECK_KO
@@ -90,7 +91,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
         self.init_flow(ctx)
         self._rigs: dict[str, tuple[Any, Any]] = {}               # 방법 ID → 그 시험기의 (설정, 파트)
         self._drawn: Any = None                                   # 3D에 지금 그려 둔 미리보기 모델(시험기만 보일 때는 None)
-        self.new_btn.setToolTip("시험기 탭에서 고른 시험기와 처음 지그 값으로 새 시험 레시피를 만들고 듀폰 프레임 시편 전부에 적용합니다.")
+        self.new_btn.setToolTip(f"시험기 탭에서 고른 시험기와 처음 지그 값으로 새 시험 레시피를 만들고 {self.targets_text} 대상으로 켭니다.")
         self.issue_field_btn.setToolTip("이 실패를 고칠 입력 칸(시험기, 지그·치수 또는 시편 설계 탭)으로 이동합니다.")
         self.generate_btn.setToolTip("시편·시험기·지그 편집을 저장하고 대상 시편마다 메쉬를 만들어 검사합니다(덱은 만들지 않습니다).")
 
@@ -216,7 +217,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
         return super().new_method()
 
     def default_method(self, method_id: str) -> TapeImpactMethod:
-        """시험기 탭의 시험기와 처음 지그 값, 듀폰 프레임 시편 전부 적용."""
+        """시험기 탭의 시험기와 처음 지그 값, 이 방향에 맞는 시편(`first_targets`)만 적용."""
         return self.svc.new_method(method_id, self.rig_box.current_rig().model.rig_id,
                                    self.valid_targets(method_id, self._packages))
 

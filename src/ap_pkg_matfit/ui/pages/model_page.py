@@ -515,9 +515,18 @@ class ModelPage(QWidget):
 
     def _open_design(self, side: str, panel: Any = None) -> None:
         """시험 패널에서 시편 설계 탭으로: 그 시험이 쓰는 쪽을 연다. 패널에 보이던 시편을, 테이프에서 그것이 없으면 그 시험이 쓰는
-        시편 종류를 연다(저장 안 한 편집이 있으면 고치던 시편 그대로)."""
+        시편 종류를 연다(저장 안 한 편집이 있으면 고치던 시편 그대로). 쓸 시편이 없다고 하는 시험(`new_specimen`)이면 그 처음 치수의 새
+        시편을 연다: 다른 시험의 시편을 고치면 그 시험의 확정이 풀린다."""
         self.sub_tabs.setCurrentIndex(self.pkg_tab_index)
-        if not self.show_side(side) or side == "pkg" or self.unsaved_package():
+        if not self.show_side(side) or side == "pkg":
+            return
+        new_specimen = getattr(panel, "new_specimen", lambda: None)
+        if new_specimen() is not None and not self.coupon_editor.draft:
+            if self._leave("새 시편") and (new := new_specimen()) is not None:      # 고치던 시편을 저장해서 쓸 시편이 생겼을 수 있다
+                self.coupon_editor.open_draft(*new)
+                say(self.pkg_message, "", "neutral")
+            return
+        if self.unsaved_package():
             return
         coupon = self._app.project_service.load().package(getattr(panel, "shown_package", None) or "")
         kinds = getattr(panel, "design_kinds", ())
@@ -760,24 +769,22 @@ class ModelPage(QWidget):
         if ed is not None:
             ed.sync_materials()                          # 이름을 고치던 재료 칸 → 재료 표의 행
             ps, gone = self._app.project_service, ed.coupon_id
-            if ps.load().package(gone) is None:          # 다른 곳에서 지운 시편을 말없이 되살리지 않는다
+            m = ps.load()
+            if getattr(ed, "draft", ""):
+                self._table_input()                      # 표를 저장할 수 없으면 새 시편도 만들지 않는다
+                if m.package(gone) is not None:
+                    ed.reload(m, keep=True)              # 그새 다른 곳에서 같은 ID를 썼다: 새 시편이 ID를 바꾼다
+            elif m.package(gone) is None:                # 다른 곳에서 지운 시편을 말없이 되살리지 않는다
                 raise ValueError(f"시편 {gone}이(가) 프로젝트에 없습니다(다른 곳에서 지웠습니다). 필요하면 [새로 만들기]로 "
                                  "다시 만드세요.")
             ps.update_package(ed.package())
+            ed.draft = ""
         elif self.kind_combo.currentData() == "imported":
             if not self.import_panel.apply():
                 raise ValueError(self.import_panel.message.text() or "가져온 패키지 적용 실패")
         else:
             self._save_layers()
-        vals, clear, errs = self.material_table.values()
-        if errs:
-            raise ValueError("재료 물성: " + " / ".join(errs[:3]))
-        bounds, berrs = self.material_table.manual_bounds()
-        if berrs:
-            raise ValueError("탐색 범위: " + " / ".join(berrs[:3]))
-        limits, lerrs = self.material_table.search_limits()
-        if lerrs:
-            raise ValueError("절대 한계: " + " / ".join(lerrs[:3]))
+        vals, clear, bounds, limits = self._table_input()
         ps = self._app.project_service
         changes = sorted(self.material_table.link_changes().items())
         # 재료카드 연결 변경: 쓰기 전에 적용할 카드를 모두 검사한다(apply와 같은 검사, 쓰기 없음). 하나라도 못 쓰면
@@ -827,6 +834,20 @@ class ModelPage(QWidget):
         self._pkg_dirty = False
         self._settle_agent_requests()                            # 저장 성공 → 적용 대기 요청을 applied로
 
+    def _table_input(self) -> tuple[Any, Any, Any, Any]:
+        """재료 표의 (값, 지운 칸, 탐색 범위, 절대 한계). 읽을 수 없는 칸이 있으면 ValueError."""
+        mt = self.material_table
+        vals, clear, errs = mt.values()
+        if errs:
+            raise ValueError("재료 물성: " + " / ".join(errs[:3]))
+        bounds, berrs = mt.manual_bounds()
+        if berrs:
+            raise ValueError("탐색 범위: " + " / ".join(berrs[:3]))
+        limits, lerrs = mt.search_limits()
+        if lerrs:
+            raise ValueError("절대 한계: " + " / ".join(lerrs[:3]))
+        return vals, clear, bounds, limits
+
     def _save_layers(self) -> None:
         """적층 PKG의 층·크기 저장. 블록 수를 1로 줄인 저장은 블록 정보를 지운다(편집기만 허용). 예전에 ID 없이 저장된 PKG는
         '새 PKG ID' 칸의 ID로 바꿔 저장한다."""
@@ -857,6 +878,7 @@ class ModelPage(QWidget):
             return False
         try:
             before = None if ed is None else self._app.project_service.load().package(ed.coupon_id)
+            made = bool(getattr(ed, "draft", ""))
             self._apply_package()
         except Exception as e:  # noqa: BLE001
             # 표 입력 오류(ValueError)는 내용만 보여 준다("INTERNAL: ValueError:" 접두 없이)
@@ -864,8 +886,8 @@ class ModelPage(QWidget):
             self._save_failed = True
             return False
         self._save_failed = False
-        if before is not None:
-            self._aim_note = self._aim_recipes(ed.coupon_id, before)
+        if made or before is not None:
+            self._aim_note = self._aim_recipes(ed.coupon_id, None if made else before)
         self.reload_project()
         alias_note, self._alias_note = self._alias_note, ""
         aim_note, self._aim_note = self._aim_note, ""

@@ -154,12 +154,8 @@ def test_from_a_new_specimen_to_a_case(tmp_path, make_window, pump):
     tp = _show(mp)
     assert isinstance(tp, TapeShearPanel) and mp.sub_tabs.tabText(mp.tab_index[KEY]) == "테이프 고속 전단"
     tp.show_tab("applies")
+    mp.coupon_editor.new_id_edit.setText("frame_s")
     tp.make_frame_btn.click()                                                                # 시편이 없으면 시편 설계로
-    ce = mp.coupon_editor
-    ce.new_id_edit.setText("frame_s")
-    ce.new_btn.click()
-    for key, value in (("tape_a_mm", 23.0), ("tape_b_mm", 23.0), (SHIFT, 5.0)):
-        ce.fields[key].setValue(value)
     assert mp.save_package(), mp.pkg_message.text()
     assert _frame(app, "frame_s") == FRAME
     mp.sub_tabs.setCurrentIndex(mp.tab_index[KEY])
@@ -198,13 +194,19 @@ def test_new_recipe_starts_with_its_own_specimens(tab):
 
 
 def test_a_normal_project_is_sent_to_the_specimen_design(tmp_path, make_window, pump):
-    """노멀 시편뿐인 프로젝트에서 새 전단 레시피는 아무 시편도 켜지 않고 시편 설계로 보낸다. 거기서 만든 전단 시편이 저절로 켜진다."""
+    """노멀 시편뿐인 프로젝트에서 새 전단 레시피는 아무 시편도 켜지 않고 시편 설계로 보낸다. 노멀 시편이 아니라 전단용 치수의 새 시편이
+    저장 전 상태로 열리고, 저장하면 저절로 켜진다. 노멀의 시편과 확정은 그대로다."""
     fx, app = make_impact_project(tmp_path)
     win = make_window(app)
     mp = win.pages["model"]
     win.tabs.setCurrentWidget(mp)
+    normal, before = mp.test_panels["tape_impact"], app.project_service.load()
+    confirmed = _states(normal)
+    assert set(confirmed.values()) == {"확정"}
     tp = _show(mp)
+    assert "벗어나지 않은 듀폰 프레임 시편만" in normal.new_btn.toolTip() and "지그 위로 3 mm 이상" in tp.new_btn.toolTip()
     tp.new_btn.click()
+    assert tp.message.text().endswith("대상 시편 없음. 먼저 대상 시편을 만들거나 켜세요."), tp.message.text()
     assert tp.method().applies_to == () and MAKE_FRAME in tp.notice.text() and tp.notice.isVisibleTo(tp)
     assert tp.needs_design() and tp._empty_row.isVisibleTo(tp) is False                            # noqa: SLF001 - 시험 조건 탭이 열려 있다
     tp.show_tab("applies")
@@ -212,13 +214,12 @@ def test_a_normal_project_is_sent_to_the_specimen_design(tmp_path, make_window, 
     tp.make_frame_btn.click()
     ce = mp.coupon_editor
     assert mp.sub_tabs.currentIndex() not in mp.tab_index.values() and ce.isVisibleTo(mp)
-    ce.new_id_edit.setText("frame_s")
-    ce.new_btn.click()
-    assert mp.save_package() and tp.method().applies_to == ()                                      # 아직 노멀 모양이다
-    for key, value in (("tape_a_mm", 23.0), ("tape_b_mm", 23.0), (SHIFT, 5.0)):
-        ce.fields[key].setValue(value)
+    made = "dupont_shear"
+    assert (ce.coupon_id, ce.draft) == (made, made) and mp.unsaved_package() and app.project_service.load() == before
     assert mp.save_package(), mp.pkg_message.text()
-    assert tp.method().applies_to == ("frame_s",)
+    assert _frame(app, made) == replace(_frame(app, NORMAL_FRAME), tape_a_mm=23.0, tape_b_mm=23.0, panel_shift_b_mm=5.0)
+    assert tp.method().applies_to == (made,) and ce.draft == "" and not mp.unsaved_package()
+    assert app.project_service.load().package(NORMAL_FRAME) == before.package(NORMAL_FRAME) and _states(normal) == confirmed
     mp.sub_tabs.setCurrentIndex(mp.tab_index[KEY])
     assert MAKE_FRAME not in tp.notice.text() and not tp.needs_design()
     low, text = tp.method_editor, "창판이 지그 위로 0.5 mm만 나와 팁이 지그 판을 먼저 때릴 수 있습니다"
@@ -227,8 +228,44 @@ def test_a_normal_project_is_sent_to_the_specimen_design(tmp_path, make_window, 
     assert any(text in m.text() and not m.isHidden() for m in low.messages.values())               # 넣는 즉시 칸 옆에
     _run(tp, pump, tp.apply_and_generate)
     assert text in tp.notice.text() and tp.notice.isVisibleTo(tp)                                  # 확정하기 전에 안내 띠에
-    normal = app.recipe_links.service("tape_impact")
-    assert all("frame_s" not in normal.method(k).applies_to for k in normal.methods())
+    svc = app.recipe_links.service("tape_impact")
+    assert all(made not in svc.method(k).applies_to for k in svc.methods())
+
+
+def test_the_new_specimen_is_only_a_draft_until_saved(tmp_path, make_window):
+    """고치던 시편이 있으면 먼저 묻고, 저장하기 전에 버리면 남는 것이 없다. 그사이 다른 곳에서 같은 ID를 만들었으면 덮어쓰지 않는다."""
+    _fx, app = make_impact_project(tmp_path)
+    ps = app.project_service
+    win = make_window(app)
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    tp, ce, asked, answer = _show(mp), mp.coupon_editor, [], ["cancel"]
+    mp.confirm_switch = lambda target: asked.append(target) or answer[0]
+    tp.new_btn.click()
+    before = ps.load()
+    mp.show_side("tape")
+    ce.select_kind("dupont")
+    assert ce.coupon_id == NORMAL_FRAME
+    ce.fields["tape_a_mm"].setValue(30.0)
+    tp.make_frame_btn.click()
+    assert asked == ["새 시편"] and (ce.coupon_id, ce.draft, ce.fields["tape_a_mm"].value()) == (NORMAL_FRAME, "", 30.0)
+    answer[0] = "discard"
+    tp.make_frame_btn.click()
+    assert len(asked) == 2 and ce.draft == "dupont_shear" and ce.coupon_combo.currentText() == "dupont_shear (저장 전)"
+    ce.fields[SHIFT].setValue(6.0)
+    _show(mp)
+    tp.make_frame_btn.click()                                                                 # 다시 가도 고치던 새 시편 그대로
+    mp.reload_project()
+    assert len(asked) == 2 and ce.draft and ce.fields[SHIFT].value() == 6.0
+    ce.delete_btn.click()
+    assert len(asked) == 3 and ce.draft == "" and ce.coupon_id == NORMAL_FRAME and ps.load() == before
+    assert not mp.unsaved_package() and ce.fields["tape_a_mm"].value() == before.package(NORMAL_FRAME).frame.tape_a_mm
+    tp.make_frame_btn.click()
+    other = frame_package("dupont_shear", replace(FRAME, tape_width_mm=1.5))
+    ps.update_package(other)
+    assert mp.save_package(), mp.pkg_message.text()
+    assert ps.load().package("dupont_shear") == other and _frame(app, "dupont_shear_2").tape_width_mm == 2.0
+    assert ce.coupon_id == "dupont_shear_2" and ce.draft == ""
 
 
 def test_shear_tab_fits_a_small_screen(tab, pump):

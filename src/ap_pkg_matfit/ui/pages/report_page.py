@@ -462,9 +462,12 @@ class ReportPage(QWidget):
         stages = sorted({st for st, _, _ in data})
         names = rd.METRIC_KO if tape else {}
         ref = {(r.get("stage_id"), f"{r.get('case_id')}:{r.get('metric')}") for r in rows if r.get("reference")}
-        filtered = sorted({r["label"] for r in rows if tape and r.get("label")})          # 눈금은 짧은 이름, 거른 값이라는 말은 축 아래에
+        # 눈금은 짧은 이름, 거른 값이라는 말은 축 아래에. 거르지 않은 케이스가 함께 있으면 눈금에서 거른 것을 가리킨다
+        long = {(r.get("stage_id"), f"{r.get('case_id')}:{r.get('metric')}"): r["label"] for r in rows if tape and r.get("label")}
+        mixed = bool(long) and any(lab.endswith(":peak_force") and (st, lab) not in long for st, lab, _ in data)
+        filtered = sorted({f"* {name}" if mixed else name for name in long.values()})
         labels = [f"{lab.partition(':')[0]} · {names.get(lab.partition(':')[2], lab.partition(':')[2])}"
-                  + ("(참고)" if (st, lab) in ref else "") for st, lab, _ in data]
+                  + ("*" if mixed and (st, lab) in long else "") + ("(참고)" if (st, lab) in ref else "") for st, lab, _ in data]
         colors = [REFERENCE_COLOR if (st, lab) in ref else theme.CHART_COLORS[stages.index(st) % len(theme.CHART_COLORS)]
                   for st, lab, _ in data]
         errs = [abs(e) for _, _, e in data]

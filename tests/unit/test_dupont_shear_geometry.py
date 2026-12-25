@@ -1,6 +1,7 @@
 """테이프 고속 전단 시험의 조건·조합 검사와 조립 형상(계약 stage30-tape-shear §2·§5). 치수는 일반 예시값이다."""
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 import pytest
@@ -92,6 +93,36 @@ def test_each_check_on_both_sides(text, path, good, bad, level):
         return [i.severity for i in check(frame, spec) if text in i.message]
 
     assert levels(good) == [] and levels(bad) == [level]
+
+
+def test_advice_does_not_send_back_and_forth():
+    """팁이 높은 받침을 때리는 배치: 벌리면 좁은 지그 판이 받침에 걸치지 않게 되면 벌리라고 하지 않는다."""
+    def told(width):
+        spec = SPEC
+        for path, value in (("supports.thickness_mm", 70.0), ("supports.span_mm", 30.0), ("tip.diameter_mm", 30.0),
+                            ("jig_plate.size_a_mm", width)):
+            spec = changed(spec, path, value)
+        return next(i for i in check(FRAME, spec) if "팁이 받침을 때립니다" in i.message), spec
+    wide, spec = told(33.0)
+    assert wide.path == "spec.supports.span_mm" and wide.message.endswith("간격을 45 mm 이상으로 벌리거나 받침을 낮추세요")
+    assert [i.message for i in check(FRAME, changed(spec, "supports.span_mm", 45.1)) if "간격을 줄이" in i.message] == []
+    narrow, spec = told(25.0)
+    assert narrow.path == "spec.supports.thickness_mm" and narrow.message.endswith("때립니다. 받침을 낮추세요")
+    assert any("간격을 줄이" in i.message for i in check(FRAME, changed(spec, "supports.span_mm", 45.0)))
+
+
+def test_messages_do_not_show_negative_lengths():
+    """판이나 구멍, 창판이 밖으로 나간 배치는 나간 길이로 말한다."""
+    def texts(**values):
+        spec = SPEC
+        for path, value in values.items():
+            spec = changed(spec, path.replace("__", "."), value)
+        return [i.message for i in check(FRAME, spec)]
+    hole = texts(jig_plate__opening__diameter_mm=30.0)
+    assert any(m.startswith("구멍이 지그 판 밖으로 3 mm 나갑니다") for m in hole)
+    for found in (hole, texts(jig_plate__offset_b_mm=-60.0), texts(supports__span_mm=5.0),
+                  texts(supports__thickness_mm=80.0, specimen_offset_b_mm=-90.0)):
+        assert found and not any(re.search(r"(?<![\w.)])-\d", m) for m in found), found
 
 
 @pytest.mark.parametrize(("path", "value"), [

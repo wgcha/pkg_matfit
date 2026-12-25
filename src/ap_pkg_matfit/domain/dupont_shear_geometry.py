@@ -22,7 +22,7 @@ from .rig import RigConfig, RigPart
 from .tape_frame import TapeFrame, validate_frame
 
 MIN_RISE_MM = PANEL_TRAVEL_MM   # 창판이 지그 위로 이보다 조금 나오면 떨어지기 전에 팁이 지그에 닿을 수 있다
-MAKE_FRAME = "시편 설계에서 테이프를 작게 하고 창판 벗어남을 넣은 시편을 만드세요"
+MAKE_FRAME = "시편 설계에서 테이프를 작게 하고 창판 벗어남을 넣은 새 시편을 만드세요"
 TIED_SHARE = 0.8                # 메쉬에서 붙는 높이가 판과 받침이 맞닿는 높이의 이 몫보다 작으면 알린다
 _TOL = 1e-9
 _SUPPORT_SIZES = (("thickness_mm", "받침 높이"), ("width_mm", "받침 폭"), ("length_mm", "받침 깊이"),
@@ -58,13 +58,15 @@ def _shear_layout(spec: DupontSpec) -> list[Issue]:
     _rim_issues(out, spec)
     over = _seat_reach(out, spec)
     low, high = _plate_height(spec)
-    if low < -_TOL:
-        out.bad("jig_plate.offset_b_mm", f"지그 판 아랫변이 스테이지보다 {-low:.4g} mm 아래입니다. 판을 올리거나 판의 세로를 줄이세요")
-    if min(high, s.thickness_mm) - max(low, 0.0) < MIN_SEAT_MM - _TOL:
+    sunk, unseated = low < -_TOL, min(high, s.thickness_mm) - max(low, 0.0) < MIN_SEAT_MM - _TOL
+    if sunk:
+        fix = "올리세요" if high < MIN_SEAT_MM - _TOL else "올리거나 판의 세로를 줄이세요"
+        out.bad("jig_plate.offset_b_mm", f"지그 판 아랫변이 스테이지보다 {-low:.4g} mm 아래입니다. 판을 {fix}")
+    elif unseated:
         fix = "판을 올리세요" if high < MIN_SEAT_MM - _TOL else "판을 내리거나 받침을 높이세요"
         out.bad("jig_plate.offset_b_mm", f"지그 판(높이 {low:.6g} ~ {high:.6g} mm)이 받침(높이 {s.thickness_mm:.6g} mm)에 "
                                          f"{MIN_SEAT_MM:g} mm 이상 닿지 않습니다. {fix}")
-    else:
+    if not unseated:
         _tied_height(out, spec)
     _seat_over(out, over)
     _tip_issues(out, spec)
@@ -194,10 +196,11 @@ def _shear_joint(frame: TapeFrame, spec: DupontSpec) -> list[Issue]:
         out.bad("specimen_offset_b_mm", f"창판이 {where} 팁이 지그를 때립니다. 시편이나 창판을 올리세요")
     clear, first = travel_room(frame, spec)
     if clear <= _TOL and first == "받침":
-        s, moved = spec.supports, spec.jig_plate.offset_a_mm + spec.specimen_offset_a_mm + t.offset_a_mm
-        out.bad("supports.span_mm", f"받침 윗변(높이 {s.thickness_mm:.6g} mm)이 창판 윗변(높이 {_panel_height(frame, spec)[1]:.6g} mm)보다 "
-                                    f"낮지 않아 팁이 받침을 때립니다. 받침 중심 간격을 {s.width_mm + t.diameter_mm + 2.0 * abs(moved):.6g} mm 이상으로 "
-                                    "벌리거나 받침을 낮추세요")
+        s, top, span = spec.supports, _panel_height(frame, spec)[1], _clear_span(spec)
+        path, fix = ("span_mm", f"받침 중심 간격을 {span:.6g} mm 이상으로 벌리거나 ") if _seats_at(spec, span) else ("thickness_mm", "")
+        if top > _TOL:                                         # 스테이지보다 낮은 창판은 아래의 글이 올리라고 한다
+            out.bad(f"supports.{path}", f"받침 윗변(높이 {s.thickness_mm:.6g} mm)이 창판 윗변(높이 {top:.6g} mm)보다 낮지 않아 팁이 받침을 "
+                                        f"때립니다. {fix}받침을 낮추세요")
     elif _TOL < clear < MIN_RISE_MM - _TOL and above > _TOL:
         _little_rise(out, frame, spec, clear, first)
     if room <= _TOL:
@@ -217,11 +220,24 @@ def _shear_joint(frame: TapeFrame, spec: DupontSpec) -> list[Issue]:
     return out.items
 
 
+def _clear_span(spec: DupontSpec) -> float:
+    """받침이 팁의 길에서 벗어나는 가장 좁은 받침 중심 간격 mm."""
+    moved = spec.jig_plate.offset_a_mm + spec.specimen_offset_a_mm + spec.tip.offset_a_mm
+    return spec.supports.width_mm + spec.tip.diameter_mm + 2.0 * abs(moved)
+
+
+def _seats_at(spec: DupontSpec, span: float) -> bool:
+    """받침 중심 간격이 `span`이어도 지그 판이 두 받침에 걸치는가. 아니면 벌리라는 글과 줄이라는 글(`_seat_reach`)이 서로 되돌린다."""
+    p = spec.jig_plate
+    return p.size_a_mm / 2.0 - abs(p.offset_a_mm) - (span - spec.supports.width_mm) / 2.0 >= MIN_SEAT_MM - _TOL
+
+
 def _little_rise(out: _Found, frame: TapeFrame, spec: DupontSpec, clear: float, first: str) -> None:
     """팁이 내려가다 곧 닿는 부품. 어느 하중으로 때릴지는 아직 모르지만 확정하기 전에 알린다."""
     if first == "받침":
-        out.warn("supports.span_mm", f"창판 윗변이 받침 윗변보다 {clear:.4g} mm만 높아 팁이 받침을 먼저 때릴 수 있습니다. 받침 중심 간격을 "
-                                     "벌리거나 받침을 낮추세요")
+        fix = "받침 중심 간격을 벌리거나 " if _seats_at(spec, _clear_span(spec)) else ""
+        out.warn("supports.span_mm", f"창판 윗변이 받침 윗변보다 {clear:.4g} mm만 높아 팁이 받침을 먼저 때릴 수 있습니다. {fix}받침을 "
+                                     "낮추세요")
     elif suits(frame):
         out.warn("specimen_offset_b_mm", f"창판이 지그 위로 {clear:.4g} mm만 나와 팁이 지그 판을 먼저 때릴 수 있습니다. {MIN_RISE_MM:g} mm 이상 "
                                          "나오게 시편을 올리세요")

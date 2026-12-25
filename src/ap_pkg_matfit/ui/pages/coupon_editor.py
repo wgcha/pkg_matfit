@@ -4,6 +4,7 @@
 - 치수 칸은 두 벌이다: DCB·ENF(`coupon_fields`)와 듀폰 프레임(`frame_fields`, 계약 stage28-tape-impact §10). 테이프 두께와
   테이프 재료 이름 칸은 함께 쓴다. 듀폰 지그 판과 구멍, ENF 돌출은 시험 조건이라 여기 없고 고치는 곳만 알린다(`JIG_NOTES`).
 - [새로 만들기]·[복사]·[삭제]는 바로 저장한다. 칸의 값과 재료 값은 페이지의 [시편 저장]이 저장한다.
+- 다른 화면이 여는 새 시편(`open_draft`)은 칸만 채운 미저장 상태다: [시편 저장]을 눌러야 파일이 생기고, 버리면 남는 것이 없다.
 - 저장 안 한 편집이 있는지·버리기·저장하기는 재료 표를 가진 페이지가 정한다(`leave`·`unsaved`).
 - 재료 이름을 바꾸면 `materials_changed`로 (옛 이름, 새 이름)을 알린다. 이름이 비었거나 둘이 같으면 고치는 중으로 보고 알리지
   않는다.
@@ -13,7 +14,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import astuple, replace
 from typing import Any
 
@@ -96,6 +97,7 @@ class CouponEditor(QWidget):
         self.kind = "dcb"
         self.errors: tuple[Issue, ...] = ()
         self.warnings: tuple[Issue, ...] = ()
+        self.draft = ""                                       # 아직 저장하지 않은 새 시편의 ID(`open_draft`)
         self._coupons: dict[str, TapeCoupon | Frame | None] = {}      # 저장된 시편(ID → 치수, None = 파일에 정보가 없다)
         self._filled: TapeCoupon | Frame | None = None        # 칸을 채운 저장값과 그때 칸에 보인 숫자
         self._shown: dict[str, float] = {}
@@ -305,7 +307,12 @@ class CouponEditor(QWidget):
     # ================================================================ 채우기
     def reload(self, m: Any, *, keep: bool = False) -> bool:
         """프로젝트를 다시 읽는다. keep = 저장 안 한 화면 값을 그대로 둔다(그 시편이 아직 있을 때). 그대로 뒀으면 True."""
+        new, frame = self.draft, self._coupons.get(self.draft)
         self._coupons = {p.package_id: _coupon_of(p) for p in m.packages if is_tape(p)}
+        self.draft = free_id(new, {p.package_id for p in m.packages}) if new and keep else ""      # 그새 다른 곳에서 쓴 ID는 비킨다
+        if self.draft:
+            self._coupons[self.draft] = frame
+            self._open[self.kind] = self.draft
         users: dict[str, list[str]] = {}
         for p in m.packages:
             if not is_tape(p):
@@ -369,7 +376,7 @@ class CouponEditor(QWidget):
         cb.blockSignals(True)
         cb.clear()
         for i in self.ids(self.kind):
-            cb.addItem(i if self._coupons[i] is not None else f"{i} (정보 없음)", i)
+            cb.addItem(f"{i} (정보 없음)" if self._coupons[i] is None else f"{i} (저장 전)" if i == self.draft else i, i)
         cb.setCurrentIndex(cb.findData(self.coupon_id))
         cb.blockSignals(False)
         if on:
@@ -477,8 +484,9 @@ class CouponEditor(QWidget):
     # ================================================================ 만들기·복사·삭제(바로 저장)
     def _new_id(self, m: Any, base: str) -> str | None:
         """[새 ID] 칸(비우면 base, 있으면 base_2 …). 쓸 수 없으면(다른 시편·PKG가 쓰는 ID 포함) 이유를 보이고 None."""
-        new = self.new_id_edit.text().strip() or free_id(base, {p.package_id for p in m.packages})
-        why = check_package_id(new, {p.package_id for p in m.packages if is_tape(p)}, "시편")
+        drafts = {self.draft} - {""}
+        new = self.new_id_edit.text().strip() or free_id(base, {p.package_id for p in m.packages} | drafts)
+        why = check_package_id(new, {p.package_id for p in m.packages if is_tape(p)} | drafts, "시편")
         if not why:
             try:
                 check_package_slot(m.package(new), _package(new, _first(self.kind)))
@@ -529,6 +537,28 @@ class CouponEditor(QWidget):
         return self._create(new, self._made({lk.material for lk in m.material_cards}),
                             f"시편 {new}을(를) 만들었습니다. 치수와 재료 값을 확인하고 [시편 저장]을 누르세요.")
 
+    def open_draft(self, base: str, sizes: Mapping[str, float]) -> bool:
+        """다른 화면에서 새 듀폰 프레임을 만들러 왔다: [새로 만들기]와 같은 이름과 재료에 처음 치수만 `sizes`(칸 이름 → 값)로 채워 연다.
+        저장은 하지 않는다. 고치던 것은 부르는 쪽이 먼저 정리한다(`leave`)."""
+        try:
+            m = self._app.project_service.load()
+        except Exception as e:  # noqa: BLE001
+            self.tell(describe_error(e), "danger")
+            return False
+        self.kind = FRAME
+        new = self._new_id(m, base)
+        if new is None:
+            self._show()
+            return False
+        self._coupons[new] = replace(self._made({lk.material for lk in m.material_cards}), **sizes)
+        self._open[FRAME] = self.draft = new
+        self.new_id_edit.clear()
+        self._show()
+        self.edited.emit()
+        self.opened.emit()
+        self.tell(f"새 시편 {new}입니다. 치수와 재료 값을 확인하고 [시편 저장]을 누르면 만들어집니다.")
+        return True
+
     def copy_coupon(self) -> str | None:
         """[복사]: 지금 시편의 저장본을 새 ID로 복사한다. 미저장 편집이 있으면 먼저 저장하라고 알린다."""
         src, coupon = self.coupon_id, self.saved()
@@ -549,7 +579,12 @@ class CouponEditor(QWidget):
         """[삭제]: 확인창 → 삭제. 케이스가 쓰는 시편이면 서비스가 거절한다. 저장 안 한 편집은 먼저 묻는다(재료 값은 시편을 지워도
         남으므로 고친 값을 말없이 버리지 않는다)."""
         gone = self.coupon_id
-        if not gone or not self.leave(DELETE) or not self.confirm_delete(f"시편 '{gone}'을(를) 삭제할까요? 재료 값은 남습니다."):
+        if not gone or not self.leave(DELETE):
+            return False
+        if gone not in self._coupons:                         # 저장한 적 없는 새 시편을 버렸다
+            self.tell(f"저장하지 않은 시편 {gone}을(를) 버렸습니다.")
+            return True
+        if not self.confirm_delete(f"시편 '{gone}'을(를) 삭제할까요? 재료 값은 남습니다."):
             return False
         try:
             self._app.project_service.delete_package(gone)

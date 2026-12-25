@@ -26,6 +26,8 @@ FIXES: Mapping[str, tuple[str | None, str | None, str]] = {
     "penetration": ("jig", "supports.span_mm", "부품이 겹친 채 시작합니다 — 받침 중심 간격과 팁 지름, 위치를 확인하세요."),
 }
 DESIGN_HINT = f"창판이 지그 위로 {MIN_RISE_MM:g} mm 이상 나오는 전단용 시편이 없습니다. {MAKE_FRAME}"
+# 시편 설계에 새로 여는 전단용 시편: (ID, 처음 치수). 나머지는 새 듀폰 프레임과 같다
+NEW_SPECIMEN = ("dupont_shear", {"tape_a_mm": 23.0, "tape_b_mm": 23.0, "panel_shift_b_mm": 5.0})
 RISE_PATHS = (".frame.panel_shift_b_mm", ".spec.specimen_offset_b_mm", ".spec.supports.span_mm")      # 팁이 지그를 먼저 때린다는 경고
 
 
@@ -35,9 +37,11 @@ class TapeShearPanel(TapeImpactPanel):
     dupont = SHEAR
     editor_type, diagram_type = TapeShearEditor, TapeShearDiagram
     design_hint = DESIGN_HINT
+    targets_text = f"창판이 지그 위로 {MIN_RISE_MM:g} mm 이상 나올 수 있는 듀폰 프레임 시편만"
 
     def __init__(self, ctx: PanelContext, parent: QWidget | None = None) -> None:
         super().__init__(ctx, parent)
+        self.make_frame_btn.setToolTip("시편 설계 탭에 전단용 치수를 넣은 새 듀폰 프레임을 엽니다. [시편 저장]을 누르면 만들어집니다.")
         why = QLabel(DESIGN_HINT)                            # 노멀 시편이 보이는데 왜 만들라고 하는지
         why.setWordWrap(True)
         theme.set_tone(why, "warning")
@@ -50,6 +54,10 @@ class TapeShearPanel(TapeImpactPanel):
         켠다)."""
         ready = [p for p in packages if suits(p.frame)]
         return [p for p in ready if p.frame.panel_shift_b_mm] or ready
+
+    def new_specimen(self) -> tuple[str, Mapping[str, float]] | None:
+        """시편 설계 탭으로 갈 때 새로 만들 시편. 쓸 시편이 있으면 None(그 시편을 연다)."""
+        return None if self.usable_packages() else NEW_SPECIMEN
 
     def refresh_steps(self) -> None:
         """쓸 시편이 없거나 팁이 지그를 먼저 때릴 배치면 확정하기 전에 안내 띠로 알린다."""

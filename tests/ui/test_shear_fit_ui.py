@@ -98,8 +98,19 @@ def test_a_filtered_force_card_shows_its_name(qapp):
 # ---------------------------------------------------------------- 결과 그래프: 판정에 쓴 거른 곡선
 
 def _lines(overlay) -> dict[str, tuple[float, float]]:
-    """범례 이름 → (꼭대기 [N], 선 굵기)."""
-    return {line.get_label(): (float(max(line.get_ydata())), line.get_linewidth()) for line in overlay.figure.axes[0].lines}
+    """범례 이름 → (꼭대기 [N], 선 굵기). 이름이 없는 선(거르지 않은 곡선)은 색으로."""
+    return {line.get_color() if line.get_label().startswith("_") else line.get_label():
+            (float(max(line.get_ydata())), line.get_linewidth()) for line in overlay.figure.axes[0].lines}
+
+
+def _legend(overlay) -> list[str]:
+    """그림 위에 둔 범례의 글. 그림과 겹치지 않고 폭 안에 든다."""
+    overlay.canvas.draw()
+    (legend,), axes = overlay.figure.legends, overlay.figure.axes[0]
+    box, plot = legend.get_window_extent(), axes.get_window_extent()
+    assert axes.get_legend() is None and box.y0 >= plot.y1 and 0 <= box.x0 and box.x1 <= overlay.figure.bbox.width
+    assert plot.height > 0.5 * overlay.figure.bbox.height
+    return [t.get_text() for t in legend.get_texts()]
 
 
 def test_the_charts_draw_what_the_judgement_used(tmp_path, make_window, pump):
@@ -112,19 +123,30 @@ def test_the_charts_draw_what_the_judgement_used(tmp_path, make_window, pump):
     win = make_window(app)
     page = win.pages["report"]
     page.set_run(rid)
-    used, raw = "5 kHz로 거른 곡선(판정에 씀)", "거르지 않은 곡선"
+    raw_test, raw_best = "#9CA3AF", "#93C5FD"
     page.stage_combo.setCurrentIndex(page.stage_combo.findText("shear"))
     page._draw_overlay()                                                                           # noqa: SLF001
     row = next(r for r in page._rows if (r["stage_id"], r["metric"]) == ("shear", "peak_force"))   # noqa: SLF001
     drawn = _lines(page.overlay)
-    assert set(drawn) == {f"시험 · {used}", f"최적 후보 · {used}", f"시험 · {raw}", f"최적 후보 · {raw}"}
-    assert drawn[f"시험 · {used}"][0] == pytest.approx(float(row["observed"]), rel=1e-6)
-    assert drawn[f"최적 후보 · {used}"][0] == pytest.approx(float(row["simulated"]), rel=1e-6)
-    assert min(w for n, (_p, w) in drawn.items() if used in n) > 2 * max(w for n, (_p, w) in drawn.items() if raw in n)
-    assert drawn[f"시험 · {raw}"][0] > 1.01 * drawn[f"시험 · {used}"][0]
+    assert set(drawn) == {"시험(판정)", "최적 후보(판정)", raw_test, raw_best}
+    assert drawn["시험(판정)"][0] == pytest.approx(float(row["observed"]), rel=1e-6)
+    assert drawn["최적 후보(판정)"][0] == pytest.approx(float(row["simulated"]), rel=1e-6)
+    assert min(drawn[n][1] for n in ("시험(판정)", "최적 후보(판정)")) > 2 * max(drawn[n][1] for n in (raw_test, raw_best))
+    assert drawn[raw_test][0] > 1.01 * drawn["시험(판정)"][0]
+    assert [n for n in _legend(page.overlay) if n != "시험 범위"] == ["시험(판정)", "최적 후보(판정)", "거르지 않음"]
+    assert "5 kHz로 거른 곡선(판정에 씀)" in page.overlay.canvas.toolTip()
+    # 오차 막대: 노멀 케이스가 함께 있으면 거른 케이스만 가리킨다
+    other = {k: v for k, v in row.items() if k != "label"} | {"stage_id": "normal", "case_id": "imp_3"}
+    for rows, names, foot in ((page._rows, ["shear_2 · 최대 충격력"], LABEL),                      # noqa: SLF001
+                              ([*page._rows, other], ["imp_3 · 최대 충격력", "shear_2 · 최대 충격력*"], f"* {LABEL}")):      # noqa: SLF001
+        page._plot(rows, True)                                                                     # noqa: SLF001
+        bars = page.figure.axes[0]
+        assert sorted(t.get_text() for t in bars.get_yticklabels() if "최대 충격력" in t.get_text()) == names
+        assert bars.get_xlabel().split("\n")[1:] == [foot]
     page.stage_combo.setCurrentIndex(page.stage_combo.findText("normal"))
     page._draw_overlay()                                                                           # noqa: SLF001
-    assert "시험 평균" in _lines(page.overlay) and not any(raw in n or used in n for n in _lines(page.overlay))
+    assert "시험 평균" in _lines(page.overlay) and "시험(판정)" not in _lines(page.overlay) and not page.overlay.figure.legends
+    assert page.overlay.figure.axes[0].get_legend() is not None and page.overlay.canvas.toolTip() == ""
 
     panel = win.pages["monitor"].panel
     win.pages["monitor"].attach_run(rid)
@@ -132,6 +154,9 @@ def test_the_charts_draw_what_the_judgement_used(tmp_path, make_window, pump):
     pump(lambda: False, 0.3)
     panel.refresh_graphics()
     live = _lines(panel.overlay)
-    best = next(n for n in live if n.startswith("최적") and used in n)
+    best = next(n for n in live if n.startswith("최적") and n.endswith("(판정)"))
     assert live[best][0] == pytest.approx(float(row["simulated"]), rel=1e-6)
-    assert live[f"시험 · {used}"][0] == pytest.approx(float(row["observed"]), rel=1e-6)
+    assert live["시험(판정)"][0] == pytest.approx(float(row["observed"]), rel=1e-6)
+    for width in (380, 900):                                                                       # 창의 크기가 바뀌면 범례를 다시 놓는다
+        panel.overlay.canvas.resize(width, 300)
+        assert {"시험(판정)", best, "후보 해석", "거르지 않음"} <= set(_legend(panel.overlay))
