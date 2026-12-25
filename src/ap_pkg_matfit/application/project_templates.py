@@ -350,8 +350,9 @@ _SHEAR_FRAME = "shear_demo"
 _SHEAR_TAPE = replace(new_frame(), tape_a_mm=23.0, tape_b_mm=23.0, panel_shift_b_mm=5.0)     # 창판을 지그 위로 내민 시편
 # 예시 곡선은 `tape_fast`와 같은 테이프로 만들었다. 2 m/s에서 이 테이프의 전단 강도는 약 11 MPa, 파괴 에너지 II는 0.75 N/mm다
 SHEAR_EXAMPLE_VALUES = {**_ONE_SPEED_ANSWER, "coh_s1": 0.6, "coh_edot_s": 2.0, "coh_g2c_inf": 0.75, "coh_edot_g2": 2.0}
-# 수직 값은 찾지 않으므로 `tape_fast`가 정하는 값(고속에서의 값)을 재료 표에 넣어 둔다
-_SHEAR_BASELINE = {**_ONE_SPEED_BASELINE, "tape.coh_t0": 5.0, "tape.coh_g1c": 0.25, "tape.coh_s0": 8.0, "tape.coh_g2c": 0.7}
+# 수직 값은 찾지 않으므로 `tape_fast`가 정하는 값(고속에서의 값)을 재료 표에 넣어 둔다. 전단 값의 시작값은 [초기값 추정]을 쓴 것과
+# 비슷하게 둔다: 거른 곡선은 강도가 달라져도 조금만 변해, 먼 값(8.0·0.7)에서 시작하면 60번으로는 강도가 ±20 %까지 흩어진다
+_SHEAR_BASELINE = {**_ONE_SPEED_BASELINE, "tape.coh_t0": 5.0, "tape.coh_g1c": 0.25, "tape.coh_s0": 11.0, "tape.coh_g2c": 0.76}
 # 1 m/s는 처음 질량(200 g)으로 테이프가 떨어지지 않아 맞춘 값을 견주는 데만 쓴다. 전단 강도는 느릴수록 곡선에 잘 나타나므로 떨어지는
 # 것 가운데 느린 2 m/s로 맞춘다
 _SHEAR_CASES = {"shear_1": (1000.0, "validation", 1.0e-3), "shear_2": (2000.0, "fit", 6.0e-4), "shear_3": (3000.0, "fit", 6.0e-4)}
@@ -492,8 +493,8 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
         ProjectTemplate(
             "tape_fast_shear", "테이프 고속 전단 피팅(듀폰 프레임, 한 속도 카드)",
             "세운 지그에서 창판의 윗변을 때린 2 m/s 하중–시간으로 그 속도에서 쓸 테이프의 전단 강도와 파괴 에너지 II를 정한다. "
-            "수직 방향의 값은 재료 표의 값을 그대로 쓴다. 예시 데이터라 실제 해석에는 측정 데이터로 바꾸세요. 솔버 실행 설정은 "
-            "시험용 가상 솔버로 정해집니다.",
+            "수직 방향의 값은 재료 표의 값을 그대로 쓴다. 예시 데이터라 실제 해석에는 측정 데이터로 바꾸고, 시편 설계 탭의 [초기값 "
+            "추정]으로 시작값도 다시 맞추세요. 솔버 실행 설정은 시험용 가상 솔버로 정해집니다.",
             shear, (Specimen(f"spec_{_SHEAR_FRAME}", _SHEAR_FRAME),),
             tuple(_shear_case(cid, v, role) for cid, (v, role, _end) in _SHEAR_CASES.items()), ParameterSet.of(_SHEAR_BASELINE),
             _BOUNDS_ALL, _recipe("tape_fast_shear", _SHEAR_STAGE, TAPE_PROFILE, package=_SHEAR_FRAME),

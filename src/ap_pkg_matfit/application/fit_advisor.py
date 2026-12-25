@@ -540,10 +540,15 @@ class FitAdvisor:
         found, speed = self._senses(fit, case_ids, [a.key for a in adv.keys])
         senses = combine_senses(found)
         notes = {k: n for k, n in senses.items() if n.status != "empty"}
+        kind = TEST_KINDS.require(test_id)
+        # 정적 시험이 없으면 창과 4번 탭이 빼는 값(`TestKind.slow_base_unseen`)은 여기서도 추천하지 않는다
+        slow_base = kind.slow_base_unseen if isinstance(fit, DupontFit) and not fit.has_static() else ()
         why: dict[str, str] = {}
         for a in open_keys:
             note = notes.get(a.key)
-            if not is_fit_param(a.key):
+            if a.key.partition(".")[2] in slow_base:
+                why[a.key] = "TAPE_WEAK"
+            elif not is_fit_param(a.key):
                 why[a.key] = "TAPE_OTHER_VALUE"
             elif kinds and missing_coupon(a.key, kinds):
                 why[a.key] = "TAPE_NO_COUPON"
@@ -562,7 +567,9 @@ class FitAdvisor:
                                           fixed_value=value, fixed_source=source)
             again[a.key] = new
         told = [f"{c.case_id}: 정할 수 있는 변수를 계산하지 못함 — {c.error}" for c in found if c.error]
-        told += [f"{n.key}: {n.caution}" for n in senses.values() if n.caution]
+        for n in senses.values():
+            if text := kind.slow_base_reason if n.key.partition(".")[2] in slow_base else n.caution:
+                told.append(f"{n.key}: {text}")
         told += dict.fromkeys(t for t in (*(c.remark for c in found), speed) if t)
         return dataclasses.replace(adv, keys=tuple(again.get(a.key, a) for a in adv.keys), notes=(*adv.notes, *told),
                                    flags=I.ordered_flags((*adv.flags, *(("TAPE_CURVES",) if notes else ()))))

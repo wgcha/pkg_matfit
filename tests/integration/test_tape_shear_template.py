@@ -8,6 +8,7 @@ import shutil
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 import yaml
 
@@ -18,6 +19,7 @@ from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.recipe_library import LoadPick
 from ap_pkg_matfit.application.speed_plan import RATES, choice_note, choose_speed, current_choice, speed_choices
 from ap_pkg_matfit.bootstrap import App, AppOverrides, build_app
+from ap_pkg_matfit.domain.dupont_shear_case import SHEAR_READING
 from ap_pkg_matfit.domain.test_kinds import TAPE_SHEAR
 from tests.fixtures.agent_project import agent_world
 from tests.fixtures.make_project import FakeClock, Sleeper, submit_and_run
@@ -106,7 +108,33 @@ def test_one_speed_card_finds_the_example_values(root):
     app = _open(root)
     _base, found = _run(app)
     rate = dupont_fit_for(app, TEST).judge(["shear_2"], rated=False)[0].rate
-    assert found[S0] == pytest.approx(_strength(rate), rel=0.15) and found[G2C] == pytest.approx(TRUTH["coh_g2c_inf"], rel=0.03)
+    assert found[S0] == pytest.approx(_strength(rate), rel=0.05) and found[G2C] == pytest.approx(TRUTH["coh_g2c_inf"], rel=0.03)
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_the_start_values_do_not_depend_on_the_random_seed(root, seed):
+    """시작값이 [초기값 추정]의 값과 비슷해 어느 난수에서나 강도와 확인 케이스가 맞고, 어림값과 다르다는 알림이 없다(계약 §8)."""
+    app, path = _open(root), root / RECIPE
+    text = path.read_text(encoding="utf-8")
+    recipe = yaml.safe_load(text) | {"seed": seed}
+    path.write_text(yaml.safe_dump(recipe, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    fit = dupont_fit_for(app, TEST)
+    guess = {v.key: v.value for v in fit.estimate_speed(fit.fit_cases(["shear_2"])).values}
+    values = app.project_service.load().baseline.as_dict()
+    assert {k: values[k] for k in STATIC_KEYS} == pytest.approx(guess, rel=0.05)
+    rid = submit_and_run(app, RECIPE)
+    run = app.project_root / "runs" / rid
+    found = dict(_read(run / "results/stage1/stage_result.json")["best_parameters"]["values"])
+    assert found[S0] == pytest.approx(_strength(fit.judge(["shear_2"], rated=False)[0].rate), rel=0.05)
+    assert _read(run / "results/stage1/estimate_check.json")["notes"] == []
+    # 맞추지 않은 확인 케이스(1 m/s)의 거른 최대 충격력
+    m = app.project_service.load()
+    app.project_service.save(replace(m, cases=tuple(replace(c, role="fit") if c.case_id == "shear_1" else c for c in m.cases)))
+    (check,) = fit.fit_cases(["shear_1"])
+    t, force = (np.frombuffer(b) for b in check.curve)
+    curve = SHEAR_READING.simulate(check.impact, replace(check.law, strength=found[S0], energy=found[G2C]), rated=False)
+    want, got = (float(SHEAR_READING.seen(t, y).max()) for y in (force, np.interp(t, curve.time, curve.force)))
+    assert got == pytest.approx(want, rel=0.10)
 
 
 def test_the_rates_leave_the_strength_rate_to_enf(root):
@@ -120,7 +148,7 @@ def test_the_rates_leave_the_strength_rate_to_enf(root):
     assert not [w for w in app.run_service.compile_plan(RECIPE)[2] if WHY in w.message]
     base, found = _run(app)
     assert base["tape.coh_edot_s"] == base["tape.coh_edot_g2"] > 1000.0
-    assert found[S0] == pytest.approx(_strength(base["tape.coh_edot_s"]), rel=0.25)
+    assert found[S0] == pytest.approx(_strength(base["tape.coh_edot_s"]), rel=0.05)
     assert found[G2C_INF] == pytest.approx(TRUTH["coh_g2c_inf"], rel=0.05)
 
 

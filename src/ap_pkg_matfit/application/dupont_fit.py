@@ -62,6 +62,7 @@ EMPTY = "값이나 기준 속도가 비어 있어 판정하지 못함. 시편 �
 ROUGH = "해석과 속도를 정하는 시점이 다를 수 있어 어림값입니다. 피팅의 시작값으로만 쓰세요"
 OVERWRITES = "정적 시험(DCB·ENF)으로 정한 값이 있으면 이 속도의 값으로 바뀝니다. 두 값을 모두 쓰려면 속도 항까지를 고르세요"
 BARELY = f"{LABELS['coh_t0']}에 닿지 않는 테이프와 하중이 거의 같아 실제 값이 더 클 수 있습니다. 팁의 속도나 질량을 올리세요"
+INTACT = "테이프가 떨어진 케이스가 없어 값이 부정확할 수 있습니다. 팁의 속도나 질량을 올리세요"
 _WORDS = (("고속 파괴 에너지", "energy_inf"), ("파괴 에너지", "energy"), ("최대 응력", "strength"), ("고속 강도 기울기", "strength_rate"))
 _NEEDS = {"static_e": "탄성계수가", "nu": "푸아송비가", "rho": "밀도가"}
 _TAPE_NEEDS = {**_NEEDS, "coh_t0": "수직 강도가", "coh_s0": "전단 강도가", "coh_g1c": "파괴에너지 I이",
@@ -344,12 +345,12 @@ class DupontFit:
                      for c in ready_cases(env, self.side.link, package, self.side.test.model_tab_label, "하중–시간"))
 
     def fit_cases(self, case_ids: Sequence[str]) -> tuple[FrameCase, ...]:
-        """저장된 재료 값으로 추정에 넣을 케이스(에이전트). 확정·데이터가 없는 케이스는 뺀다."""
+        """저장된 재료 값으로 추정에 넣을 케이스(에이전트). 창처럼 피팅 역할만 쓰고, 확정·데이터가 없는 케이스는 뺀다."""
         env = self._links.env()
         base, out = env.project.baseline.as_dict(), []
         for cid in dict.fromkeys(case_ids):
             case = env.project.case(cid)
-            if case is None or case.test_id != self.side.test.test_id:
+            if case is None or case.test_id != self.side.test.test_id or case.role != "fit":
                 continue
             try:
                 out.append(self._fit_case(env, case, base))
@@ -385,11 +386,12 @@ class DupontFit:
 
     def estimate_keys(self, keys: Iterable[str], cases: Sequence[FrameCase]) -> TapeEstimate:
         """이 변수들(`<재료>.<이름>`)의 시작값. 정적 값만 물으면 창의 한 속도 카드와 같은 값(고를 속도가 여럿이면 창이 처음 고르는 것, 그것이
-        속도 항까지면 가장 빠른 속도), 고속 값도 물으면 재료 표가 정하는 추정(`estimate`)이다."""
+        속도 항까지면 가장 빠른 속도), 고속 값도 물으면 창의 속도 항까지와 같은 값이다(창이 막은 때는 그 까닭을 메모에)."""
         names, params = {k.partition(".")[2] for k in keys}, self.side.params
-        if not names & {params[n] for n in STATIC} or names & {params[n] for n in RATED}:
-            return self.estimate(cases)
         choices, first = self.speed_choices(cases)
+        if not names & {params[n] for n in STATIC} or names & {params[n] for n in RATED}:
+            found = self.estimate_for(choices[-1], cases)
+            return found if choices[-1].enabled else replace(found, notes=(*found.notes, f"고속 값: {choices[-1].reason}"))
         if first.group is None:
             fastest = default_speed([c.group for c in choices if c.group is not None])
             first = next(c for c in choices if c.group == fastest)
@@ -515,8 +517,8 @@ def base_rates(env: LinkEnv, cases: Iterable[CaseSpec], side: FitSide = NORMAL) 
 
 def _barely_yields(case: FrameCase, found: ImpactEstimate) -> bool:
     """맞춘 곡선이 강도에 닿지 않는 테이프의 곡선과 맞춤 오차 안에서 같은가. 그러면 실제 강도가 얼마나 더 큰지 알 수 없다."""
-    def unbroken(law: ModeLaw) -> ModeLaw:                   # 속도를 더한 강도에 닿을 수 없다
-        return replace(law, strength_rate=100 * law.strength, edot_strength=law.edot_strength or REFERENCE_RATE)
+    def unbroken(law: ModeLaw) -> ModeLaw:                   # 속도를 더한 강도에 닿을 수 없다: 재료 표의 기준 속도가 높으면 그 아래에서 닿으므로 쓰지 않는다
+        return replace(law, strength_rate=100 * law.strength, edot_strength=REFERENCE_RATE)
     impact, seen = case.impact, SIDES[case.kind].reading.seen
     if isinstance(impact, ShearCase):
         impact = replace(impact, mode1=unbroken(impact.mode1))
@@ -528,14 +530,21 @@ def _barely_yields(case: FrameCase, found: ImpactEstimate) -> bool:
 
 
 def _quality(case: FrameCase, found: ImpactEstimate, name: str) -> int:
-    """평균에 쓸 순서(작을수록 먼저). 0 = 믿을 만함, 1 = 파괴 에너지는 테이프가 떨어지지 않은 곡선(실제의 몇 분의 1로 나와도 곡선이
-    맞는다), 강도는 다른 값과 나뉘지 않은 곡선에서 나온 값, 2 = 곡선이 잘 맞지 않거나 강도에 겨우 닿음, 3 = 정하기 어려움."""
+    """평균에 쓸 순서(작을수록 먼저). 0 = 믿을 만함, 1 = 테이프가 떨어지지 않은 곡선에서 나온 파괴 에너지(실제의 몇 분의 1로 나와도
+    곡선이 맞는다)와 전단의 강도, 다른 값과 나뉘지 않은 곡선에서 나온 강도, 2 = 곡선이 잘 맞지 않거나 강도에 겨우 닿음, 3 = 정하기
+    어려움."""
     levels = dict(found.judgement.levels)
     if levels[name] == "no":
         return 3
     if found.reference_only or name not in _ENERGIES and _barely_yields(case, found):
         return 2
-    return int(found.judgement.curve.break_time is None if name in _ENERGIES else "no" in levels.values())
+    return int(_unbroken_matters(SIDES[case.kind], name) and found.judgement.curve.break_time is None
+               or name not in _ENERGIES and "no" in levels.values())
+
+
+def _unbroken_matters(side: FitSide, name: str) -> bool:
+    """테이프가 떨어지지 않은 곡선으로는 이 값이 부정확한가: 파괴 에너지, 그리고 전단은 강도도(틀린 두 값이 만드는 곡선이 거의 같다)."""
+    return name in _ENERGIES or side is SHEAR
 
 
 def _merged(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> tuple[tuple[StartValue, ...], tuple[str, ...]]:
@@ -557,18 +566,18 @@ def _merged(found: Sequence[tuple[FrameCase, ImpactEstimate]]) -> tuple[tuple[St
             notes.append(f"{side.label(name)}: 케이스마다 추정값이 {spread:.1f}배까지 다릅니다. 데이터의 하중과 케이스의 속도·질량을 "
                          "확인하세요")
         reason = why if best == 3 else f"케이스마다 {spread:.1f}배 다름" if spread > TOO_FAR else ""
-        intact = best == 1 and name in _ENERGIES              # 테이프가 떨어진 케이스가 없다
+        intact = best == 1 and _unbroken_matters(side, name) and all(r[4].judgement.curve.break_time is None for r in good)
         caution = ""
         if not reason and best == 2 and not any(r[4].reference_only for r in good):
             caution = BARELY.replace(NORMAL.label("strength"), side.label("strength"))
         elif not reason and best == 2:
             caution = f"계산 곡선이 측정 곡선과 최대 하중의 {100 * max(r[4].error for r in good):.0f} %만큼 달라 참고용"
-        elif not reason and all(dict(r[4].judgement.levels)[name] == "caution" for r in good):
+        elif not reason and not (intact and side is SHEAR) and all(dict(r[4].judgement.levels)[name] == "caution" for r in good):
             caution = why
         elif not reason and intact:
-            caution = "테이프가 떨어진 케이스가 없어 값이 부정확할 수 있습니다. 팁의 속도나 질량을 올리세요"
-        out.append(StartValue(key, math.exp(sum(math.log(r[2]) for r in good) / len(good)), reason,
-                              tuple((r[1], r[2]) for r in items), caution, not reason and best < 2 and not intact, "어림값"))
+            caution = INTACT
+        out.append(StartValue(key, math.exp(sum(math.log(r[2]) for r in good) / len(good)), reason, tuple((r[1], r[2]) for r in items),
+                              caution, not reason and best < 2 and not (intact and name in _ENERGIES), "어림값"))
     return tuple(out), tuple(notes)
 
 
@@ -641,6 +650,6 @@ def dupont_fit_for(app: Any, test_id: str = TAPE_IMPACT.test_id) -> DupontFit | 
     return None if projects is None or links is None else make(projects, links)
 
 
-__all__ = ["BARELY", "EMPTY", "OVERWRITES", "NORMAL", "REFERENCE_RATE", "ROUGH", "SHEAR", "SIDES", "DupontFit", "FitSide", "FrameCase",
+__all__ = ["BARELY", "EMPTY", "INTACT", "OVERWRITES", "NORMAL", "REFERENCE_RATE", "ROUGH", "SHEAR", "SIDES", "DupontFit", "FitSide", "FrameCase",
            "ShearFit", "base_rates", "dupont_fit_for", "empty_value_text", "frame_case", "frame_side", "is_rated", "solver_values", "speed_note",
            "speed_text"]

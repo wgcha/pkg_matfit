@@ -28,6 +28,7 @@ from ap_pkg_matfit.application.pipeline import lock_confirmation_path
 from ap_pkg_matfit.application.tape_fit import tape_fit_for
 from ap_pkg_matfit.domain.digest import clip_text, sig4
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.geometry import TAPE_TESTS
 from ap_pkg_matfit.domain.knowledge.catalog import plain_note
 from ap_pkg_matfit.domain.knowledge.plausibility import verdict_lines
 from ap_pkg_matfit.domain.run_view import plan_stage
@@ -328,7 +329,12 @@ def _advised_cases(app: Any, args: Mapping[str, Any], run_id: str, stage_id: str
 
 def _start_values(app: Any, case_ids: Sequence[str], keys: Sequence[str]) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
     """(테이프 케이스의 데이터로 추정한 재료 시작값 행, 메모). 테이프 케이스가 없으면 빈 것. `suggested`는 화면의 [초기값 추정]
-    창이 처음부터 체크하는 값과 같다. 고속 케이스에서 정적 값만 물으면(`keys`) 창의 한 속도 카드와 같은 값이다."""
+    창이 처음부터 체크하는 값과 같다. 고속 케이스에서 정적 값만 물으면(`keys`) 창의 한 속도 카드와 같은 값이다. 창처럼 피팅 역할만 쓰고,
+    뺀 케이스는 메모에 적는다."""
+    m = app.project_service.load()
+    checks = [c.case_id for cid in dict.fromkeys(case_ids) if (c := m.case(cid)) is not None and c.test_id in TAPE_TESTS and c.role != "fit"]
+    left = (f"{', '.join(checks)}: 검증용 케이스라 시작값을 추정하지 않습니다 — 3번 탭에서 역할을 피팅으로 바꾸거나 피팅 케이스로 물으세요",
+            ) if checks else ()
     # DCB·ENF, 듀폰 프레임의 노멀과 전단: 저마다 자기 시험의 케이스만 고른다
     for fit in (tape_fit_for(app), dupont_fit_for(app), dupont_fit_for(app, TAPE_SHEAR.test_id)):
         cases = fit.fit_cases(case_ids) if fit is not None else ()
@@ -336,8 +342,8 @@ def _start_values(app: Any, case_ids: Sequence[str], keys: Sequence[str]) -> tup
             found = fit.estimate_keys(keys, cases) if isinstance(fit, DupontFit) else fit.estimate(cases)
             return [{"key": v.key, "value": sig4(v.value), "can_fit": v.can_fit, "suggested": v.suggested,
                      "note": " · ".join(t for t in (v.reason or (f"주의: {v.caution}" if v.caution else ""), v.remark) if t)}
-                    for v in found.values], (*found.failed, *found.notes)
-    return [], ()
+                    for v in found.values], (*left, *found.failed, *found.notes)
+    return [], left
 
 
 FIT_ADVISE = ToolSpec(

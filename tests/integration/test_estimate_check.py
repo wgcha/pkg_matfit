@@ -98,13 +98,15 @@ def test_the_report_shows_the_errors_of_force_time_stages_and_of_validation_case
 
 
 def test_old_runs_and_failed_estimates_stay_silent(wrong, monkeypatch):
-    """어림이 실패하면 파일만 없을 뿐 실행은 그대로 끝난다. 파일이 없는 실행(예전 실행)은 아무 말도 하지 않는다."""
+    """어림이 실패해도 실행은 그대로 끝난다(까닭은 `test_estimate_missed.py`). 파일이 없는 실행(예전 실행)은 아무 말도 하지 않는다."""
     def broken(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
         raise RuntimeError("계산 실패")
     monkeypatch.setattr(estimate_check, "check_stage", broken)
     rid = submit_and_run(wrong.app, "recipes/two_step.yaml")
     assert wrong.app.run_service.status(rid).status == RunStatus.SUCCEEDED
-    assert not list((wrong.root / "runs" / rid).rglob(estimate_check.FILE))
+    for path in (wrong.root / "runs" / rid).rglob(estimate_check.FILE):
+        path.unlink()
+    wrong.app.publish_service.publish(rid, archive=False)
     assert _screen(wrong, rid) == ""
     digest = wrong.app.run_reader.stage_digest(rid, "static")
     assert "notes" not in digest and not [f for f in digest["flags"] if f.startswith("ESTIMATE")]

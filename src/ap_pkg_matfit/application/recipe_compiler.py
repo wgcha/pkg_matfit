@@ -20,6 +20,7 @@ from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade, check
 from ap_pkg_matfit.domain.cohesive import uses_param
+from ap_pkg_matfit.domain.dupont_identify import STATIC
 from ap_pkg_matfit.domain.hardening import RATE_EXAMPLE, RATE_KEYS, RATE_PAIR_MSG, RateStart
 from ap_pkg_matfit.domain.material_cards import effective_material_modes
 from ap_pkg_matfit.domain.materials import (
@@ -49,6 +50,7 @@ from .recipe_links import (
 from .registry import Registry
 from .speed_plan import JOINT, joint_rate_count, not_faster, speed_groups, speeds_text
 from .speed_scope import REFERENCE_RATES, FitStage, borrowed_rates, one_speed_kinds, unused_rates, used_speeds
+from .tape_fit import KIND_TEXT, LABELS, is_fit_param, missing_coupon
 from .tape_recipes import TapeRecipe
 from .compression_recipes import CompressionRecipe
 
@@ -244,6 +246,21 @@ def _fast_test_lock(stage: StageSpec, source: StageSpec) -> str:
 def _slow_base(recipe: RecipeSpec, stage: StageSpec) -> bool:
     """이 단계가 같은 시험의 앞 단계(느린 속도)의 확정값을 받는가."""
     return any(st.test == stage.test and stage.lock_from == f"{st.id}.{dict(st.outputs).get('lock')}" for st in recipe.stages)
+
+
+def _unlocked_static(stage: StageSpec, lock_keys: Sequence[str], baseline: ParameterSet) -> str:
+    """듀폰 지그의 속도 단계가 받는 확정값에 이 시험의 정적 값(노멀 T0·G1C, 전단 S0·G2C)이 빠져 있으면 알리는 글, 다 있으면 "".
+    빠진 값은 맞추지 않은 재료 표의 값으로 굳어, 찾는 고속 값이 그 차이를 메운다(DCB만 맞춘 정적 단계를 전단이 받을 때 등)."""
+    side = next(s for s in dupont_fit.SIDES.values() if s.test.test_id == stage.test)
+    tapes = dict.fromkeys(k.partition(".")[0] for k in stage.material_keys if is_fit_param(k))
+    lost = [k for m in tapes for k in (f"{m}.{side.params[name]}" for name in STATIC) if k not in {*lock_keys, *stage.material_keys}]
+    if not lost:
+        return ""
+    table = baseline.as_dict()
+    values = ", ".join(f"{label} {table[k]:g}" if k in table else label for k in lost for label in (LABELS[k.partition(".")[2]],))
+    coupon = KIND_TEXT[next(kind for kind in ("dcb", "enf") if not missing_coupon(lost[0], (kind,)))]
+    return (f"앞 단계의 확정값에 이 시험이 쓰는 값이 없어 맞추지 않은 재료 표의 값({values})으로 고정합니다. 이 값이 틀리면 여기서 찾는 고속 "
+            f"값도 틀리니, 앞 단계에 {coupon} 시편 케이스와 이 값을 넣어 함께 찾으세요")
 
 
 def _static_rivals(recipe: RecipeSpec, stage: StageSpec) -> tuple[str, ...]:
@@ -703,6 +720,7 @@ class RecipeCompiler:
             # Lock 원천
             lock_source: LockSource | None = None
             lock_keys: tuple[str, ...] = ()
+            mixed_rate = ""
             if st.lock_from is not None:
                 if st.lock_from.startswith("project:"):
                     body = st.lock_from[len("project:"):]
@@ -823,6 +841,9 @@ class RecipeCompiler:
                                                   "[초기값 추정]으로 먼저 넣으세요")
                 if test_kind is not None and name in test_kind.unseen_keys:
                     bad(f"{path}.material_keys", f"{k}: {test_kind.unseen_reason}")
+            if lock_keys and not mixed_rate and st.test in FRAME_TESTS and (
+                    lacking := _unlocked_static(st, lock_keys, project.baseline)):
+                warn(f"{path}.lock_from", lacking)
             search = SearchSpace(tuple(st.material_keys), tuple(lower), tuple(upper), tuple(kunits),
                                  tuple(hard_lo), tuple(hard_hi), tuple(initial), tuple(logs), tuple(sources),
                                  tuple(kinds) if any(kinds) else (), tuple(limited) if any(limited) else (),
