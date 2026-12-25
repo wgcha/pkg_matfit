@@ -170,6 +170,21 @@ def test_make_save_copy_delete_and_reopen(comp, make_window):
     assert float(mp2.material_table.cell_text("al", "sigma_y")) == 240.0
 
 
+def test_a_specimen_in_use_is_refused_before_any_question(comp):
+    """시험 레시피가 대상으로 켠 시편: '삭제할까요?'·저장 여부를 묻기 전에 서비스와 같은 검사(`check_delete_package`)로 거절한다."""
+    app, mp, ce, _mt = _cylinder(comp)
+    svc = attach_compression(app)
+    svc.save_method(svc.new_method("comp_std", ("cyl",)))
+    mp.reload_project()
+    ce.height_spin.setValue(16.0)                                                  # 저장 안 한 편집도 그대로 둔다
+    ce.confirm_delete = lambda _t: pytest.fail("지울 수 없는 시편인데 '삭제할까요?'를 물었다")
+    mp.confirm_switch = lambda _t: pytest.fail("지울 수 없는 시편인데 편집을 저장할지 물었다")
+    assert not ce.delete_coupon()
+    assert ce.note.text().startswith("입력 오류: 시편 cyl를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: comp_std. 압축 탭")
+    assert ce.height_spin.value() == 16.0 and mp.unsaved_package() and "cyl" in _specimens(app)
+    assert mp.save_package()
+
+
 def test_project_with_only_compression_specimens_opens_their_side(make_window, project, compression):
     app = project.app()
     attach_compression(app)
