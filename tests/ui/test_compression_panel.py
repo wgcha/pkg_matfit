@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QPalette
 
 from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.bootstrap import AppOverrides, build_app
@@ -21,7 +22,7 @@ from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.compression_diagram import CompressionJigDiagram
 from ap_pkg_matfit.ui.pages.case_loads import C_MODE, MODE_HEAD
 from ap_pkg_matfit.ui.pages.combo_tabs import A_KIND, A_ON
-from ap_pkg_matfit.ui.pages.compression_jig_editor import SIZE_KEY, CompressionJigEditor
+from ap_pkg_matfit.ui.pages.compression_jig_editor import SIZE_KEY, SIZE_TIP, CompressionJigEditor
 from ap_pkg_matfit.ui.pages.compression_panel import (
     CHECK_LABELS, DESIGN_HINT, EMPTY_TEXT, IMPORTED_MOCK_NOTE, LEFT_WIDTH, CompressionPanel,
 )
@@ -123,6 +124,27 @@ def test_preview_checks_use_plain_names(comp, pump):
     names = [t.item(r, 0).text() for r in range(t.rowCount())]
     assert names == [CHECK_LABELS[n] for n in CHECK_NAMES] and all(t.item(r, 1).text() == "통과" for r in range(t.rowCount()))
     assert [n for n, _c in cp.viewer.canvas.legend] == ["시편(al)", "평판(위·아래)"]
+
+
+def test_a_too_small_element_size_says_why_in_the_viewer_and_paints_the_field(comp, pump):
+    _app, _mp, cp = comp
+    ed = cp.method_editor
+    ed.size_spin.setValue(ed.size_spin.minimum())                                  # 요소 수가 상한을 넘는다
+    _run(cp, pump, cp.apply_and_generate)
+    canvas = cp.viewer.canvas
+    assert canvas.failure.startswith("모델을 만들지 못했습니다\n") and "요소 크기" in canvas.failure   # 빈 뷰어 가운데에 까닭
+    assert len(canvas.faces) == 0 and cp.viewer.info.text() == ""
+    why = ed.size_spin.property(theme.FIELD_FAIL)
+    assert why and why in canvas.failure and ed.size_spin.toolTip().startswith(f"오류: {why}")
+    assert ed.size_spin.palette().color(QPalette.Base).name() == theme.FAIL_BG.lower()
+    assert not ed.friction.fs_spin.property(theme.FIELD_FAIL)                      # 다른 칸은 그대로
+    assert cp.issue_field_btn.isEnabled() and cp.goto_issue_field()
+    assert cp.tabs.currentIndex() == cp.tab_index("jig") and ed.size_spin.hasFocus()
+    ed.size_spin.setValue(0.5)                                                     # 고치면 빨간 칸·뷰어 글이 풀린다
+    assert not ed.size_spin.property(theme.FIELD_FAIL) and ed.size_spin.toolTip() == SIZE_TIP
+    assert canvas.failure == ""
+    _run(cp, pump, cp.apply_and_generate)
+    assert cp.message.text().startswith("미리보기 완료 · 통과 1/1") and len(canvas.faces) > 0
 
 
 # ---------------------------------------------------------------- 케이스별 하중: 방식 칸

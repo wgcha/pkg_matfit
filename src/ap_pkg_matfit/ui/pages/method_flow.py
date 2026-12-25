@@ -774,8 +774,7 @@ class MethodFlow:
                 rows = [CheckRow("__error__", "입력 검사", False, "-", "", e.result.error)]
             self.show_checks("모델을 만들지 못했습니다(3D 없음)", rows)
             self.draw_side(None)
-            self.viewer.canvas.clear()
-            self.viewer.info.setText(e.result.error)
+            self.viewer.show_failure("\n".join(x for x in ("모델을 만들지 못했습니다", e.result.error) if x))
             return
         q = e.summary.get("quality", {})
         self.show_checks(quality_text(q.get("n_nodes"), q.get("n_elements"), q.get("min_scaled_jacobian"),
