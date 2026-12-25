@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Sequence
 
 from .chit_geometry import _mount_part, assembly_origin
@@ -52,11 +53,20 @@ def _shear_values(spec: DupontSpec) -> list[Issue]:
 def _shear_layout(spec: DupontSpec) -> list[Issue]:
     """시편 없이 볼 수 있는 치수 사이의 관계. 값은 모두 범위 안이어야 한다."""
     out = _Found()
-    s, p = spec.supports, spec.jig_plate
     if not _supports_apart(out, spec):
         return out.items
     _rim_issues(out, spec)
     over = _seat_reach(out, spec)
+    _plate_on_support(out, spec)
+    _seat_over(out, over)
+    _tip_issues(out, spec)
+    _strip_issues(out, spec)
+    return out.items
+
+
+def _plate_on_support(out: _Found, spec: DupontSpec) -> None:
+    """지그 판이 스테이지 위에서 받침에 높이 방향으로 닿고 붙는가."""
+    s = spec.supports
     low, high = _plate_height(spec)
     sunk, unseated = low < -_TOL, min(high, s.thickness_mm) - max(low, 0.0) < MIN_SEAT_MM - _TOL
     if sunk:
@@ -68,10 +78,6 @@ def _shear_layout(spec: DupontSpec) -> list[Issue]:
                                          f"{MIN_SEAT_MM:g} mm 이상 닿지 않습니다. {fix}")
     if not unseated:
         _tied_height(out, spec)
-    _seat_over(out, over)
-    _tip_issues(out, spec)
-    _strip_issues(out, spec)
-    return out.items
 
 
 def _tied_height(out: _Found, spec: DupontSpec) -> None:
@@ -196,11 +202,10 @@ def _shear_joint(frame: TapeFrame, spec: DupontSpec) -> list[Issue]:
         out.bad("specimen_offset_b_mm", f"창판이 {where} 팁이 지그를 때립니다. 시편이나 창판을 올리세요")
     clear, first = travel_room(frame, spec)
     if clear <= _TOL and first == "받침":
-        s, top, span = spec.supports, _panel_height(frame, spec)[1], _clear_span(spec)
-        path, fix = ("span_mm", f"받침 중심 간격을 {span:.6g} mm 이상으로 벌리거나 ") if _seats_at(spec, span) else ("thickness_mm", "")
+        s, top = spec.supports, _panel_height(frame, spec)[1]
+        path, fix = _support_fix(frame, spec, f"받침 중심 간격을 {_clear_span(spec):.6g} mm 이상으로")
         if top > _TOL:                                         # 스테이지보다 낮은 창판은 아래의 글이 올리라고 한다
-            out.bad(f"supports.{path}", f"받침 윗변(높이 {s.thickness_mm:.6g} mm)이 창판 윗변(높이 {top:.6g} mm)보다 낮지 않아 팁이 받침을 "
-                                        f"때립니다. {fix}받침을 낮추세요")
+            out.bad(path, f"받침 윗변(높이 {s.thickness_mm:.6g} mm)이 창판 윗변(높이 {top:.6g} mm)보다 낮지 않아 팁이 받침을 때립니다. {fix}")
     elif _TOL < clear < MIN_RISE_MM - _TOL and above > _TOL:
         _little_rise(out, frame, spec, clear, first)
     if room <= _TOL:
@@ -232,12 +237,31 @@ def _seats_at(spec: DupontSpec, span: float) -> bool:
     return p.size_a_mm / 2.0 - abs(p.offset_a_mm) - (span - spec.supports.width_mm) / 2.0 >= MIN_SEAT_MM - _TOL
 
 
+def _support_fix(frame: TapeFrame, spec: DupontSpec, wider: str) -> tuple[str, str]:
+    """팁의 길에 있는 받침을 고칠 (칸, 글). 벌려도 지그 판이 두 받침에 걸칠 때만 벌리라는 글(`wider`)을 앞에 둔다."""
+    if _seats_at(spec, _clear_span(spec)):
+        return "supports.span_mm", f"{wider} 벌리거나 받침을 낮추세요"
+    height = _support_goal(frame, spec)
+    return "supports.thickness_mm", "받침을 낮추세요" if height is None else f"받침 높이를 {height:.6g} mm 이하로 낮추세요"
+
+
+def _support_goal(frame: TapeFrame, spec: DupontSpec) -> float | None:
+    """한 번에 낮추면 창판이 받침 위로 `MIN_RISE_MM` 나오는 받침 높이 mm(0.1 단위로 내림). 지그 판과 창판도 낮춘 길이의 절반만큼
+    내려간다. 그래도 창판이 지그 위로 모자라거나, 지그 판이나 창판이 놓일 자리가 없어지면 None."""
+    now, top = float(spec.supports.thickness_mm), _panel_height(frame, spec)[1]
+    height = math.floor(10.0 * (2.0 * (top - MIN_RISE_MM) - now) + 1e-8) / 10.0
+    if height <= 0 or standout(frame, spec) < MIN_RISE_MM - _TOL:
+        return None
+    out, low = _Found(), dataclasses.replace(spec, supports=dataclasses.replace(spec.supports, thickness_mm=height))
+    _plate_on_support(out, low)
+    return None if _errors(out.items) or fall_room(frame, low) <= _TOL else height
+
+
 def _little_rise(out: _Found, frame: TapeFrame, spec: DupontSpec, clear: float, first: str) -> None:
     """팁이 내려가다 곧 닿는 부품. 어느 하중으로 때릴지는 아직 모르지만 확정하기 전에 알린다."""
     if first == "받침":
-        fix = "받침 중심 간격을 벌리거나 " if _seats_at(spec, _clear_span(spec)) else ""
-        out.warn("supports.span_mm", f"창판 윗변이 받침 윗변보다 {clear:.4g} mm만 높아 팁이 받침을 먼저 때릴 수 있습니다. {fix}받침을 "
-                                     "낮추세요")
+        path, fix = _support_fix(frame, spec, "받침 중심 간격을")
+        out.warn(path, f"창판 윗변이 받침 윗변보다 {clear:.4g} mm만 높아 팁이 받침을 먼저 때릴 수 있습니다. {fix}")
     elif suits(frame):
         out.warn("specimen_offset_b_mm", f"창판이 지그 위로 {clear:.4g} mm만 나와 팁이 지그 판을 먼저 때릴 수 있습니다. {MIN_RISE_MM:g} mm 이상 "
                                          "나오게 시편을 올리세요")

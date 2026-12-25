@@ -107,8 +107,39 @@ def test_advice_does_not_send_back_and_forth():
     assert wide.path == "spec.supports.span_mm" and wide.message.endswith("간격을 45 mm 이상으로 벌리거나 받침을 낮추세요")
     assert [i.message for i in check(FRAME, changed(spec, "supports.span_mm", 45.1)) if "간격을 줄이" in i.message] == []
     narrow, spec = told(25.0)
-    assert narrow.path == "spec.supports.thickness_mm" and narrow.message.endswith("때립니다. 받침을 낮추세요")
+    assert narrow.path == "spec.supports.thickness_mm" and narrow.message.endswith("때립니다. 받침 높이를 57 mm 이하로 낮추세요")
     assert any("간격을 줄이" in i.message for i in check(FRAME, changed(spec, "supports.span_mm", 45.0)))
+
+
+def _told_to_lower(issues):
+    return [i for i in issues if i.path.startswith("spec.supports.") and i.message.endswith("낮추세요")]
+
+
+@pytest.mark.parametrize(("height", "level"), [(70.0, "error"), (60.0, "warning")])
+def test_the_told_support_height_is_enough_at_once(height, level):
+    """받침을 낮추면 판과 창판도 절반만큼 내려간다: 적은 높이로 한 번에 풀리고, 그보다 조금 높으면 아직 남는다."""
+    spec = SPEC
+    for path, value in (("supports.span_mm", 30.0), ("tip.diameter_mm", 30.0), ("jig_plate.size_a_mm", 25.0),
+                        ("jig_plate.opening.diameter_mm", 11.0), ("supports.thickness_mm", height)):
+        spec = changed(spec, path, value)
+    (issue,) = _told_to_lower(check(FRAME, spec))
+    assert (issue.path, issue.severity) == ("spec.supports.thickness_mm", level)
+    assert issue.message.endswith("받침 높이를 57 mm 이하로 낮추세요")
+    assert _told_to_lower(check(FRAME, changed(spec, "supports.thickness_mm", 57.0))) == []
+    assert _told_to_lower(check(FRAME, changed(spec, "supports.thickness_mm", 57.1)))
+
+
+@pytest.mark.parametrize(("height", "plate", "panel"), [
+    (-8.0, 2.5, 35.0),                                       # 받침을 낮춰도 창판이 지그 위로 2.5 mm만 나온다
+    (4.0, -10.0, 35.0),                                      # 지그 판의 아랫변이 스테이지보다 내려간다
+    (-7.0, 2.5, 60.0)])                                      # 창판의 아랫변이 스테이지보다 내려간다
+def test_no_height_is_told_when_lowering_is_not_enough(height, plate, panel):
+    frame, spec = replace(FRAME, panel_b_mm=panel), replace(SPEC, specimen_offset_b_mm=height)
+    for path, value in (("supports.span_mm", 30.0), ("tip.diameter_mm", 30.0), ("jig_plate.size_a_mm", 25.0),
+                        ("supports.thickness_mm", 90.0), ("jig_plate.offset_b_mm", plate)):
+        spec = changed(spec, path, value)
+    (issue,) = _told_to_lower(check(frame, spec))
+    assert issue.path == "spec.supports.thickness_mm" and issue.message.endswith("때립니다. 받침을 낮추세요")
 
 
 def test_messages_do_not_show_negative_lengths():
