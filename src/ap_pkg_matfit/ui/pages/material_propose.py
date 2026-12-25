@@ -52,6 +52,12 @@ REMEMBER_IMPORT_TIP = "가져온 모델(.k)의 재료 이름은 .k 이름에서 
 REPLACE_NOTE = "적용하면 지금 사용자 지정 탐색 범위를 바꿉니다: "
 HEAD_TEXT = ("재료 이름·층 이름·입력한 값·적층 위치로 재료 종류와 초기값·탐색 범위를 제안합니다. 체크한 행을 [적용]하면 "
              "PKG 재료 표에 들어가고 [PKG 저장] 때 저장됩니다. 층 재료 모델은 바꾸지 않습니다.")
+# 시편(테이프·압축) 재료 표에서 열 때: 층·적층 위치가 없고, 재료 이름과 표에 입력한 값(저장 전 값 포함)만 근거다
+SPECIMEN_HEAD_TEXT = ("재료 이름과 재료 표에 입력한 값(저장 전 값도 씀 · 기울임 처음 값은 근거로 쓰지 않음)으로 재료 종류와 "
+                      "초기값·탐색 범위를 제안합니다. 체크한 행을 [적용]하면 재료 표에 들어가고 [PKG 저장] 때 저장됩니다. 재료 "
+                      "모델(탄성·탄소성 등)은 바꾸지 않습니다.")
+# 시편 화면에서 PKG 말을 시편 말로(안내·말풍선·메모 글)
+SPECIMEN_WORDS = (("층 이름·.k 이름은 기억하지 않습니다.", "재료 이름만 기억합니다."), ("층 모델 ", "재료 모델 "))
 
 AGENT_TITLE = "AI 에이전트 재료 제안"
 AGENT_HEAD_TEXT = ("AI 에이전트가 제안한 재료 종류·값입니다 — 사람 확인 필요. 지금 프로젝트·참고값표로 다시 검사한 제안만 "
@@ -84,13 +90,16 @@ class MaterialProposeDialog(QDialog):
                  propose_for: Callable[[str, str], MaterialProposal] | None = None,
                  parent: QWidget | None = None, *,
                  current_bounds: Mapping[str, tuple[float, float, str]] | None = None,
-                 agent: bool = False, skipped: Sequence[str] = (), save: str = "PKG 저장") -> None:
+                 agent: bool = False, skipped: Sequence[str] = (), save: str = "PKG 저장",
+                 specimen: bool = False) -> None:
         """`current` = 지금 값(키 `재료.파라미터`), `current_bounds` = 지금 탐색 범위(키 → (하한, 상한, 출처
         auto|manual|model|limit)). `agent` = 에이전트 재료 제안 창(단계 22 K5 §9.4): 제목·안내가 다르고 "이 이름 기억"
         칸이 없다(사람이 계열을 바꾼 행도 기억하지 않음). `skipped` = 지금 상태로 다시 만들 수 없어 뺀 제안의 이유.
-        `save` = 안내 글에 쓰는 저장 단추 이름(테이프 시편은 "시편 저장")."""
+        `save` = 안내 글에 쓰는 저장 단추 이름(테이프 시편은 "시편 저장"). `specimen` = 테이프·압축 시편 재료 표에서 열었다:
+        층·적층 위치 말 없이 시편 문장으로, 층 이름 칸은 숨긴다(시편 안쪽 이름이라 사람에게 뜻이 없다)."""
         super().__init__(parent)
         self._save = save
+        self._specimen = bool(specimen)
         self._agent = bool(agent)
         self.setWindowTitle(AGENT_TITLE if self._agent else "재료 추천")
         self.resize(1040, 600)
@@ -106,7 +115,8 @@ class MaterialProposeDialog(QDialog):
         self._syncing = False
         lay = QVBoxLayout(self)
         lay.setSpacing(8)
-        self.head = QLabel(self._text(AGENT_HEAD_TEXT if self._agent else HEAD_TEXT))
+        self.head = QLabel(self._text(AGENT_HEAD_TEXT if self._agent else SPECIMEN_HEAD_TEXT if self._specimen
+                                      else HEAD_TEXT))
         self.head.setWordWrap(True)
         self.skipped = QLabel("\n".join(f"뺀 제안 — {t}" for t in skipped))
         self.skipped.setWordWrap(True)
@@ -165,6 +175,7 @@ class MaterialProposeDialog(QDialog):
         lay.addWidget(self.buttons)
         self._fill()
         self.table.setColumnHidden(C_REMEMBER, self._agent)
+        self.table.setColumnHidden(C_LAYERS, self._specimen)
         self.table.itemChanged.connect(self._item_changed)
         self.table.itemSelectionChanged.connect(self._show_detail)
         if self._props:
@@ -174,10 +185,13 @@ class MaterialProposeDialog(QDialog):
 
     # ---- 채우기
     def _text(self, text: str) -> str:
-        """안내 글의 저장 단추 이름을 지금 화면의 것으로."""
+        """안내 글의 저장 단추 이름을 지금 화면의 것으로, 시편 화면이면 층 말을 시편 말로(`SPECIMEN_WORDS`)."""
         if self._save != "PKG 저장":
             text = text.replace("PKG 재료 표", "재료 표")
             text = text.replace("PKG 저장", self._save)
+        if self._specimen:
+            for pkg_words, words in SPECIMEN_WORDS:
+                text = text.replace(pkg_words, words)
         return text
 
     def _fill(self) -> None:
@@ -405,7 +419,7 @@ class MaterialProposeDialog(QDialog):
             notes.append(f"AI 에이전트 메모: {p.note}" if p.source == "agent" else p.note)
         if p.confidence == "low" and not p.family_id:
             notes.insert(0, LOW_TIP)
-        self.notes.setText("\n".join(notes))
+        self.notes.setText(self._text("\n".join(notes)))
         self.notes.setVisible(bool(notes))
 
     def apply(self) -> None:
@@ -488,4 +502,4 @@ class MaterialProposeDialog(QDialog):
                 for r in range(self.detail.rowCount())]
 
 
-__all__ = ["MaterialProposeDialog", "COLUMNS", "AGENT_TITLE", "RECLASS_TEXT", "origin_text"]
+__all__ = ["MaterialProposeDialog", "COLUMNS", "AGENT_TITLE", "RECLASS_TEXT", "SPECIMEN_HEAD_TEXT", "origin_text"]

@@ -155,7 +155,9 @@ RATE_C_KEY = "cs_c"
 RATE_P_KEY = "cs_p"
 RATE_KEYS = (RATE_C_KEY, RATE_P_KEY)
 RATE_FIELDS = ((RATE_C_KEY, "c"), (RATE_P_KEY, "p"))      # (파라미터, 재료 필드)
-RATE_PAIR_MSG = "속도 항 C(cs_c)와 p(cs_p)는 함께 있어야 합니다 — 재료 값에 둘 다 넣거나 함께 찾으세요"
+# 시작값을 넣는 곳(검사 글·[재료 추천] 안내): 재료 표의 속도 항 열(경화식·동적 계수 묶음, PKG·압축 시편 보기 모두)
+RATE_WHERE = "시편 설계 탭 재료 표의 속도 항 C·p 칸([경화식·동적 계수 열 보기])"
+RATE_PAIR_MSG = f"속도 항 C(cs_c)와 p(cs_p)는 함께 있어야 합니다 — {RATE_WHERE}에 둘 다 넣거나 함께 찾으세요"
 # 시작값이 없을 때 안내에 드는 예(시험으로 잰 값 — 교과서 값 "알루미늄 C 6500 /s·p 4"(Jones, Structural Impact)보다 실제 합금에 가깝다)
 RATE_EXAMPLE = "6061-T6 시험 평균 C 1.288e6 /s · p 4, Hsu & Jones 2004"
 

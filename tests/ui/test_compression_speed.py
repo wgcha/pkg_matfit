@@ -167,6 +167,23 @@ def test_a_quasi_static_curve_becomes_the_base(make_window, copy):
     base, hit = page.model.rows
     assert (base.test, base.cases, base.lock_from) == (COMPRESSION_STATIC.test_id, ("cyl_1",), "")
     assert set(STATIC_KEYS) <= set(base.material_keys) and not {"al.cs_c", "al.cs_p"} & set(base.material_keys)
+    assert "al.static_e" not in base.material_keys            # 충격 압축이 정하지 않고 크로스헤드 변위로는 작게 나온다(재료 값을 씀)
     assert hit.test == COMPRESSION_IMPACT.test_id and hit.lock_from == f"{base.stage_id}.{base.lock_output}"
     assert set(hit.cases) == {"hit_25", "hit_5"} and hit.material_keys == ("al.cs_c", "al.cs_p")
     assert page.speed_note.text() == RATES_NOTE.format("속도 항 C·p") and page.key_problems() == {}
+
+
+def test_one_speed_dropping_the_quasi_static_stage_warns(make_window, copy):
+    """QA: 한 속도 카드가 사용자의 준정적 단계를 빼면(테이프와 같은 speed_plan) 경고색 안내 + 속도 칸 말풍선."""
+    root = copy(2)
+    with compression_registered():
+        app = _open(root)
+        add_measured_dataset(app, "cyl_1", 0.5, CYL)
+    _app, page = _loaded(make_window, root)
+    _pick(page, "속도 항까지")
+    base, _hit = page.model.rows
+    _pick(page, "한 속도 카드 · 5 m/s")
+    assert base.stage_id not in {r.stage_id for r in page.model.rows}
+    assert page.message.text().startswith("계획에서 뺀 ") and page.message.property("tone") == "warning"
+    tip = page.speed_combo.toolTip()
+    assert tip.startswith("⚠ 계획에서 뺀 ") and base.stage_id in tip.partition("\n")[0] and tip.endswith(SP.SPEED_TIP)

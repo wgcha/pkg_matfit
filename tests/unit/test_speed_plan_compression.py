@@ -136,14 +136,15 @@ def _press_e_only(test, cases, role):
 
 @pytest.mark.parametrize("impact", [(SLOW, MID), (MID,)], ids=["two_speeds", "one_speed"])
 def test_a_quasi_static_base_also_finds_the_impact_static_values(impact):
-    """준정적 새 단계가 static_e만 고르더라도 바탕은 준정적이다: 충격 압축이 정하는 σy·Etan(정적 시험도 정하는 것)을 더 찾게 하고 충격
-    단계는 그 확정값을 받아 속도 항만 찾는다. 함께 맞춤으로 준정적 곡선을 버리지 않는다(고친 뒤 "속도 항까지"로 읽힌다)."""
+    """준정적 새 단계가 static_e만 고르더라도 바탕은 준정적이다: 충격 압축이 정하는 σy·Etan(정적 시험도 정하는 것)을 찾게 하고 충격
+    단계는 그 확정값을 받아 속도 항만 찾는다. 함께 맞춤으로 준정적 곡선을 버리지 않는다(고친 뒤 "속도 항까지"로 읽힌다). static_e는
+    충격 압축이 정하지 않는 값이라 바탕에서 뺀다(크로스헤드 변위로는 작게 나와 [변수 추천]도 고르지 않는다 — 재료 값을 쓴다)."""
     project = _project(STATIC, *impact)
     choice = next(c for c in SP.speed_choices(project, HIT) if c.key == SP.RATES)
     rows, held, note = SP.choose_speed(START, choice, project, HIT, _press_e_only)
     base, stage = rows
     assert (base.test, base.cases, base.lock_from) == (PRESS, ("press",), "")
-    assert base.material_keys == ("al.static_e", "al.sigma_y", "al.etan") and base.max_evaluations == PB.suggested_evaluations(3)
+    assert base.material_keys == ("al.sigma_y", "al.etan") and base.max_evaluations == PB.suggested_evaluations(2)
     assert stage.cases == tuple(c.case_id for c in impact) and stage.material_keys == ("al.cs_c", "al.cs_p")
     assert stage.lock_from == f"{base.stage_id}.{base.lock_output}" and held == ()
     assert note == "정적 값을 찾는 단계를 앞에 넣었습니다: new_static(press)"
@@ -155,7 +156,7 @@ def test_a_quasi_static_base_also_finds_the_impact_static_values(impact):
 
 
 def test_a_quasi_static_stage_in_the_plan_is_the_base_even_without_the_impact_values():
-    """계획에 있는 준정적 단계가 static_e만 찾아도 바탕이다: σy·Etan을 더 찾게 하고(시도 횟수는 권장값이면 따라감) 그 글을 단다."""
+    """계획에 있는 준정적 단계가 static_e만 찾아도 바탕이다: σy·Etan을 찾게 하고(static_e는 뺌, 시도 횟수는 권장값이면 따라감) 그 글을 단다."""
     project = _project(STATIC, SLOW, MID)
     press = replace(_press_e_only(PRESS, ("press",), "static"), stage_id="press_fit")
     plan = (press, START[0])
@@ -164,10 +165,40 @@ def test_a_quasi_static_stage_in_the_plan_is_the_base_even_without_the_impact_va
     rows, held, note = SP.choose_speed(plan, choice, project, HIT, _press_e_only)
     base, stage = rows
     assert (base.stage_id, base.material_keys, base.max_evaluations) == (
-        "press_fit", ("al.static_e", "al.sigma_y", "al.etan"), PB.suggested_evaluations(3))
+        "press_fit", ("al.sigma_y", "al.etan"), PB.suggested_evaluations(2))
     assert (stage.cases, stage.lock_from, stage.material_keys) == (("h25", "h5"), f"press_fit.{base.lock_output}", ("al.cs_c", "al.cs_p"))
-    assert note == "앞 단계의 확정값을 받도록 바꿨습니다(정적 단계: press_fit) · press_fit에서 항복 응력·경화 기울기(σy·Etan)도 찾습니다"
+    assert note == ("앞 단계의 확정값을 받도록 바꿨습니다(정적 단계: press_fit) · press_fit에서 항복 응력·경화 기울기(σy·Etan)도 "
+                    "찾습니다(static_e는 뺐습니다)")
     assert SP.current_choice(rows, project, HIT) == choice and held == ()
+
+
+def _press_all(test, cases, role):
+    """기준값이 있으면 준정적 새 단계의 기본 변수는 static_e·σy·Etan이다(`TestKind.fit_keys` 두 칸 모두)."""
+    if test != PRESS:
+        return _new_row(test, cases, role)
+    keys = ("al.static_e", "al.sigma_y", "al.etan") if role == "static" else ()
+    return replace(_new_row(test, cases, role), material_keys=keys, max_evaluations=PB.suggested_evaluations(len(keys)))
+
+
+def test_the_quasi_static_base_does_not_find_static_e():
+    """QA: 속도 칸이 만드는 준정적 바탕 단계에는 static_e가 없다 — 기준값이 있어 기본 변수가 static_e·σy·Etan이어도 뺀다. 사용자가
+    고른 준정적 단계(이미 σy·Etan을 찾는다)는 고른 대로 두고, 빼면 충격 압축이 정하는 값이 남지 않는 단계는 빼지 않는다. 테이프
+    고속("slowest")의 정적 단계는 손대지 않는다(시험 이름이 아니라 설명서의 `rate_base`·`fit_keys`로 정한다)."""
+    project = _project(STATIC, SLOW, MID)
+    choice = next(c for c in SP.speed_choices(project, HIT) if c.key == SP.RATES)
+    rows, _held, note = SP.choose_speed(START, choice, project, HIT, _press_all)
+    assert rows[0].material_keys == ("al.sigma_y", "al.etan") and rows[0].max_evaluations == PB.suggested_evaluations(2)
+    assert note == "정적 값을 찾는 단계를 앞에 넣었습니다: new_static(press)"
+    mine = replace(_press_all(PRESS, ("press",), "static"), stage_id="press_fit")                    # 사용자가 static_e까지 고름
+    rows, _held, note = SP.choose_speed((mine, START[0]), choice, project, HIT, _press_all)
+    assert rows[0].material_keys == mine.material_keys and note == "앞 단계의 확정값을 받도록 바꿨습니다(정적 단계: press_fit)"
+
+    def no_impact_static(test, cases, role):                                                       # 충격 압축의 정적 기본 변수가 없다
+        return replace(_new_row(test, cases, role), material_keys=()) if test == HIT else _press_e_only(test, cases, role)
+    e_only = replace(_press_e_only(PRESS, ("press",), "static"), stage_id="press_fit")
+    assert SP._joint_base(e_only, COMPRESSION_IMPACT, no_impact_static) == e_only                    # 남는 것이 없으면 그대로
+    tape_static = replace(e_only, test="tape.static@1", material_keys=("tape.coh_t0", "tape.static_e"))
+    assert SP._joint_base(tape_static, TAPE_IMPACT, _press_all, fresh=True) == tape_static
 
 
 def test_a_mixed_stage_without_rate_values_is_not_a_joint_fit():

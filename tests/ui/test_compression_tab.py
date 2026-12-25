@@ -6,17 +6,20 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import QEvent
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QFocusEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLineEdit
 
 from ap_pkg_matfit.domain.compression_spec import SHAPE_SIZES, SHAPES, CompressionSpecimen, default_specimen
 from ap_pkg_matfit.domain.geometry import compression_package, is_compression
+from ap_pkg_matfit.domain.hardening import RATE_KEYS, RATE_WHERE
 from ap_pkg_matfit.ui import help_content
 from ap_pkg_matfit.ui.compression_diagram import DESCRIPTIONS
 from ap_pkg_matfit.ui.pages.combo_tabs import package_makeup
 from ap_pkg_matfit.ui.pages.compression_editor import KFILE_NOTE, METAL_DEFAULTS
 from ap_pkg_matfit.ui.pages.coupon_editor import CHECK_MS
+from ap_pkg_matfit.ui.pages.material_propose import C_EVIDENCE, C_LAYERS, SPECIMEN_HEAD_TEXT
 from ap_pkg_matfit.ui.pages.material_table import HARDENING, PARAMS
 from ap_pkg_matfit.ui.variable_diagram import ACCENT
 from tests.fixtures.compression import attach_compression, compression_unregistered
@@ -169,6 +172,50 @@ def test_make_save_copy_delete_and_reopen(comp, make_window):
     assert float(mp2.material_table.cell_text("al", "sigma_y")) == 240.0
 
 
+def test_a_specimen_in_use_is_refused_before_any_question(comp):
+    """시험 레시피가 대상으로 켠 시편: '삭제할까요?'·저장 여부를 묻기 전에 서비스와 같은 검사(`check_delete_package`)로 거절한다."""
+    app, mp, ce, _mt = _cylinder(comp)
+    svc = attach_compression(app)
+    svc.save_method(svc.new_method("comp_std", ("cyl",)))
+    mp.reload_project()
+    ce.height_spin.setValue(16.0)                                                  # 저장 안 한 편집도 그대로 둔다
+    ce.confirm_delete = lambda _t: pytest.fail("지울 수 없는 시편인데 '삭제할까요?'를 물었다")
+    mp.confirm_switch = lambda _t: pytest.fail("지울 수 없는 시편인데 편집을 저장할지 물었다")
+    assert not ce.delete_coupon()
+    assert ce.note.text().startswith("입력 오류: 시편 cyl를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: comp_std. 압축 탭")
+    assert ce.height_spin.value() == 16.0 and mp.unsaved_package() and "cyl" in _specimens(app)
+    assert mp.save_package()
+
+
+def test_propose_reads_typed_values_before_saving_and_speaks_of_the_specimen(comp):
+    """[재료 추천]: 보인 처음 값과 같은 값을 쳐 넣어도 입력한 값이라 저장 전에도 값 근거다. 창 글은 시편 말(층·적층 없음)이고
+    층 이름 칸은 숨긴다. 읽기만 한다 — [닫기]면 저장 파일·표가 그대로."""
+    app, mp, _ce, mt = _cylinder(comp)
+    r, c = mt._rows.index(("metal", "plastic")), 2 + PARAMS.index("rho")
+    it = mt.table.item(r, c)
+    assert mt.is_default("metal", "rho") and "metal.rho" not in mt.entered_values()
+    mt.table.setCurrentItem(it)
+    mt.table.editItem(it)
+    editor = mt.table.indexWidget(mt.table.indexFromItem(it))
+    assert isinstance(editor, QLineEdit)
+    editor.setText(it.text())                                                      # 보인 처음 값 그대로 친다
+    QTest.keyClick(editor, Qt.Key_Return)
+    QApplication.processEvents()                                                   # 표 대리자는 커밋을 이벤트로 미룬다
+    assert not mt.is_default("metal", "rho") and "metal.rho" in mt.entered_values()
+    disk, table = app.project_service.manifest_hash(), mt.values()
+    seen = []
+
+    def run(dlg) -> None:
+        seen.append((dlg.head.text(), dlg.table.isColumnHidden(C_LAYERS), dlg.table.item(0, C_EVIDENCE).text()))
+    mp.run_propose = run
+    mt.propose_btn.click()
+    head, layers_hidden, evidence = seen[0]
+    assert head == SPECIMEN_HEAD_TEXT.replace("PKG 저장", "시편 저장")
+    assert "층" not in head and "적층" not in head and layers_hidden
+    assert "값 1/1" in evidence                                                    # 저장 전 입력 값이 근거다
+    assert app.project_service.manifest_hash() == disk and mt.values() == table     # 닫으면 아무것도 안 바뀐다
+
+
 def test_project_with_only_compression_specimens_opens_their_side(make_window, project, compression):
     app = project.app()
     attach_compression(app)
@@ -233,12 +280,34 @@ def test_material_table_view_and_back_to_pkg(comp):
     assert _shown(mt) == {"rho", "nu", "static_e", "sigma_y", "etan"} and mt.table.isColumnHidden(1)
     assert mt.extra_check.text() == "경화식·동적 계수 열 보기" and not mt.extra_check.isChecked()
     mt.extra_check.setChecked(True)
-    assert _shown(mt) == {"rho", "nu", "static_e", "sigma_y", "etan", "dynamic_e", *HARDENING}
+    assert _shown(mt) == {"rho", "nu", "static_e", "sigma_y", "etan", "dynamic_e", "cs_c", "cs_p", *HARDENING}
     assert mt.note.text().startswith("칸을 두 번 눌러 초기값(기준값)을 고치고 [시편 저장]을 누르면")
     assert mt.table.item(0, 0).toolTip() == "metal · 모델: 탄소성"
     assert mp.show_side("pkg") and mt.view == "pkg" and not mt.table.isColumnHidden(1)
     assert "tens_stress" in _shown(mt)
     assert mp.show_side("compression") and mt.extra_check.isChecked()               # 보기마다 기억한다
+
+
+def test_rate_term_columns_are_where_the_guidance_points(comp):
+    """QA 3: 4번 검사 글·[재료 추천]이 속도 항 C·p 시작값을 넣으라는 곳(`RATE_WHERE`)이 압축 보기의 재료 표·탐색 범위 표에 있다.
+    비우면 기준값에 없고(카드 C·P는 0 그대로), 하나만 넣으면 저장하지 않고, 둘 다 넣으면 기준값·탐색 범위에 들어간다."""
+    app, mp, _ce, mt = _cylinder(comp)
+    mt.extra_check.setChecked(True)
+    heads = [mt.table.horizontalHeaderItem(2 + PARAMS.index(p)).text() for p in RATE_KEYS]
+    assert heads == ["속도 항 C\n[1/s]", "속도 항 p"] and "속도 항 C·p" in RATE_WHERE and mt.extra_check.text() in RATE_WHERE
+    assert "속도 항 C·p에 시작값을 둘 다" in mt.note.text()
+    assert mp.save_package()
+    assert not {"metal.cs_c", "metal.cs_p"} & set(app.project_service.load().baseline.as_dict())
+    assert "metal.cs_c" not in mt._bound_keys
+    mt.set_value("metal", "cs_c", "1.3e6")
+    assert not mp.save_package() and "metal 속도 항: C와 p는 함께 넣어야 합니다" in mp.pkg_message.text()
+    mt.set_value("metal", "cs_p", "4")
+    assert {"metal.cs_c", "metal.cs_p"} <= set(mt._bound_keys)
+    r = mt._bound_keys.index("metal.cs_c")
+    assert mt.bounds.item(r, 0).text() == "metal 속도 항 C [1/s]" and mt.bounds.item(r, 1).text() == "1.3e+06"
+    assert mp.save_package(), mp.pkg_message.text()
+    base = app.project_service.load().baseline.as_dict()
+    assert (base["metal.cs_c"], base["metal.cs_p"]) == (1.3e6, 4.0)
 
 
 def test_diagram_highlights_every_field_of_each_shape(comp):

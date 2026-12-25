@@ -18,6 +18,7 @@ import pytest
 
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.speed_scope import speed_scope
+from ap_pkg_matfit.domain.hardening import RATE_WHERE
 from tests.fixtures.compression import TRUTH, compression_registered
 from tests.fixtures.make_project import submit_and_run
 from tests.integration.test_compression_impact_run import HIT, _isolated, _open, write_recipe
@@ -113,6 +114,7 @@ def test_a_classified_material_takes_reference_starts(env):
     plan, _profile, warnings = env.runs.compile_plan(write_recipe(env.root, stage("al.sigma_y, al.etan, al.cs_c, al.cs_p",
                                                                                 f"{HIT}, {SLOW_HIT}")))
     texts = [w.message for w in warnings]
-    assert any(t.startswith("al.cs_c의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — 재료 값에 시작값(예: 6061-T6 시험 평균 C "
-                            "1.288e6 /s · p 4, Hsu & Jones 2004)") for t in texts), texts
+    # 안내 글은 시작값을 넣을 실제 칸(재료 표의 속도 항 C·p 열)을 가리킨다(QA 3)
+    assert any(t.startswith(f"al.cs_c의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — {RATE_WHERE}에 시작값(예: 6061-T6 시험 "
+                            "평균 C 1.288e6 /s · p 4, Hsu & Jones 2004)") for t in texts), texts
     assert any("속도 2개의 곡선으로 속도 항 C, 속도 항 p를 정적 값과 함께 찾습니다" in t for t in texts), texts

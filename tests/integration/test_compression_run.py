@@ -18,7 +18,7 @@ from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.domain.compression_case import GPU_NOTE
 from ap_pkg_matfit.domain.curves import AxisKind, BandSpec, CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import COMPRESSION_ONLY_MSG, COMPRESSION_UNSUPPORTED_MSG
+from ap_pkg_matfit.domain.geometry import COMPRESSION_ONLY_MSG, MIXED_SPECIMEN_MSG
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from tests.fixtures.approval_helpers import decision
 from tests.fixtures.compression import (
@@ -197,7 +197,8 @@ def test_large_reduction_is_warned_and_too_large_is_stopped(env):
 
 
 def test_plan_with_a_package_is_refused(env):
-    """D13: 계획 하나는 PKG나 시편 하나만 해석한다. 계획의 PKG를 고르면 압축 케이스가, 압축 시편을 고르면 PKG 시험 케이스가 막힌다."""
+    """D13: 계획 하나는 PKG나 시편 하나만 해석한다. 계획의 PKG를 고르면 압축 케이스가 막히고, 압축 시편 케이스와 PKG 케이스를 함께
+    넣으면 다른 검사 전에 어느 케이스가 어느 쪽인지 밝혀 막는다."""
     write_compression_recipe(env.root, evaluations=6, batch=3, package="pkg_a")
     err = rejected(env.runs.compile_plan, RECIPE)
     kinds = [i.message for i in err.issues if i.path == "package.kind"]
@@ -217,8 +218,8 @@ def test_plan_with_a_package_is_refused(env):
     outputs: {lock: bend}
 publish:"""), encoding="utf-8", newline="\n")
     err = rejected(env.runs.compile_plan, RECIPE)
-    kinds = [i.message for i in err.issues if i.path == "package.kind"]
-    assert kinds == [f"케이스 bend_1(bending.3point@1): {COMPRESSION_UNSUPPORTED_MSG}"]
+    assert [(i.path, i.message) for i in err.issues] == [
+        ("stages", f"{MIXED_SPECIMEN_MSG} (압축 시편 케이스: {', '.join(CASES)} · PKG 케이스: bend_1)")]
 
 
 def test_gpu_profile_is_told_not_refused(env, monkeypatch):

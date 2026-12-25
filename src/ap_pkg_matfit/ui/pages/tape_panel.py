@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
 from ap_pkg_matfit.application.tape_recipes import TapeMethod, missing_arm_text
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.ui import combo_model as cm
+from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.combo_tabs import ComboLinkState
 from ap_pkg_matfit.ui.pages.method_flow import MethodFlow, ModelEntry
 from ap_pkg_matfit.ui.pages.recipe_library_actions import RecipeLibraryActions
@@ -147,6 +148,18 @@ class SpecimenFlow(MethodFlow):
         w = self.method_editor.focus_key(key or "")
         if w is not None:
             self.scroll.ensureWidgetVisible(w)
+
+    def show_package(self, package_id: str | None) -> None:
+        super().show_package(package_id)
+        self._mark_bad_field()
+
+    def _mark_bad_field(self) -> None:
+        """오른쪽에 보이는 시편의 모델을 지그 폼 칸 값이 막았으면(요소가 너무 많음 등) 그 칸을 빨갛게, 까닭은 말풍선에. 값을 고치면
+        지난 실패가 내려가며(`_drop_fixed_failures`) 함께 풀린다."""
+        where, key, text = self.fixes.get("__error__", (None, None, ""))
+        failed = where == "jig" and any(name == "__error__" for _i, name in self._issues)
+        for k, w in getattr(self.method_editor, "fields", {}).items():
+            theme.mark_field(w, text if failed and k == key else "")
 
     @property
     def shown_package(self) -> str:
