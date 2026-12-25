@@ -4,7 +4,8 @@
 재료 필드는 `plastic_erosion@1` 결과(`MaterialState.materials`)의 이름이다: e·pr·ro·sigy·etan과 경화식이면 hr_*.
 해석식은 피팅 흐름 시험용이다(실제 해석과 값을 비교하지 않는다): 탄성 컴플라이언스 + 부피 일정 + 마찰 보정(Siebel).
 가져온 상세 모델(C4)은 같은 부피·높이의 원기둥으로 보고(`compression_spec.equivalent_specimen`), 탄성계수는 파트 부피 가중 평균,
-항복 응력·접선계수·경화식·밀도·푸아송비는 연결 재료 중 부피가 가장 큰 재료의 값이다(`imported_law`, 계약 §7 끝).
+항복 응력·접선계수·경화식·밀도·푸아송비는 소성 값이 있는 연결 재료 중 부피가 가장 큰 재료(소성 대표 재료)의 값이다(`imported_law`,
+계약 §7 끝). 실제 덱은 연결 재료마다 카드를 써서 대표 재료가 필요 없다.
 하중 계획은 두 방식이다: 처방 속도(준정적, 위 평판이 같은 속도로 계속 내려옴)와 처음 속도(충격, 질량 m·닿는 속도 v₀의 위 평판이
 시편을 누르며 느려지다 되튐 — Mock은 1자유도 m·ü = −F(δ)를 적분한다). 재료에 속도 항(필드 c·p, Cowper–Symonds, §17)이 있으면
 충격 적분만 흐름 하중에 배율 β(ε̇)를 건다(준정적 곡선은 정적 값, 실제 준정적 덱도 static으로 풀어 C·P가 없다).
@@ -98,24 +99,47 @@ def law_of(fields: Mapping[str, float]) -> CompressionLaw:
                           float(fields.get("etan", 0.0)), hardening, c, p)
 
 
-def laws_of(asm: CompressionAssembly, materials: Mapping[str, Mapping[str, float]]) -> CompressionLaw:
-    """{재료 이름: 필드}에서 이 시편의 재료. 가져온 모델은 등가 재료(`imported_law`)."""
+NO_LINK_MSG = "가져온 모델에 연결한 재료가 없습니다 — PKG 쪽에서 맞출 재료를 연결하세요"
+NO_PLASTIC_MSG = ("가져온 모델에 연결한 재료 가운데 항복 응력 값이 있는 재료가 없습니다 — 시험용 가상 솔버는 소성 재료가 하나 "
+                  "이상 있어야 곡선을 만듭니다. 시편 설계 탭에서 맞출 재료에 항복 응력을 넣으세요")
+
+
+def is_plastic(fields: Mapping[str, float]) -> bool:
+    """재료 필드에 소성 값(항복 응력 sigy 또는 경화식 hr_*)이 있는가. 없으면 덱은 탄성 카드를 쓴다."""
+    return "sigy" in fields or any(k.startswith("hr_") for k in fields)
+
+
+def laws_of(asm: CompressionAssembly, materials: Mapping[str, Mapping[str, float]], *,
+            elastic_ok: bool = False) -> CompressionLaw:
+    """{재료 이름: 필드}에서 이 시편의 재료. 가져온 모델은 등가 재료(`imported_law`, `elastic_ok`도 거기로)."""
     if asm.imported is not None:
-        return imported_law(asm.imported, materials)
+        return imported_law(asm.imported, materials, elastic_ok=elastic_ok)
     if asm.specimen is None:
         raise MatfitError(ErrorCode.INVALID_INPUT, "압축 시편 정보가 없습니다")
     return law_of(materials.get(asm.specimen.material, {}))
 
 
-def imported_law(model: ImportedModel, materials: Mapping[str, Mapping[str, float]]) -> CompressionLaw:
+def imported_law(model: ImportedModel, materials: Mapping[str, Mapping[str, float]], *,
+                 elastic_ok: bool = False) -> CompressionLaw:
     """가져온 모델의 등가 재료(계약 §7 끝, Mock·하중 검사용): 탄성계수 = 파트 부피 가중 평균(연결 파트는 그 재료의 e, 원본 카드를
-    그대로 쓰는 파트는 원본 탄성계수 `keep_e`), 나머지(항복 응력·접선계수·경화식·밀도·푸아송비)는 연결 재료 중 부피가 가장 큰
-    재료의 값. 그 재료에 항복 응력이 없거나 연결 재료의 탄성계수가 없으면 INVALID_INPUT."""
-    main = model.dominant_material()
+    그대로 쓰는 파트는 원본 탄성계수 `keep_e`), 나머지(항복 응력·접선계수·경화식·밀도·푸아송비)는 소성 값(`is_plastic`)이 있는
+    연결 재료 중 부피가 가장 큰 재료(소성 대표 재료)의 값. 부피가 더 큰 연결 재료가 탄성뿐이어도(기판 탄성 + 솔더 소성) 소성 재료를
+    고른다. 연결 재료가 없으면 `NO_LINK_MSG`, 연결 재료의 탄성계수가 없으면 INVALID_INPUT. 소성 연결 재료가 하나도 없으면
+    `NO_PLASTIC_MSG`(Mock은 흐름 응력이 있어야 곡선을 만든다) — `elastic_ok`이면 대신 탄성만의 등가 재료(항복 응력 무한대, 밀도·
+    푸아송비는 부피가 가장 큰 연결 재료)를 돌려준다. LS-DYNA 컴파일의 하중 계획 검사가 쓴다(덱은 연결 재료마다 카드를 써서 대표
+    재료가 필요 없다)."""
+    linked = sorted({p.material for p in model.parts if p.material})
+    if not linked:
+        raise MatfitError(ErrorCode.INVALID_INPUT, NO_LINK_MSG)
+    plastic = [name for name in linked if is_plastic(materials.get(name, {}))]
+    if not plastic and not elastic_ok:
+        raise MatfitError(ErrorCode.INVALID_INPUT, NO_PLASTIC_MSG)
+    main = model.dominant_material(plastic or None)
+    fields = materials.get(main, {})
     try:
-        base = law_of(materials.get(main, {}))
+        base = law_of(fields if plastic else {**fields, "sigy": math.inf})
     except MatfitError as e:
-        raise MatfitError(e.code, f"가져온 모델에서 부피가 가장 큰 재료 {main}: {e.message}") from e
+        raise MatfitError(e.code, f"가져온 모델의 재료 {main}: {e.message}") from e
     num = vol = 0.0
     for p in model.parts:
         v = abs(float(p.volume_mm3))
@@ -134,13 +158,13 @@ def imported_law(model: ImportedModel, materials: Mapping[str, Mapping[str, floa
 
 def check_laws(asm: CompressionAssembly, materials: Mapping[str, Mapping[str, float]]) -> None:
     """덱·Mock이 파일을 쓰기 전에 재료 값이 성립하는지 본다(NUMERICAL_FAILURE, `require_valid`). 압축 시편은 그 재료, 가져온 모델은
-    연결 재료 가운데 소성 값(항복 응력 또는 경화식)이 있는 재료마다 — 실제 덱은 재료마다 카드를 쓰기 때문이다."""
+    연결 재료 가운데 소성 값(`is_plastic`)이 있는 재료마다 — 실제 덱은 재료마다 카드를 쓰기 때문이다."""
     if asm.imported is None:
         require_valid(laws_of(asm, materials))
         return
     for name in sorted({p.material for p in asm.imported.parts if p.material}):
         fields = materials.get(name, {})
-        if "sigy" in fields or any(k.startswith("hr_") for k in fields):
+        if is_plastic(fields):
             require_valid(law_of(fields))
 
 
@@ -430,9 +454,8 @@ def impact_estimate(asm: CompressionAssembly, law: CompressionLaw, load: Compres
 
 
 __all__ = ["FOLD_MSG", "GPU_NOTE", "IMPACT_SAMPLES", "INITIAL", "LARGE_REDUCTION", "MASS_KEY", "MASS_REQUIRED_MSG", "MAX_STEPS",
-           "PRESCRIBED", "QUASI_STATIC_PERIODS", "SAMPLES", "TOO_DEEP_MSG", "CompressionLaw", "CompressionLoad",
-           "ImpactHistory", "LoadKind", "check_laws", "curve_of", "element_time", "estimate_steps", "flow_load",
-           "impact_estimate", "impact_history", "imported_law",
-           "impact_issues", "law_of", "laws_of", "load_issues", "load_of", "platen_density", "platen_mass", "require_valid",
-           "resistance",
+           "NO_LINK_MSG", "NO_PLASTIC_MSG", "PRESCRIBED", "QUASI_STATIC_PERIODS", "SAMPLES", "TOO_DEEP_MSG",
+           "CompressionLaw", "CompressionLoad", "ImpactHistory", "LoadKind", "check_laws", "curve_of", "element_time",
+           "estimate_steps", "flow_load", "impact_estimate", "impact_history", "impact_issues", "imported_law", "is_plastic",
+           "law_of", "laws_of", "load_issues", "load_of", "platen_density", "platen_mass", "require_valid", "resistance",
            "wave_time"]

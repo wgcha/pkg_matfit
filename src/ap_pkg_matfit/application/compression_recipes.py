@@ -387,7 +387,9 @@ class CompressionRecipeLink(RecipeLink):
     @staticmethod
     def _check_load(scope: CompileScope, case: CaseSpec, recipe: CompressionRecipe, asm: CompressionAssembly) -> None:
         """기준값으로 만든 재료와 케이스 하중으로 하중 계획 검사를 한 번 한다(재료 속도 구분·하중 방식은 케이스 시험의 설명서).
-        빠진 재료 값·하중(충격의 질량 포함)과 계획에 함께 쓸 수 없는 시편은 다른 검사가 알리므로 넘어간다."""
+        빠진 재료 값·하중(충격의 질량 포함)과 계획에 함께 쓸 수 없는 시편은 다른 검사가 알리므로 넘어간다.
+        가져온 모델의 소성 대표 재료(`imported_law`)는 Mock만 쓴다: 소성 연결 재료가 하나도 없으면 Mock 프로필에서만 막고, LS-DYNA는
+        연결 재료마다 카드를 써서 대표 재료가 필요 없으므로 탄성만의 등가 재료로 하중 계획을 어림한다(`elastic_ok`)."""
         if scope.package is None or material_names(scope.package) != material_names(recipe.package):
             return
         kind = TEST_KINDS.require(case.test_id)
@@ -398,8 +400,9 @@ class CompressionRecipeLink(RecipeLink):
         if plan == INITIAL and MASS_KEY not in load:
             return                              # 시험 정의 validate가 "질량이 필요합니다"를 알린다
         path = f"cases.{case.case_id}.load"
+        mock = str(scope.profile.solver_ref).startswith("mock")
         try:
-            found = load_issues(asm, laws_of(asm, fields), case_load(case, plan))
+            found = load_issues(asm, laws_of(asm, fields, elastic_ok=not mock), case_load(case, plan))
         except MatfitError as e:
             scope.bad(path, f"케이스 {case.case_id}: {e.message}", e.code)
             return

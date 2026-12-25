@@ -2,7 +2,7 @@
 
 장착면이 아래 평판 윗면(z = 0)에 닿고, 위 평판은 모델 맨 위(z = 높이)에 간극 0으로 놓인다. 평판 한 변은 국소 바깥 상자 큰 쪽의
 PLATEN_SCALE배, 시편 쪽 접촉 면은 원본 바깥 면 전체다. 원본 요소의 절점 순서·파트 연결은 바꾸지 않는다. Mock은 같은 부피·높이의
-원기둥으로 보고 탄성계수는 부피 가중 평균, 항복 응력·접선계수는 부피가 가장 큰 연결 재료의 값을 쓴다.
+원기둥으로 보고 탄성계수는 부피 가중 평균, 항복 응력·접선계수는 소성 값이 있는 연결 재료 중 부피가 가장 큰 재료의 값을 쓴다.
 
 모델은 합성 예시(tests/fixtures/package_models.py "a", 가상 치수), 재료 값은 교과서 예시값이다."""
 from __future__ import annotations
@@ -17,7 +17,9 @@ import pytest
 from ap_pkg_matfit.application.compression_recipes import assembly_of, imported_model, imported_solid, mesh_of_assembly
 from ap_pkg_matfit.application.package_import import derive_spec
 from ap_pkg_matfit.domain import package_import as pi
-from ap_pkg_matfit.domain.compression_case import check_laws, curve_of, imported_law, law_of, load_of
+from ap_pkg_matfit.domain.compression_case import (
+    NO_LINK_MSG, NO_PLASTIC_MSG, check_laws, curve_of, imported_law, law_of, load_issues, load_of,
+)
 from ap_pkg_matfit.domain.compression_mesh import (
     IMPORTED_CHECK_NAMES, IMPORTED_PART_BASE, PART_IDS, SEG_PLATEN_BOTTOM, SEG_PLATEN_TOP, SEG_SPECIMEN_SKIN, min_edge,
 )
@@ -200,15 +202,64 @@ def test_mock_material_is_volume_weighted_e_and_the_largest_link_material(built)
         assert np.array_equal(got, want)                                    # 같은 부피·높이 원기둥의 곡선 그대로
 
 
+def test_plastic_material_is_the_representative_even_when_an_elastic_one_is_larger(built):
+    """부피가 가장 큰 연결 재료가 탄성뿐이고(emc 자리에 탄성 값) 맞출 재료가 작아도(die 자리에 소성 값), σy·Et·ρ·ν는 소성 값이 있는
+    연결 재료에서 고르고 E는 그대로 부피 가중 평균이다. Mock 곡선·하중 검사가 그 재료로 돈다(이전에는 "항복 응력 값이 없습니다")."""
+    asm = built[2]
+    model = asm.imported
+    swapped = {"die": {"ro": 7.4e-9, "pr": 0.35, "e": 4.0e4, "sigy": 30.0, "etan": 300.0},     # 작은 파트 = 소성
+               "emc": {"ro": 2.0e-9, "pr": 0.3, "e": 2.5e4}}                                   # 큰 파트 = 탄성
+    assert model.dominant_material() == "emc" and model.dominant_material(["die"]) == "die"
+    law = imported_law(model, swapped)
+    e = sum(p.volume_mm3 * (swapped[p.material]["e"] if p.material else p.keep_e) for p in model.parts)
+    assert law.e_mpa == pytest.approx(e / model.volume_mm3, rel=1e-12)
+    main = law_of(swapped["die"])
+    assert dataclasses.replace(law, e_mpa=main.e_mpa) == main
+    load = load_of(100.0, 0.05 / 100.0)
+    delta, force = curve_of(asm, law, load)
+    assert force[-1] > 0 and np.all(np.isfinite(force))
+    assert not [i for i in load_issues(asm, law, load) if i.severity == "error"]
+    check_laws(asm, swapped)                                                # 덱 재료 검사: 소성 재료(die)만 본다
+
+
 def test_mock_material_errors_name_the_material(built):
     model = built[2].imported
     with pytest.raises(MatfitError) as e:
-        imported_law(model, {"die": MATERIALS["die"], "emc": {k: v for k, v in MATERIALS["emc"].items() if k != "sigy"}})
-    assert "가져온 모델에서 부피가 가장 큰 재료 emc" in e.value.message and "항복 응력" in e.value.message
+        imported_law(model, {"die": MATERIALS["die"], "emc": {k: v for k, v in MATERIALS["emc"].items() if k != "ro"}})
+    assert "가져온 모델의 재료 emc" in e.value.message and "밀도" in e.value.message
     with pytest.raises(MatfitError) as e:
         imported_law(model, {"die": {"ro": 2.33e-9, "pr": 0.28}, "emc": MATERIALS["emc"]})
     assert "가져온 모델의 재료 die에 탄성계수 값이 없습니다" in e.value.message
     check_laws(built[2], MATERIALS)                                         # 소성 값이 있는 연결 재료만 본다(die는 탄성)
+
+
+def test_no_plastic_link_material_blocks_the_mock_only(built):
+    """소성 값이 있는 연결 재료가 하나도 없으면 Mock 등가 재료를 만들 수 없어 쉬운 말로 막는다. LS-DYNA 하중 검사(`elastic_ok`)는
+    탄성만의 등가 재료(항복 응력 무한대, ρ·ν = 부피가 가장 큰 연결 재료)로 어림한다 — 덱은 연결 재료마다 카드를 쓴다."""
+    asm = built[2]
+    model = asm.imported
+    elastic = {"die": MATERIALS["die"], "emc": {k: v for k, v in MATERIALS["emc"].items() if k not in ("sigy", "etan")}}
+    with pytest.raises(MatfitError) as e:
+        imported_law(model, elastic)
+    assert (e.value.code, e.value.message) == (ErrorCode.INVALID_INPUT, NO_PLASTIC_MSG)
+    law = imported_law(model, elastic, elastic_ok=True)
+    assert math.isinf(law.sigma_y) and (law.rho, law.nu) == (elastic["emc"]["ro"], elastic["emc"]["pr"])
+    assert law.e_mpa == imported_law(model, MATERIALS).e_mpa                # E는 소성 값과 무관하게 부피 가중 평균
+    for load in (load_of(100.0, 0.05 / 100.0), load_of(1000.0, 1e-3, mass=2.0e-3, kind="initial_velocity")):
+        assert not [i for i in load_issues(asm, law, load) if i.severity == "error"]
+    check_laws(asm, elastic)                                                # 덱 재료 검사는 탄성 재료를 보지 않는다
+
+
+def test_all_parts_kept_says_link_a_material(built):
+    """모든 파트를 원본 카드 그대로(keep) 두면 "재료 :"처럼 빈 이름을 적지 않고 재료를 연결하라고 쉬운 말로 알린다."""
+    model = built[2].imported
+    kept = dataclasses.replace(model, parts=tuple(dataclasses.replace(p, material="", keep_e=p.keep_e or 1.0e4)
+                                                  for p in model.parts))
+    for elastic_ok in (False, True):
+        with pytest.raises(MatfitError) as e:
+            imported_law(kept, MATERIALS, elastic_ok=elastic_ok)
+        assert (e.value.code, e.value.message) == (ErrorCode.INVALID_INPUT, NO_LINK_MSG)
+        assert "재료 :" not in e.value.message
 
 
 def test_shape_specimen_payload_has_no_imported_key(built):

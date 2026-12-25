@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -102,11 +103,11 @@ class ImportedModel:
     def volume_mm3(self) -> float:
         return float(sum(abs(float(p.volume_mm3)) for p in self.parts))
 
-    def dominant_material(self) -> str:
-        """연결 재료 중 부피가 가장 큰 재료(같으면 이름 순서 앞). 연결 파트가 없으면 빈 글."""
+    def dominant_material(self, among: Collection[str] | None = None) -> str:
+        """연결 재료(`among`을 주면 그 가운데) 중 부피가 가장 큰 재료(같으면 이름 순서 앞). 그런 연결 파트가 없으면 빈 글."""
         vol: dict[str, float] = {}
         for p in self.parts:
-            if p.material:
+            if p.material and (among is None or p.material in among):
                 vol[p.material] = vol.get(p.material, 0.0) + abs(float(p.volume_mm3))
         return max(sorted(vol), key=lambda m: vol[m]) if vol else ""
 

@@ -22,8 +22,10 @@ from ap_pkg_matfit.application import package_import as app_import
 from ap_pkg_matfit.application.evaluations import ModelBuilder
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.ports import ExecutionProfile, SimulationCase
-from ap_pkg_matfit.application.recipe_links import link_for
+from ap_pkg_matfit.application.compression_recipes import COMPRESSION_LINK
+from ap_pkg_matfit.application.recipe_links import CompileScope, link_for
 from ap_pkg_matfit.application.rig_recipes import base_card_context
+from ap_pkg_matfit.domain.compression_case import NO_PLASTIC_MSG, is_plastic
 from ap_pkg_matfit.domain.compression_mesh import IMPORTED_CHECK_NAMES, SEG_PLATEN_BOTTOM
 from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -35,6 +37,7 @@ from ap_pkg_matfit.domain.test_kinds import COMPRESSION_IMPACT, COMPRESSION_STAT
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.provider import LsDynaProvider
 from ap_pkg_matfit.infrastructure.solvers.mock import mock_response, payload_curves
+from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
 from tests.fixtures.agent_host import make_host
 from tests.fixtures.compression import CompressionProject, compression_registered, make_compression_project
 from tests.fixtures.make_project import submit_and_run
@@ -124,17 +127,15 @@ def _add_truth_dataset(e: SimpleNamespace, case_id: str) -> None:
     e.ps.apply_auto_end_time(case_id)
 
 
-@pytest.fixture(scope="module")
-def template(tmp_path_factory):  # noqa: ANN001, ANN201
-    """가져온 PKG `pkg_imp`(합성 모델 a, die·emc 연결), 방법 `comp_imp`(대상 pkg_imp, 확정), 준정적 케이스 `imp_s`·충격 케이스
+def _make_template(base: Path, links: dict[int, str]) -> Path:
+    """가져온 PKG `pkg_imp`(합성 모델 a, `links` 연결), 방법 `comp_imp`(대상 pkg_imp, 확정), 준정적 케이스 `imp_s`·충격 케이스
     `imp_i`(질량 2 kg)에 참값 Mock 곡선을 붙인 프로젝트. 처음 값은 참값의 1.1배, 탐색 범위는 0.8 ~ 1.2배."""
-    base = tmp_path_factory.mktemp("compression_imported_tpl")
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("APPDATA", str(base / "_appdata"))
         mp.setenv("AP_PKG_MATFIT_SETTINGS", str(base / "_appdata" / "settings.json"))
         fx, app = make_compression_project(base, confirm=False, datasets=False, specimens=())
         pkg = app.packages.import_package(synthetic_package_bytes("a"), PKG, name="synthetic_a.k")
-        app.packages.set_links(PKG, [PartLink(p.pid, "link", LINKS[p.pid]) if p.pid in LINKS else PartLink(p.pid, "keep", "")
+        app.packages.set_links(PKG, [PartLink(p.pid, "link", links[p.pid]) if p.pid in links else PartLink(p.pid, "keep", "")
                                      for p in pkg.imported.parts])
         e = _open(fx.root)
         e.ps.update_baseline({**BASE, **{k: 1.1 * v for k, v in TRUTH.items()}})
@@ -154,6 +155,11 @@ def template(tmp_path_factory):  # noqa: ANN001, ANN201
         for cid in CASES:
             _add_truth_dataset(e, cid)
     return fx.root
+
+
+@pytest.fixture(scope="module")
+def template(tmp_path_factory):  # noqa: ANN001, ANN201
+    return _make_template(tmp_path_factory.mktemp("compression_imported_tpl"), LINKS)
 
 
 @pytest.fixture
@@ -251,6 +257,68 @@ def test_virtual_run_goes_through_with_the_mock(env, name, test, case, objective
     assert {p["material"] for p in imported["parts"]} == {"", "die", "emc"}
     results = sorted((env.root / "runs" / rid / "jobs").glob("*/attempt-*/result.json"))
     assert len(results) == len(decks)
+
+
+# ---------------------------------------------------------------- 소성 대표 재료(계약 §7 끝)
+
+SWAPPED = {31: "emc", 32: "die"}      # 부피가 가장 큰 몰드 파트에 탄성 재료(die), 작은 다이 파트에 맞출 소성 재료(emc)
+
+
+def _fields(values) -> dict[str, dict[str, float]]:  # noqa: ANN001
+    """기준값 + `values`로 푼 {재료: 카드 필드}(준정적). 컴파일러의 `material_fields`와 같은 모양."""
+    state = PlasticErosion().resolve(ParameterSet.of({**BASE, **values}), MODES, "static")
+    return {m.material: dict(m.fields) for m in state.materials}
+
+
+def _load_check(e: SimpleNamespace, case_id: str, fields, solver: str) -> tuple[list, list]:  # noqa: ANN001
+    """케이스 하나의 하중 계획 검사(`_check_load`)를 프로필 `solver`로 돌려 (오류, 경고)를 돌려준다."""
+    case, recipe, built = _built(e, case_id)
+    bad, warn = [], []
+    scope = CompileScope(None, e.ps.load().package(PKG), None, ExecutionProfile("p", solver), "recipe",  # type: ignore[arg-type]
+                         lambda path, msg, code=None: bad.append((path, msg)), lambda path, msg: warn.append((path, msg)),
+                         lambda _rate: fields)
+    COMPRESSION_LINK._check_load(scope, case, recipe, built.geometry.compression)  # noqa: SLF001 - 검사 하나만
+    return bad, warn
+
+
+def test_elastic_largest_link_material_compiles_runs_and_writes_the_deck(tmp_path_factory, tmp_path, monkeypatch):
+    """부피가 가장 큰 연결 재료가 탄성뿐이어도(몰드 = die, σy 없음) 맞출 소성 재료(emc)가 대표 재료가 되어 컴파일·Mock 실행이
+    끝까지 가고, LS-DYNA 덱은 연결 재료마다 카드를 쓴다(대표 재료와 무관). 이전에는 "항복 응력 값이 없습니다"로 컴파일이 막혔다."""
+    root = _make_template(tmp_path_factory.mktemp("compression_imported_swapped"), SWAPPED)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "_appdata"))
+    monkeypatch.setenv("AP_PKG_MATFIT_SETTINGS", str(tmp_path / "_appdata" / "settings.json"))
+    e = _open(root)
+    model = e.svc.generate_combo(METHOD, PKG).assembly.imported
+    assert model.dominant_material() == "die" and model.dominant_material(["emc"]) == "emc"
+    assert _load_check(e, "imp_s", _fields(TRUTH), "mock@1")[0] == []
+    rel = _recipe(e.root, "imp_swapped", STATIC, "imp_s", "compression_curve_v1", "compression_qualification_v1",
+                  "compression")
+    rid = submit_and_run(e.app, rel)
+    assert e.app.run_service.status(rid).status == RunStatus.SUCCEEDED
+    comps = LsDynaProvider(e.app.project_files, _Clock()).components(
+        ExecutionProfile("p", "lsdyna@1", solver_command=("ls-dyna",), solver_mode="smp"))
+    sc = _simulation(e, "imp_s", TRUTH, "lsdyna@1")
+    deck = comps.deck_builder.build(sc, sc.setup.output_request, WorkspaceRef("runs/r1/jobs/imp_s/attempt-0001"))
+    parts = _part_rows(e.app.project_files.read_bytes(deck.includes[0].path).decode("utf-8"))
+    assert parts["EMC_MOLD"][2] == 1 and parts["AP_DIE"][2] == 2                  # 연결 재료 = material.k의 MID
+
+
+def test_no_plastic_link_material_blocks_only_the_mock(env):
+    """소성 값이 있는 연결 재료가 하나도 없으면 Mock 프로필의 컴파일은 쉬운 말로 막고(Mock 실행도 같은 글), LS-DYNA 프로필은
+    막지 않는다(탄성만으로 하중 계획을 어림, 덱은 연결 재료마다 카드)."""
+    elastic = _fields({})
+    assert not any(is_plastic(f) for f in elastic.values())
+    bad, _warn = _load_check(env, "imp_s", elastic, "mock@1")
+    assert bad == [("cases.imp_s.load", f"케이스 imp_s: {NO_PLASTIC_MSG}")]
+    for cid in CASES:
+        assert _load_check(env, cid, elastic, "lsdyna@1")[0] == []
+    with pytest.raises(MatfitError) as e:
+        mock_response(_simulation(env, "imp_s", {}))
+    assert (e.value.code, e.value.message) == (ErrorCode.INVALID_INPUT, NO_PLASTIC_MSG)
+    comps = LsDynaProvider(env.app.project_files, _Clock()).components(
+        ExecutionProfile("p", "lsdyna@1", solver_command=("ls-dyna",), solver_mode="smp"))
+    sc = _simulation(env, "imp_s", {}, "lsdyna@1")
+    comps.deck_builder.build(sc, sc.setup.output_request, WorkspaceRef("runs/r1/jobs/imp_s/attempt-0001"))
 
 
 # ---------------------------------------------------------------- 요소 수 한도
