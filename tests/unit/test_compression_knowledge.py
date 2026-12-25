@@ -9,7 +9,7 @@ import pytest
 
 from ap_pkg_matfit.application.fit_advisor import FitAdvisor
 
-from ap_pkg_matfit.domain.hardening import RATE_KEYS, rate_factor
+from ap_pkg_matfit.domain.hardening import RATE_KEYS, RATE_WHERE, rate_factor
 from ap_pkg_matfit.domain.knowledge import catalog as C
 from ap_pkg_matfit.domain.knowledge import matching as M
 from ap_pkg_matfit.domain.knowledge import proposal as P
@@ -128,6 +128,7 @@ def test_plastic_specimen_gets_yield_and_hardening_but_not_the_rate_term(fid, wa
     assert {"rho", "nu", "static_e"} <= set(got)
     note = next(n for n in p.notes if n.startswith("속도 항 참고값"))
     assert all(f"{k} {CAT.family(fid).param(k).typical:g}" in note for k in RATE_KEYS)
+    assert note.endswith(f"{RATE_WHERE}에 시작값으로 넣으세요")              # 넣을 실제 칸을 가리킨다(QA 3)
     bounds = {b.param: (b.lower, b.upper) for b in p.bounds}
     assert bounds["sigma_y"] == CAT.family(fid).param("sigma_y").range and not set(RATE_KEYS) & set(bounds)
 
