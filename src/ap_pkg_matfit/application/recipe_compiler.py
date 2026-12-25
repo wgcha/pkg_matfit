@@ -248,6 +248,18 @@ def _slow_base(recipe: RecipeSpec, stage: StageSpec) -> bool:
     return any(st.test == stage.test and stage.lock_from == f"{st.id}.{dict(st.outputs).get('lock')}" for st in recipe.stages)
 
 
+def _table_rates(recipe: RecipeSpec) -> dict[str, str]:
+    """이 시험의 느린 단계를 바탕으로 속도 항을 찾는 계획에서, 찾을 수 없어(`TestKind.slow_base_unseen`) 어느 단계도 찾지 않는 속도 값과 그
+    까닭. 재료 표에 값이 있으면 확인되지 않은 채 카드에 들어간다."""
+    searched, out = {k for st in recipe.stages for k in st.material_keys}, {}
+    for st in recipe.stages:
+        kind = TEST_KINDS.get(st.test)
+        if kind is not None and kind.slow_base_unseen and _slow_base(recipe, st):
+            own = {f"{m}.{name}" for m in dict.fromkeys(k.partition(".")[0] for k in st.material_keys) for name in kind.slow_base_unseen}
+            out.update({k: kind.slow_base_reason for k in sorted(own - searched)})
+    return out
+
+
 def _unlocked_static(stage: StageSpec, lock_keys: Sequence[str], baseline: ParameterSet) -> str:
     """듀폰 지그의 속도 단계가 받는 확정값에 이 시험의 정적 값(노멀 T0·G1C, 전단 S0·G2C)이 빠져 있으면 알리는 글, 다 있으면 "".
     빠진 값은 맞추지 않은 재료 표의 값으로 굳어, 찾는 고속 값이 그 차이를 메운다(DCB만 맞춘 정적 단계를 전단이 받을 때 등)."""
@@ -411,6 +423,10 @@ class RecipeCompiler:
                 why = f"{', '.join(k.label for k in one)} 시험은 속도 항 없이 맞추므로" if len(one) < len(kinds) else "한 속도 카드라서"
                 warn("baseline", f"{why} 재료 표의 속도 값({', '.join(given)})은 쓰지 않습니다")
             base = ParameterSet(tuple((k, v) for k, v in base.values if k not in gone))
+        for key, why in _table_rates(recipe).items():
+            if value := base.as_dict().get(key):
+                warn("baseline", f"{key}는 찾지 않고 재료 표의 값 {value:g}로 고정되어 카드에 남습니다 — {why}. 이 값을 확인하지 않았으면 재료 "
+                                 "표에서 지우세요")
         if fixed := self._fixed_rate_pairs(recipe, set(base.as_dict())):
             for key, (value, label) in fixed.items():
                 warn("baseline", f"{key}는 찾지 않고 참고값표 {label}의 추정값 {value:g}로 고정합니다(재료 값이 없어서) — 재료 값에 넣으면 "

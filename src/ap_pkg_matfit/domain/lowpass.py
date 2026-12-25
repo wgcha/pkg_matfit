@@ -14,6 +14,11 @@ STEPS = 20                         # 창의 표준편차를 나누는 최소 점
 REACH = 5.0                        # 창을 자르는 폭(표준편차의 배수)
 
 
+def window_s(cutoff_hz: float) -> float:
+    """거르는 창의 폭(높이와 넓이가 같은 사각 창). 이보다 짧은 하중은 거르면 모양이 남지 않는다."""
+    return math.sqrt(2.0 * math.pi) * HALF_POWER / cutoff_hz
+
+
 def lowpass(time: np.ndarray, force: np.ndarray, cutoff_hz: float) -> np.ndarray:
     """`cutoff_hz` 위의 떨림을 지운 하중(같은 시각). `time`은 늘어나기만 하면 되고 간격이 고르지 않아도 된다."""
     width = HALF_POWER / cutoff_hz
@@ -27,4 +32,4 @@ def lowpass(time: np.ndarray, force: np.ndarray, cutoff_hz: float) -> np.ndarray
     return np.interp(time, even, smooth)
 
 
-__all__ = ["lowpass"]
+__all__ = ["lowpass", "window_s"]

@@ -236,6 +236,12 @@ def _impact_record(case: CaseSpec) -> bool:
     return kind is not None and kind.impact_record
 
 
+def _lowpass_hz(case: CaseSpec) -> float:
+    """이 시험이 데이터를 거른 뒤 견주는 주파수(0 = 거르지 않음)."""
+    kind = TEST_KINDS.get(case.test_id)
+    return 0.0 if kind is None else kind.lowpass_hz
+
+
 def _load_fixed(case: CaseSpec) -> bool:
     """데이터를 넣어도 다시 계산할 하중 칸이 없는 케이스인가(종료 시간을 직접 정했고 속도를 데이터에서 정하지 않는 시험)."""
     link = link_for(case)
@@ -598,7 +604,7 @@ class ProjectService:
             curve = self._importer.read(ref, replace(mapping, replicate_id=rep))
             if _impact_record(case) and curve.x_kind == AxisKind.TIME:
                 curve = first_impact(curve)
-                self._note_record(curve, Path(src), len(sources))
+                self._note_record(curve, Path(src), len(sources), case)
             curves.append(curve)
         qc = None
         if qc_group is not None:
@@ -609,10 +615,10 @@ class ProjectService:
             self._fit_load(case_id)
         return obs
 
-    def _note_record(self, curve: CurveSeries, source: Path, files: int) -> None:
+    def _note_record(self, curve: CurveSeries, source: Path, files: int, case: CaseSpec) -> None:
         """충격 기록에서 사용자가 고쳐야 할 것을 `last_data_notes`에 더한다(파일이 여럿이면 파일 이름과 함께)."""
         name = f"{source.name}: " if files > 1 else ""
-        self.last_data_notes += tuple(name + n for n in record_notes(curve.x, curve.y))
+        self.last_data_notes += tuple(name + n for n in record_notes(curve.x, curve.y, _lowpass_hz(case)))
 
     def _fit_load(self, case_id: str) -> None:
         """등록한 데이터에 하중(종료 시간·속도)을 맞춘다. 못 맞추면(판 재료 값·확정 전 등) 하중은 예전 값 그대로 두고 이유를
@@ -1516,15 +1522,15 @@ class ProjectService:
 
     def preview_table(self, source: Path, mapping: curve_table.TableMapping | None = None,
                       case_id: str | None = None) -> curve_table.TablePreview:
-        prefer, impact = "displacement", False
+        prefer, impact, hz = "displacement", False, 0.0
         if case_id is not None:
             case = self.load().case(case_id)
             if case is None:
                 raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
             k = TEST_KINDS.match(case.test_id)
             if k is not None:
-                prefer, impact = k.x_axis, k.impact_record
-        return curve_table.preview(Path(source).read_bytes(), mapping, prefer, impact)
+                prefer, impact, hz = k.x_axis, k.impact_record, k.lowpass_hz
+        return curve_table.preview(Path(source).read_bytes(), mapping, prefer, impact, hz)
 
     def import_table(self, sources: Sequence[Path], mapping: curve_table.TableMapping, case_id: str,
                      end_indices: Sequence[int | None] = (), band: BandSpec = BandSpec(),
@@ -1556,7 +1562,7 @@ class ProjectService:
             # 이름(r01…)은 append면 아래서 다시 붙인다
             curve, trim = curve_table.build_curve(data, mapping, end, sha, f"r{i + 1:02d}", sniff, impact)
             if impact and curve.x_kind == AxisKind.TIME:
-                self._note_record(curve, Path(src), len(sources))
+                self._note_record(curve, Path(src), len(sources), case)
             ref = self._files.write_bytes_atomic(f"inputs/raw/in-{sha[:12]}/{Path(src).name}", data,
                                                  kind="raw_curve")
             raw_refs.append(ref)

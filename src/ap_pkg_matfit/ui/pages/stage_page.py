@@ -23,7 +23,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QSpinBox, QSplitter, QTableWidgetItem, QWidget)
 
-from ap_pkg_matfit.application.dupont_fit import dupont_fit_for, speed_note
+from ap_pkg_matfit.application.dupont_fit import clear_curves, dupont_fit_for, speed_note
 from ap_pkg_matfit.application.fit_advisor import advisor_for
 from ap_pkg_matfit.application.plan_builder import fit_cases, new_plan_path, plan_head, plan_id, plan_target
 from ap_pkg_matfit.application.recipe_combos import specimen_package
@@ -263,7 +263,7 @@ class StagePage(QWidget):
             m = self._app.project_service.load()
         except Exception:  # noqa: BLE001
             return ()
-        return fit_cases(m, test, self._source_of(), lock_from=lock_from)
+        return fit_cases(m, test, self._source_of(), lock_from=lock_from, clear=clear_curves(self._app.project_service))
 
     def _source_of(self):  # noqa: ANN202 - ScatterService.source_of | None
         return getattr(getattr(self._app, "scatter", None), "source_of", None)

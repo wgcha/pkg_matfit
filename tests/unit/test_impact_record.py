@@ -78,6 +78,21 @@ def test_a_wrong_time_unit_is_said_before_anything_else(times, word):
     assert f"너무 {word}" in note and "시간 단위를 확인하세요" in note
 
 
+def test_a_record_that_is_filtered_is_checked_against_the_filter():
+    """거른 뒤 견주는 시험: 거르는 창보다 짧은 기록을 알리고, 거른 하중이 맞는 점 간격 5 µs는 고치라고 하지 않는다. 거르지 않는 시험은 그대로다."""
+    t, y = record(5100, noise=0.0)
+    short = t <= 5.017e-3 + 1.5e-5
+    (note,) = record_notes(t[short], y[short], 5000.0)
+    assert "16.3 µs뿐이라" in note and "5 kHz" in note and "너무 짧습니다" in note and "떨어질 때까지" in note
+    assert not any("너무 짧습니다" in n for n in record_notes(t[short], y[short]))
+    t, y = record(1200, dt=5.0e-6, noise=0.0)
+    end = first_impact_end(t, y)
+    plain = record_notes(t[:end + 1], y[:end + 1])
+    assert record_notes(t[:end + 1], y[:end + 1], 5000.0) == tuple(n for n in plain if "점 간격이 5 µs라" not in n)
+    t, y = record(600, dt=2.0e-5)
+    assert "점 간격이 20 µs라" in record_notes(t, y, 5000.0)[0]
+
+
 def test_a_wrong_sign_is_said_first():
     t, y = record()
     (note,) = record_notes(t, -y)

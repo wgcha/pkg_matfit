@@ -68,6 +68,7 @@ class TestKind:
     data_note: str = ""                               # 3번 데이터 등록 자리의 한 줄 안내(빈 글 = 안내 없음)
     rate_by_stage: bool = False                       # 앞 단계 확정값이 없는 피팅 단계는 "static"으로 푼다(stage_rate)
     impact_record: bool = False                       # 데이터를 등록할 때 충격 기록으로 정리하고 검사한다(`domain/impact_record`), 점은 줄이지 않는다
+    lowpass_hz: float = 0.0                           # 목적함수가 데이터를 거르는 주파수(0 = 거르지 않음). 충격 기록을 검사할 때 쓴다
     unseen_keys: tuple[str, ...] = ()                 # 이 시험의 곡선에 나타나지 않아 찾을 수 없는 재료 값(후보로 고르면 컴파일 오류)
     unseen_reason: str = ""                           # 그 까닭과 고치는 방법(사용자 글)
     rate_params: tuple[str, ...] = ()                 # rate_by_stage: 속도에 따른 변화를 적는 재료 값. 한 속도 카드는 이 값을 쓰지 않는다
@@ -293,7 +294,7 @@ TAPE_SHEAR = replace(
     jig_kind="tape_shear", default_jig="jig.dupont.shear@1", input_panel="tape_shear", recipe_link="tape_shear",
     load_defaults=(("end_time", 1.0e-3), ("mass", 2.0e-4), ("velocity", 2000.0)), curve_label="테이프 전단 F–t",
     fit_keys=(("coh_s0", "coh_g2c", "coh_s1", "coh_g2c_inf"), ()),
-    objective="tape_shear_v1", gate_profile="tape_shear_qualification_v1",
+    objective="tape_shear_v1", gate_profile="tape_shear_qualification_v1", lowpass_hz=5000.0,
     unseen_keys=("coh_t0", "coh_g1c", "coh_t1", "coh_g1c_inf"),
     unseen_reason="테이프를 옆으로 미는 시험이라 수직 값은 찾을 수 없습니다 — 후보에서 빼세요",
     speed_values=("전단 강도와 파괴 에너지 II", "속도에 따른 전단 강도·파괴 에너지 II"),

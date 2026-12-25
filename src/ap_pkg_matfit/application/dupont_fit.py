@@ -228,6 +228,27 @@ def _estimated(kind: str, case: ImpactCase | ShearCase, law: ModeLaw, curve: tup
     return estimate(case, law, t, f, keys, how=SIDES[kind].reading)
 
 
+_CLEAR: dict[tuple[object, ...], bool] = {}                 # (데이터셋, 하중) → `reads_both`. 데이터셋 ID는 내용의 해시다
+
+
+def clear_curves(projects: ProjectService) -> Callable[[str], bool]:
+    """케이스의 곡선 하나로 한 속도 카드의 두 값을 모두 정할 수 있는가(`speed_plan.default_speed`의 `clear`). 화면이 자주 부르므로 추정하지
+    않고 곡선의 모양만 본다(`dupont_shear_case.reads_both`). 전단 케이스만 보고 다른 시험은 늘 거짓이라, 그 처음 속도는 가장 빠른 것이다."""
+    def clear(case_id: str) -> bool:
+        case = projects.load().case(case_id)
+        if case is None or case.test_id != TAPE_SHEAR.test_id or case.dataset_id is None:
+            return False
+        load = dict(case.load)
+        at = load.get("velocity", 0.0), load.get("mass", 0.0), load.get("end_time", 0.0)
+        if (key := (case.dataset_id, *at)) not in _CLEAR:
+            try:
+                _CLEAR[key] = min(at) > 0 and dupont_shear_case.reads_both(*case_curve(projects, case, AxisKind.TIME, "하중–시간"), *at)
+            except (MatfitError, ValueError, OSError):       # 읽지 못하는 데이터는 그 케이스를 쓸 때 알린다
+                return False
+        return _CLEAR[key]
+    return clear
+
+
 def _filled(case: FrameCase) -> ModeLaw:
     """추정에 넣는 법칙: 비어 있는 기준 속도는 제안할 값으로, 정적 값을 맞출 때는 그 자리만 채운다."""
     law = case.law
@@ -344,8 +365,9 @@ class DupontFit:
         return tuple(self._fit_case(env, c, values)
                      for c in ready_cases(env, self.side.link, package, self.side.test.model_tab_label, "하중–시간"))
 
-    def fit_cases(self, case_ids: Sequence[str]) -> tuple[FrameCase, ...]:
-        """저장된 재료 값으로 추정에 넣을 케이스(에이전트). 창처럼 피팅 역할만 쓰고, 확정·데이터가 없는 케이스는 뺀다."""
+    def fit_cases(self, case_ids: Sequence[str], lost: dict[str, str] | None = None) -> tuple[FrameCase, ...]:
+        """저장된 재료 값으로 추정에 넣을 케이스(에이전트). 창처럼 피팅 역할만 쓰고, 확정·데이터가 없는 케이스는 뺀다(`lost`를 주면 뺀
+        케이스와 까닭을 넣는다)."""
         env = self._links.env()
         base, out = env.project.baseline.as_dict(), []
         for cid in dict.fromkeys(case_ids):
@@ -354,8 +376,9 @@ class DupontFit:
                 continue
             try:
                 out.append(self._fit_case(env, case, base))
-            except MatfitError:
-                continue
+            except MatfitError as e:
+                if lost is not None:
+                    lost[cid] = e.message
         return tuple(out)
 
     def _fit_case(self, env: Any, case: CaseSpec, values: Mapping[str, float]) -> FrameCase:
@@ -374,7 +397,7 @@ class DupontFit:
         따른다(`speed_plan.first_choice`)."""
         m, own, test = self._projects.load(), {c.case_id for c in cases}, self.side.test.test_id
         choices = speed_choices(replace(m, cases=tuple(c for c in m.cases if c.test_id != test or c.case_id in own)), test)
-        return choices, first_choice(choices, saved_stages(self._projects.recipe_texts()), m, test)
+        return choices, first_choice(choices, saved_stages(self._projects.recipe_texts()), m, test, clear=clear_curves(self._projects))
 
     def estimate_for(self, choice: SpeedChoice, cases: Sequence[FrameCase], stopped: Callable[[], bool] = lambda: False
                      ) -> TapeEstimate:
@@ -386,14 +409,14 @@ class DupontFit:
 
     def estimate_keys(self, keys: Iterable[str], cases: Sequence[FrameCase]) -> TapeEstimate:
         """이 변수들(`<재료>.<이름>`)의 시작값. 정적 값만 물으면 창의 한 속도 카드와 같은 값(고를 속도가 여럿이면 창이 처음 고르는 것, 그것이
-        속도 항까지면 가장 빠른 속도), 고속 값도 물으면 창의 속도 항까지와 같은 값이다(창이 막은 때는 그 까닭을 메모에)."""
+        속도 항까지면 `default_speed`의 속도), 고속 값도 물으면 창의 속도 항까지와 같은 값이다(창이 막은 때는 그 까닭을 메모에)."""
         names, params = {k.partition(".")[2] for k in keys}, self.side.params
         choices, first = self.speed_choices(cases)
         if not names & {params[n] for n in STATIC} or names & {params[n] for n in RATED}:
             found = self.estimate_for(choices[-1], cases)
             return found if choices[-1].enabled else replace(found, notes=(*found.notes, f"고속 값: {choices[-1].reason}"))
         if first.group is None:
-            fastest = default_speed([c.group for c in choices if c.group is not None])
+            fastest = default_speed([c.group for c in choices if c.group is not None], clear_curves(self._projects))
             first = next(c for c in choices if c.group == fastest)
         return self.estimate_for(first, cases)
 
@@ -651,5 +674,5 @@ def dupont_fit_for(app: Any, test_id: str = TAPE_IMPACT.test_id) -> DupontFit | 
 
 
 __all__ = ["BARELY", "EMPTY", "INTACT", "OVERWRITES", "NORMAL", "REFERENCE_RATE", "ROUGH", "SHEAR", "SIDES", "DupontFit", "FitSide", "FrameCase",
-           "ShearFit", "base_rates", "dupont_fit_for", "empty_value_text", "frame_case", "frame_side", "is_rated", "solver_values", "speed_note",
+           "ShearFit", "base_rates", "clear_curves", "dupont_fit_for", "empty_value_text", "frame_case", "frame_side", "is_rated", "solver_values", "speed_note",
            "speed_text"]

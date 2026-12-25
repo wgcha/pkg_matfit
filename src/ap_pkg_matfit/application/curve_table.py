@@ -300,8 +300,9 @@ def build_curve(data: bytes, mapping: TableMapping, end_index: int | None, sourc
 
 
 def preview(data: bytes, mapping: TableMapping | None = None, prefer_x: str = "displacement",
-            impact: bool = False) -> TablePreview:
-    """`impact` = 충격 기록(`TestKind.impact_record`): 첫 충격이 끝난 곳을 끝점으로 추천하고, 고칠 것이 있으면 경고 `Issue`로 알린다."""
+            impact: bool = False, lowpass_hz: float = 0.0) -> TablePreview:
+    """`impact` = 충격 기록(`TestKind.impact_record`): 첫 충격이 끝난 곳을 끝점으로 추천하고, 고칠 것이 있으면 경고 `Issue`로 알린다.
+    `lowpass_hz` = 그 시험이 데이터를 거르는 주파수(`TestKind.lowpass_hz`)."""
     sniff = sniff_table(data)
     issues: list[Issue] = []
     used = mapping
@@ -328,7 +329,7 @@ def preview(data: bytes, mapping: TableMapping | None = None, prefer_x: str = "d
             failed, fidx = (None, None) if impact and kind == AxisKind.TIME else detect_failure(c, FailureRule())
             trim = TrimInfo(int(x.size), rec, rec, fidx, failed)
             if impact and kind == AxisKind.TIME:
-                issues.extend(Issue(ErrorCode.INVALID_INPUT, "데이터", n, "warning") for n in record_notes(c.x, c.y))
+                issues.extend(Issue(ErrorCode.INVALID_INPUT, "데이터", n, "warning") for n in record_notes(c.x, c.y, lowpass_hz))
         except MatfitError as e:
             issues.extend(e.issues or (Issue(e.code, "table", e.message),))
     else:

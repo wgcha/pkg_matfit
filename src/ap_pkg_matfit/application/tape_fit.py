@@ -354,8 +354,9 @@ class TapeFit:
         env = self._links.env()
         return tuple(self._fit_case(env, c, values) for c in ready_cases(env, TAPE_LINK, package, "테이프 정적", "하중–변위"))
 
-    def fit_cases(self, case_ids: Sequence[str]) -> tuple[FitCase, ...]:
-        """저장된 재료 값으로 추정에 넣을 케이스(에이전트). 창처럼 피팅 역할만 쓰고, 확정·데이터가 없는 케이스는 뺀다."""
+    def fit_cases(self, case_ids: Sequence[str], lost: dict[str, str] | None = None) -> tuple[FitCase, ...]:
+        """저장된 재료 값으로 추정에 넣을 케이스(에이전트). 창처럼 피팅 역할만 쓰고, 확정·데이터가 없는 케이스는 뺀다(`lost`를 주면 뺀
+        케이스와 까닭을 넣는다)."""
         env = self._links.env()
         base, out = env.project.baseline.as_dict(), []
         for cid in dict.fromkeys(case_ids):
@@ -364,8 +365,9 @@ class TapeFit:
                 continue
             try:
                 out.append(self._fit_case(env, case, base))
-            except MatfitError:
-                continue
+            except MatfitError as e:
+                if lost is not None:
+                    lost[cid] = e.message
         return tuple(out)
 
     def _fit_case(self, env: Any, case: CaseSpec, values: Mapping[str, float]) -> FitCase:
