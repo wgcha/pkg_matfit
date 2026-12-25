@@ -130,7 +130,7 @@ def default_shear_spec() -> DupontSpec: ...      # §2의 값
 - `tape_fit`에 이름 짝 `PARAM_OF["shear"]`(노멀의 네 이름 → 모드 II 네 값)을 두고 `_KINDS_OF_KEY`·`LABELS`에 그 값과 `coh_edot_s`·`coh_edot_g2`를 더한다.
 
 ## 7. 피팅과 한 계획
-**시험 설명서** `TAPE_SHEAR`: `TAPE_IMPACT`와 다른 칸만 — 이름 "테이프 고속 전단", `fit_keys` = 모드 II 네 값, `speed_values = ("전단 강도와 파괴 에너지 II", "속도에 따른 전단 강도·파괴 에너지 II")`, `load_defaults` 2,000 mm/s·2.0e-4 t·1.0e-3 s, `unseen_keys` = `coh_t0`·`coh_g1c`·`coh_t1`·`coh_g1c_inf`("테이프를 옆으로 미는 시험이라 수직 값은 찾을 수 없습니다 — 후보에서 빼세요").
+**시험 설명서** `TAPE_SHEAR`: `TAPE_IMPACT`와 다른 칸만 — 이름 "테이프 고속 전단", `fit_keys` = 모드 II 네 값, `speed_values = ("전단 강도와 파괴 에너지 II", "속도에 따른 전단 강도·파괴 에너지 II")`, `load_defaults` 2,000 mm/s·2.0e-4 t·1.0e-3 s, `unseen_keys` = `coh_t0`·`coh_g1c`·`coh_t1`·`coh_g1c_inf`("테이프를 옆으로 미는 시험이라 수직 값은 찾을 수 없습니다 — 후보에서 빼세요"), `curve_label` = "테이프 전단 F–t"(실행 순서 그림에서 노멀 단계와 구별), `slow_base_unseen` = `coh_s1`과 그 까닭 `slow_base_reason`(아래 "저속 케이스의 한계").
 
 **목적함수** `tape_shear_v1` = `tape_impact_v1`에서 `loading_slope`를 빼고 `lowpass_hz: 5000`(`ObjectiveSpec`의 새 칸, 0 = 거르지 않음)을 더한 것. 하중 기울기는 닿은 순간부터 시작하는 데이터에서 거른 곡선의 첫 값이 이미 커서 구할 수 없다(무게도 0이었다). `objectives.evaluate`가 자른 뒤, 지표와 R²을 구하기 전에 거른다. 근거[모]: 지그가 같아도 센서 대역이 20 kHz면(감쇠 0.5 ~ 5 %) S0이 0.52 ~ 0.66배, 거르면 1·2 m/s에서 0.96 ~ 0.99배, 3 m/s에서 0.88배다. 대역 10 kHz면 0.27 ~ 0.38배, 거르면 0.96 / 0.89 / 0.62배다(1 / 2 / 3 m/s). 지표 이름은 "최대 충격력(5 kHz로 거른 값)", 그래프는 원래 곡선이다. 합격 기준은 노멀과 같다(`tape_shear_qualification_v1`).
 
@@ -152,14 +152,14 @@ def default_shear_spec() -> DupontSpec: ...      # §2의 값
 
 **속도 수준**: 1 → 3 m/s에서 테이프 속도는 1.9배[모], 강도는 3.5 %만 변한다[식]. S1이 필요하면 정적 ENF를 바탕으로 쓴다.
 
-**저속 케이스의 한계**: 0.5 m/s에서도 테이프 속도는 약 6,000 /s다[모]. 바탕으로 쓰면 28 §9.1대로 그 속도가 기준 속도가 되고, "정적 값"은 "약 6,000 /s 이하에서 같다고 본 값"이다. [초기값 추정] 메모에 한 줄로 적는다.
+**저속 케이스의 한계**: 0.5 m/s에서도 테이프 속도는 약 6,000 /s다[모]. 바탕으로 쓰면 28 §9.1대로 그 속도가 기준 속도가 되고, "정적 값"은 "약 6,000 /s 이하에서 같다고 본 값"이다. [초기값 추정] 메모에 한 줄로 적는다. 그 바탕에서는 `coh_s1`도 찾을 수 없다. 템플릿에서 켜 두면 강도 기울기가 범위 끝까지 튀어 합격하지 못했다[모]. 그래서 "속도 항까지"의 바탕이 이 시험의 느린 단계이면 `slow_base_unseen`의 값을 처음 고른 변수에서 빼고, 고르기 아래 줄에 "속도에 따른 전단 강도는 … ENF 정적 시험을 더하세요"를 보인다(`speed_plan._with_rates`·`choice_note`). 사용자가 직접 고르면 막지 않고 계획 검사가 같은 까닭을 경고한다(`recipe_compiler`). 바탕이 ENF 정적 단계이면 네 값이 그대로 후보다.
 
 ## 8. 화면·도구·템플릿
 - **탭** 2. 모델 › "테이프 고속 전단". `TapeShearPanel(TapeImpactPanel)`·`TapeShearEditor(TapeImpactEditor)`는 칸 표와 도식만 다르다. 노멀에서 팁의 재질·위치 b, 받침의 위치 b, 지그 판의 고정 방법을 빼고 받침 길이를 "깊이"로 부른다. 도식은 앞 모습과 옆 단면에 지그 위로 나온 높이·아래 여유·치우침을 적는다.
 - **시편 설계 탭**: 듀폰 프레임에 칸 하나 "창판 벗어남(위로) [mm]", 도식의 창판이 따라 움직인다. 이 칸이 없으면 전단용 시편을 화면에서 만들 수 없다. 설명: "고속 전단에서 창판을 지그 위로 내미는 거리입니다. 노멀 시험은 0입니다".
-- **라이브러리** `TapeShearLibraryKind`, 기본 레시피 `tape_shear_std`(`template: {}`). **CLI** 종류에 `tape_shear`.
-- **템플릿** `tape_fast_shear` "테이프 고속 전단 피팅(듀폰 프레임, 한 속도 카드)": 시편 `shear_demo`(§2의 테두리와 창판), 케이스 `shear_1`·`shear_2`·`shear_3` = 1·2·3 m/s, **모두 200 g**·1.0e-3 s. `shear_1`은 이 예에서 떨어지지 않아 확인 역할, 나머지는 피팅 역할이다. 단계는 떨어지는 것 가운데 가장 느린 `shear_2`만 쓰는 한 속도 하나(60회). 참값은 §5 확인 덱의 값, 시작값 S0 8·G2C 0.7.
-- **에이전트**: `TOOLSET_VERSION` **0.14.0**(0.13.0은 압축. 늦게 합치는 쪽이 번호를 다시 본다). 새 도구 없음. `kind`에 `tape_shear`, `METHOD_RULES` 한 줄(화면에 없는 칸은 숨김), `package_patch`의 `_FRAME_ITEM`·`_SPECIMENS`에 창판이 벗어난 거리, `fit_advise`는 `ShearFit`, 호환 스냅숏.
+- **라이브러리** `TapeShearLibraryKind`, 기본 레시피 `tape_shear_std`(`template: {}`). **CLI** 종류에 `tape_shear`. 탭과 시험 목록의 순서는 테이프 정적, 테이프 고속, 테이프 고속 전단, 압축이다(등록 순서. 저장 바이트와 해시에는 들어가지 않는다).
+- **템플릿** `tape_fast_shear` "테이프 고속 전단 피팅(듀폰 프레임, 한 속도 카드)": 시편 `shear_demo`(§2의 테두리와 창판), 케이스 `shear_1`·`shear_2`·`shear_3` = 1·2·3 m/s, **모두 200 g**, 예시 곡선의 끝은 1.0e-3·6.0e-4·6.0e-4 s(떨어진 뒤의 빈 구간을 짧게). `shear_1`은 이 예에서 떨어지지 않아 확인 역할, 나머지는 피팅 역할이다. 단계는 떨어지는 것 가운데 가장 느린 `shear_2`만 쓰는 한 속도 하나(60회). 참값은 §5 확인 덱의 값, 시작값 S0 8·G2C 0.7. 시편은 테두리 바깥 23 × 23, 창판 벗어남 5다. 이 시험이 정하지 않는 수직 값은 `tape_fast`가 찾는 값(T0 5.0, G1C 0.25)으로 둔다. 실행 결과[모]: S0은 그 속도에서의 예시 법칙 값보다 약 10 % 크고 G2C는 0.3 %다. "속도 항까지"로 바꾸면 `shear_2`에서 S0·G2C를, `shear_3`에서 G2C_INF만 찾아 합격한다(위 §7).
+- **에이전트**: `TOOLSET_VERSION` **0.14.0**(0.13.0은 압축). 새 도구 없음, 입력에 더한 칸은 `frame.panel_shift_b_mm` 하나다. `kind`에 `tape_shear`, `METHOD_RULES` 한 줄(화면에 없는 칸은 숨김), `package_patch`의 `_FRAME_ITEM`·`_SPECIMENS`에 창판이 벗어난 거리(0과 음수도 받고 범위는 시편 검사가 본다), `fit_advise`는 `ShearFit`, 호환 스냅숏.
 - **도움말**: 새 칸, 안내 한 단락(하중 길, 두 시험이 정하는 값, 센서 대역 20 kHz 권장), 변경 기록 한 줄.
 
 ## 9. PR과 작업 묶음
@@ -174,7 +174,7 @@ PR A가 병합돼도 화면·도구에는 없다(등록은 B3의 마지막 커�
 | **A4** 레시피·실행 | `domain/test_kinds.py`(정의만), `plugins/test_types/tape_shear.py`*, `application/{tape_shear_recipes*,recipe_links,recipe_compiler,speed_scope,pipeline}.py`, `bootstrap.py` | A0, A1, 끝은 A3 | 확정 사유, 가상 솔버로 끝까지, **노멀 + 전단 한 계획의 카드에 T0·G1C·S0·G2C**, 한쪽만 속도 항까지면 그쪽 속도 값만, 기존 계획 해시 불변 |
 | **B1** 탭 | `ui/pages/{tape_impact_panel,tape_impact_editor,tape_shear_panel*,tape_shear_editor*,model_page,case_loads,coupon_editor}.py`, `ui/{tape_shear_diagram*,tape_shear_model*,tape_impact_model}.py` | PR A | 시편의 새 칸 저장 왕복, 만들기 → 미리보기 → 확정 → 케이스, 노멀 탭 픽셀 불변 |
 | **B2** 피팅·계획 | `application/{dupont_fit,tape_fit,fit_advisor,estimate_check,speed_plan}.py`, `ui/{run_data,fit_keys}.py`, `ui/pages/{stage_page,tape_estimate}.py` | PR A | 추정 → 적용 → 저장, §7 표의 줄마다 시험이 하나일 때와 둘일 때 |
-| **B3** 등록·배포 | `test_kinds.py`·`recipe_links.py`·`geometry.py`(등록 줄), `agent/**`, `application/{method_fields,recipe_library_kinds,project_templates}.py`, `builtin.yaml`, `ui/recipe_library_model.py`, `cli.py`, 도움말 yaml, `docs/decisions.md` | B1, B2 | 템플릿 실행 합격(속도 항까지로 바꿔도), 도구만으로 끝까지 |
+| **B3** 등록·배포 | `test_kinds.py`·`recipe_links.py`·`geometry.py`(등록 줄), `domain/dupont_tip.py`(화면에 없는 요소 크기 권고 삭제), `domain/knowledge/identify.py`, `agent/**`, `application/{method_fields,recipe_library_kinds,project_templates,speed_plan,recipe_compiler}.py`, `builtin.yaml`, `ui/recipe_library_model.py`, `cli.py`, 도움말 yaml, `docs/decisions.md` | B1, B2 | 템플릿 실행 합격(속도 항까지로 바꿔도), 도구만으로 끝까지(`integration/test_tape_shear_template.py`) |
 
 B1·B2는 함께 한다. 압축 PR과 `speed_plan.py`·`test_kinds.py`·`agent/__init__.py`가 겹치므로 A4와 PR B는 압축을 합친 뒤 시작한다.
 

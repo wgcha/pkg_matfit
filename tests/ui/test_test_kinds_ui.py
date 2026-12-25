@@ -59,7 +59,7 @@ def test_screens_show_same_lists_as_before(make_window):
     assert _stage_tests(win) == [*OLD_TESTS, *NEW_TESTS]
     model = win.pages["model"]
     assert [model.sub_tabs.tabText(i) for i in range(model.sub_tabs.count())] == ["시편 설계", "3점굽힘", "소형충격",
-                                                                                          "테이프 정적", "테이프 고속", "압축"]
+                                                                                          "테이프 정적", "테이프 고속", "테이프 고속 전단", "압축"]
     assert (model.bend_tab_index, model.impact_tab_index) == (1, 2)
     # 묶음 제목 = 예전 제목 + 단위(칸마다 [mm] 대신 묶음 제목에 한 번, 2단계 공통 칸 모양)
     # (굽힘 = 시험 레시피 편집기, 예전 소형충격 = 케이스 단위 지그 편집기)

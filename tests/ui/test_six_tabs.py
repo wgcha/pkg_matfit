@@ -370,7 +370,7 @@ def test_model_tab_split_into_pkg_bend_impact(make_window, project):
     app = project.app()
     page = make_window(app).pages["model"]
     tabs = [page.sub_tabs.tabText(i) for i in range(page.sub_tabs.count())]
-    assert tabs == ["시편 설계", "3점굽힘", "소형충격", "테이프 정적", "테이프 고속", "압축"]
+    assert tabs == ["시편 설계", "3점굽힘", "소형충격", "테이프 정적", "테이프 고속", "테이프 고속 전단", "압축"]
     assert not page.sub_tabs.isTabVisible(3)
     assert page.sub_tabs.widget(page.impact_tab_index) is page.chit
     page.kind_combo.setCurrentIndex(page.kind_combo.findData("imported"))

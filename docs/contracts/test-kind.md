@@ -27,6 +27,7 @@
 | `mass_scaling` | 케이스 하중 키 `dt2ms`(화면 "Time step", *CONTROL_TIMESTEP DT2MS) 허용·덱 반영. 기본 4종 모두 참 | `validate_case`, 케이스별 하중 표 Time step 칸 |
 | `rate_by_stage` | 참이면 앞 단계 확정값이 없는 피팅 단계를 `static`(속도 항 끔)으로 푼다(기본 거짓 = 늘 `rate`, 단계 28) | `evaluations.stage_rate`(파이프라인·컴파일러) |
 | `speed_values` | `rate_by_stage`인 시험의 속도 고르기 설명에 넣는 이름 (한 속도에서 정하는 것, 속도 항까지에서 더 찾는 것). `rate_by_stage`면 둘 다 채운다(단계 28 §9.1) | `speed_plan.choice_note`(4번 탭 속도 줄) |
+| `slow_base_unseen`, `slow_base_reason` | 이 시험의 가장 느린 곡선을 "속도 항까지"의 바탕으로 쓸 때 찾을 수 없는 속도 값과 그 까닭(비우면 없음). 처음 고르는 변수에서 빼고 까닭을 보인다(단계 30 §7) | `speed_plan`, `recipe_compiler` |
 | `rate_labels`, `rate_name` | `rate_params`의 사용자 이름(같은 순서) / 기준 속도와 견주는 속도의 이름(테이프 = "테이프 속도") | 컴파일러 경고 글(시험 이름을 적지 않는다) |
 | `data_note` | 데이터 등록 자리의 한 줄 안내(기본 빈 글 = 안내 없음, 단계 27c) | 3번 데이터 등록 |
 
