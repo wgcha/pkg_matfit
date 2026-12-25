@@ -287,6 +287,8 @@ def test_mock_budget_approval_cannot_submit_real_solver(tmp_path, monkeypatch):
     args = {"recipe_path": rel, "expected_manifest_hash": w.hash()}
     aid = w.err("run_submit", args)["detail"]["approval_id"]
     decide(w.settings_dir, aid, make_key(w.settings_dir))
+    # 실제 솔버를 등록한 PC(빈 명령이면 계획 검사가 막아 PLAN_CHANGED까지 가지 않는다)
+    w.app.profile_catalog.save_machine_execution("local_dyna", {"solver_command": ["lsdyna", "i={input}"]})
     d2 = w.ok("plan_draft", {"recipe_id": "p", "stages": [STAGE], "expected_manifest_hash": w.hash(),
                              "expected_recipe_sha256": d1["recipe_sha256"], "execution_profile": "local_dyna"})
     assert d2["valid"] and d2["profile_id"] == "local_dyna" and w.hash() == args["expected_manifest_hash"]

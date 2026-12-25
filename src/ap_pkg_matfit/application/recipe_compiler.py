@@ -53,6 +53,9 @@ from .tape_recipes import TapeRecipe
 from .compression_recipes import CompressionRecipe
 
 VALIDATION_STAGE_ID = "validation"
+# 이 PC에서 해석을 돌리는 솔버 실행 설정(local_process)에 실행 명령이 없으면 모든 후보가 시작부터 실패한다 — 실행 전에 막는다
+NO_SOLVER_MSG = ("솔버 실행 설정 '{}'에 LS-DYNA 실행 명령(솔버 경로)이 없어 해석을 시작할 수 없습니다 — "
+                 "1. 환경 > 솔버 실행 설정에서 실행 파일을 등록하세요(이 PC 설정)")
 # 다단 블록 PKG를 받는 시험 레시피 연결 종류: 굽힘(bend, 단계 16 PR A)·CHIT 시험기(rig, 단계 16 PR B)
 BLOCK_LINK_KINDS: tuple[str, ...] = ("bend", "rig")
 # 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`, 한 시험 안에서
@@ -472,6 +475,8 @@ class RecipeCompiler:
         plugin_refs: set[str] = {profile.solver_ref, pi.material_model}
         if profile.solver_ref not in reg.refs("solver"):
             bad("execution_profile.solver_ref", f"등록되지 않은 솔버: {profile.solver_ref}", ErrorCode.NOT_FOUND)
+        if mode == "recipe" and profile.executor == "local_process" and not profile.solver_command:
+            bad("execution_profile.solver_command", NO_SOLVER_MSG.format(profile.profile_id))   # 모든 후보가 시작부터 실패한다
         model: MaterialModel | None = None
         if pi.material_model in reg.refs("material"):
             model = reg.get("material", pi.material_model)  # type: ignore[assignment]

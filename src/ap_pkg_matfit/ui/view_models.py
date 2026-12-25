@@ -78,6 +78,34 @@ def format_summary(s: RunSummary) -> str:
     return txt
 
 
+_JOB_DONE = (MessageCode.JOB_FINISHED, MessageCode.JOB_REUSED)
+
+
+def common_job_failure(events: Sequence[RunEvent]) -> str:
+    """끝난 해석이 하나도 없고 마지막 시도의 실패(JOB_FAILED, 다시 시도할 것 빼고)가 모두 같은 오류면 그 오류를 그대로 담은 한 줄,
+    아니면 "". 이벤트 detail = `<오류 코드> attempt=N[ retry][: 사유]`(`pipeline`). 5번 탭이 '합격 기준 미달'만 보이고 실제 원인
+    (예: 솔버 시작 실패)을 숨기지 않게 한다."""
+    jobs: set[str] = set()
+    reasons: set[tuple[str, str]] = set()
+    for e in events:
+        if e.message_code in _JOB_DONE:
+            return ""
+        if e.message_code != MessageCode.JOB_FAILED:
+            continue
+        head, _, why = str(e.detail or "").partition(": ")
+        words = head.split()
+        if "retry" in words:
+            continue
+        code = words[0] if words and not words[0].startswith("attempt=") else ""
+        reasons.add((code, why.strip()))
+        jobs.add(str(e.job_id or e.seq))
+    if len(reasons) != 1:
+        return ""
+    ((code, why),) = reasons
+    text = why or (label(ERROR_CODE_KO, code) if code else "이유 없음")
+    return f"후보 해석 {len(jobs)}개가 모두 같은 오류로 실패: {text}" + (f" ({code})" if code else "")
+
+
 def format_issue(i: Issue) -> str:
     return f"[{i.severity}] {i.path}: {i.message}"
 
