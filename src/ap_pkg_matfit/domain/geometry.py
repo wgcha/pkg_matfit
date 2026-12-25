@@ -155,9 +155,10 @@ def is_specimen(pkg: PackageSpec) -> bool:
     return is_tape(pkg) or is_compression(pkg)
 
 
-IMPORTED_TESTS: tuple[str, ...] = ("impact.chit@1",)
-IMPORTED_UNSUPPORTED_MSG = ("가져온 패키지(kind=imported)는 impact.chit@1에서만 지원한다(v1). 굽힘·소형 충격은 "
-                            "지지·압자 접촉면과 스팬 검사가 정의되지 않았다 — 적층 패키지를 쓰거나 CHIT 시험으로 비교하라")
+# 가져온 상세 모델(.k)을 받는 시험: CHIT 충격(단계 9)과 압축 두 방식(단계 29 C4 — 장착면이 아래 평판에 닿는다)
+IMPORTED_TESTS: tuple[str, ...] = ("impact.chit@1", "compression.static@1", "compression.impact@1")
+IMPORTED_UNSUPPORTED_MSG = ("가져온 상세 모델은 CHIT 충격과 압축 시험(준정적·충격)에서 씁니다 — 굽힘·소형 충격에는 파라미터 "
+                            "적층 PKG를 쓰세요(지지·압자가 닿는 면과 스팬을 정할 수 없습니다)")
 FRAME_TEST = "tape.impact@1"                         # 테이프 시험 가운데 듀폰 프레임 시편을 쓰는 것
 TAPE_TESTS: tuple[str, ...] = ("tape.static@1", FRAME_TEST)
 TAPE_UNSUPPORTED_MSG = "테이프 시편은 이 시험에 쓸 수 없습니다 — PKG를 고르세요"

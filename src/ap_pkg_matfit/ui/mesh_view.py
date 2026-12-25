@@ -389,21 +389,29 @@ class MeshCanvas(QWidget):
         f = QFont(self.font())
         f.setPointSizeF(8.5)
         p.setFont(f)
-        if self.legend:                  # 확대 시 메쉬와 겹쳐도 읽히게 반투명 바탕
-            fm = p.fontMetrics()
-            total = sum(28 + fm.horizontalAdvance(n) for n, _c in self.legend)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(248, 250, 252, 215))
-            p.drawRoundedRect(QRectF(4, 5, total + 2, 22), 4, 4)
-        x = 10.0
-        for name, color in self.legend:
+        if not self.legend:
+            return
+        # 항목 자리(줄, x): 한 줄에 다 들어가면 지금처럼 한 줄, 넘치면 다음 줄로(가져온 모델처럼 파트가 많을 때)
+        fm = p.fontMetrics()
+        widths = [28 + fm.horizontalAdvance(n) for n, _c in self.legend]
+        places, row, x, rows = [], 0, 10.0, [0.0]
+        for w in widths:
+            if x > 10.0 and x + w - 12 > self.width() - 4:
+                row, x = row + 1, 10.0
+                rows.append(0.0)
+            places.append((row, x))
+            x += w
+            rows[row] = x - 8
+        p.setPen(Qt.NoPen)               # 확대 시 메쉬와 겹쳐도 읽히게 반투명 바탕
+        p.setBrush(QColor(248, 250, 252, 215))
+        p.drawRoundedRect(QRectF(4, 5, max(rows), 22 + 18 * row), 4, 4)
+        for (name, color), (r, x) in zip(self.legend, places):
+            y = 18.0 * r
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(color))
-            p.drawRoundedRect(QRectF(x, 10, 12, 12), 3, 3)
+            p.drawRoundedRect(QRectF(x, 10 + y, 12, 12), 3, 3)
             p.setPen(QColor("#374151"))
-            tw = p.fontMetrics().horizontalAdvance(name)
-            p.drawText(QPointF(x + 16, 20), name)
-            x += 28 + tw
+            p.drawText(QPointF(x + 16, 20 + y), name)
 
 
 class MeshViewer(QWidget):

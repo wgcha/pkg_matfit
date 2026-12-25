@@ -729,11 +729,13 @@ def _compression_payload(case: SimulationCase, payload: dict) -> dict:
     실제 덱 작성기와 같이 덱을 쓰기 전에 재료 값이 성립하는지 본다(NUMERICAL_FAILURE). 하중 방식은 `LoadSpec.kind`를 그대로
     옮긴다(준정적이면 기본값이라 payload에서 빠진다). 표본 수: 준정적 F–δ 101점, 충격 F–t 1,001점."""
     from ap_pkg_matfit.domain.compression_case import (
-        IMPACT_SAMPLES, INITIAL, SAMPLES, laws_of as c_law, load_of as c_load, require_valid as c_valid,
+        IMPACT_SAMPLES, INITIAL, SAMPLES, check_laws as c_check, laws_of as c_law, load_of as c_load,
     )
     asm, load = case.geometry.compression, case.setup.load
     assert asm is not None
-    c_valid(c_law(asm, _fields_by_material(payload)))
+    fields = _fields_by_material(payload)
+    c_law(asm, fields)                  # 빠진 재료 값(가져온 모델은 등가 재료를 만들 값)은 INVALID_INPUT
+    c_check(asm, fields)                # 덱 작성기와 같은 재료 법칙 검사(NUMERICAL_FAILURE)
     plan = c_load(load.velocity_mm_s, load.end_time_s, load.impactor_mass_t, load.dt2ms_s, load.kind)
     samples = IMPACT_SAMPLES if plan.kind == INITIAL else SAMPLES
     payload["compression"] = to_jsonable({"assembly": asm, "load": plan, "samples": samples})
@@ -741,7 +743,8 @@ def _compression_payload(case: SimulationCase, payload: dict) -> dict:
 
 
 def _respond_compression(d: dict) -> SimulationResultPayload:
-    """원기둥·직육면체·원뿔대: 탄성 컴플라이언스 + 부피 일정 + 마찰 보정의 누름 저항. 준정적은 하중–변위(`curve_of`), 충격은
+    """원기둥·직육면체·원뿔대(가져온 모델은 같은 부피·높이의 원기둥과 등가 재료, 계약 §7 끝): 탄성 컴플라이언스 + 부피 일정 +
+    마찰 보정의 누름 저항. 준정적은 하중–변위(`curve_of`), 충격은
     1자유도 적분(`impact_history`)을 종료 시간까지 등간격 시각으로 옮긴 하중–시간과 누름 구간(δ가 가장 클 때까지)의 하중–변위.
     끝 = 케이스 종료 시간 그대로라 펄스가 잘리면 마지막 하중이 남는다(평가가 `sim_pulse_incomplete`를 단다)."""
     from ap_pkg_matfit.domain.compression_case import (
