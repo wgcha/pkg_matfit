@@ -11,7 +11,7 @@ from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC
 from ap_pkg_matfit.ui.fit_keys import seen_options
 from ap_pkg_matfit.ui.pages.coupon_editor import FRAME as DUPONT
 from ap_pkg_matfit.ui.pages.tape_estimate import C_CASES, C_FIT, C_NEW, C_NOW, CHANGED
-from ap_pkg_matfit.ui.run_data import is_tape_run
+from ap_pkg_matfit.ui.run_data import FAST_METRICS, TAPE_METRICS, card_metrics
 from tests.fixtures.tape_impact import tape_impact_registered
 from tests.fixtures.tape_two_step import (
     DCB, FRAME, GROWS, RATE_KEYS, SHRINKS, SPEEDS, STATIC_KEYS, make_two_step_project, write_two_step,
@@ -128,8 +128,8 @@ def test_only_the_impact_test_hides_values(project):
 
 
 def test_the_tape_cards_are_for_the_static_test():
-    plan = {"stages": [{"kind": "fit", "test_id": TAPE_STATIC.test_id}]}
-    assert is_tape_run(plan) and not is_tape_run({"stages": [{"kind": "fit", "test_id": TAPE_IMPACT.test_id}]})
+    """흡수 에너지 카드는 정적 시험의 것이고, 고속 시험은 하중–시간 카드다(시험 설명서가 정한다)."""
+    assert card_metrics(TAPE_STATIC.test_id) == TAPE_METRICS and card_metrics(TAPE_IMPACT.test_id) == FAST_METRICS
 
 
 # ---------------------------------------------------------------- 초기값 추정

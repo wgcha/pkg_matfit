@@ -21,7 +21,7 @@ from ap_pkg_matfit.domain.run_view import (  # noqa: F401 - 화면 모듈·시�
     AlignedCurve, Candidate, Observation, ParamRow, StageLive, align_for_display, as_float, best_of, best_so_far,
     candidates_of, case_of_job, curve_from_result, param_rows, plan_stage, stage_live_from,
 )
-from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC, TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files
 
 FIVE_METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
@@ -29,8 +29,8 @@ METRIC_KO = {"stiffness": "강성", "max_load": "최대 하중", "failure_energy
              "failure_stress": "파괴 응력", "failure_displacement": "파괴 변위",
              "peak_force": "최대 충격력", "peak_time": "최대 시각", "impulse": "충격량", "rise_time": "상승 시간",
              "contact_time": "접촉 시간", "loading_slope": "상승 기울기", ABSORBED_ENERGY: "흡수 에너지"}
-TAPE_METRICS = ("stiffness", "max_load", ABSORBED_ENERGY)      # 테이프 정적 시험이 평가하는 지표
-FAST_METRICS = ("peak_force", "impulse", "contact_time")       # 테이프 고속 단계의 지표 카드(그래프에는 모두 보인다)
+TAPE_METRICS = ("stiffness", "max_load", ABSORBED_ENERGY)      # 흡수 에너지를 재는 변위 시험(테이프 정적·준정적 압축)의 지표 카드
+FAST_METRICS = ("peak_force", "impulse", "contact_time")       # 하중–시간 시험의 지표 카드(그래프에는 모두 보인다)
 DEMO_TEXT = _labels.DEMO_TEXT
 
 
@@ -399,21 +399,38 @@ def kpis(rows: Sequence[Mapping[str, str]]) -> list[Kpi]:
     return out
 
 
-# ---------------------------------------------------------------- 테이프 시험의 결과
+# ---------------------------------------------------------------- 단계별 지표 카드(흡수 에너지·하중–시간 시험)
 
-def is_tape_run(plan: Mapping[str, Any] | None) -> bool:
-    return any(st.get("kind") == "fit" and st.get("test_id") == TAPE_STATIC.test_id for st in (plan or {}).get("stages", []))
+def card_metrics(test_id: str) -> tuple[str, ...]:
+    """이 시험의 결과를 보일 지표 카드 묶음(시험 설명서): 설명서가 정한 카드(`TestKind.kpi_metrics`, 흡수 에너지를 재는 테이프
+    정적·준정적 압축), 없으면 곡선 x 축으로 — 시간이면 하중–시간 지표(`FAST_METRICS`), 변위면 5대 지표. 모르는 시험은 5대 지표."""
+    kind = TEST_KINDS.match(test_id)
+    if kind is None:
+        return FIVE_METRICS
+    return tuple(kind.kpi_metrics) or (FAST_METRICS if kind.x_axis == "time" else FIVE_METRICS)
 
 
-def is_fast_stage(stage: Mapping[str, Any] | None) -> bool:
-    return (stage or {}).get("kind") == "fit" and (stage or {}).get("test_id") == TAPE_IMPACT.test_id
+def stage_tests(plan: Mapping[str, Any] | None) -> dict[str, str]:
+    """피팅 단계 → 시험 ID."""
+    return {str(st.get("stage_id")): str(st.get("test_id", "")) for st in (plan or {}).get("stages", [])
+            if st.get("kind") == "fit"}
 
 
-def metric_group(test_id: str) -> tuple[str, ...]:
-    """이 시험의 결과를 보일 지표 카드 묶음(검증 케이스): 테이프 정적, 하중–시간 시험, 그 밖(굽힘)."""
-    kind = TEST_KINDS.get(test_id)
-    return (TAPE_METRICS if test_id == TAPE_STATIC.test_id else
-            FAST_METRICS if kind is not None and kind.x_axis == "time" else FIVE_METRICS)
+def result_rows(rows: Sequence[Mapping[str, str]], plan: Mapping[str, Any] | None,
+                best: Mapping[str, str] | None = None) -> list[Mapping[str, str]]:
+    """6번 지표 카드·오차 그래프가 쓰는 metrics.csv 행. 5대 지표 단계(굽힘)는 그대로 두고(요약 행 포함, 최적 후보는 평균 오차로
+    고른다), 그 밖의 단계(흡수 에너지·하중–시간 지표)는 단계 결과의 최적 후보가 평가한 지표만 남긴다(`tape_rows`)."""
+    tests = stage_tests(plan)
+    five = [card_metrics(tests.get(str(r.get("stage_id")), "")) == FIVE_METRICS for r in rows]
+    return [*(r for r, f in zip(rows, five) if f), *tape_rows([r for r, f in zip(rows, five) if not f], best)]
+
+
+def stage_kpis(rows: Sequence[Mapping[str, str]], stage_id: str, test_id: str) -> tuple[tuple[str, ...], list[Kpi]]:
+    """고른 단계의 (지표 카드 묶음, 카드 값). `rows`는 `result_rows`. 5대 지표는 최적 후보의 케이스 평균, 그 밖은 지표마다 오차가
+    가장 큰 케이스(`tape_kpis`)."""
+    metrics = card_metrics(test_id)
+    mine = [r for r in rows if str(r.get("stage_id")) == stage_id]
+    return metrics, (kpis(mine) if metrics == FIVE_METRICS else tape_kpis(mine, metrics))
 
 
 def tape_rows(rows: Sequence[Mapping[str, str]], best: Mapping[str, str] | None = None) -> list[Mapping[str, str]]:
@@ -461,10 +478,13 @@ def tape_kpis(rows: Sequence[Mapping[str, str]], metrics: Sequence[str] = TAPE_M
     return out
 
 
-def tape_warnings(root: Path, run_id: str, plan: Mapping[str, Any] | None, rows: Sequence[Mapping[str, str]]) -> str:
+def tape_warnings(root: Path, run_id: str, plan: Mapping[str, Any] | None, rows: Sequence[Mapping[str, str]],
+                  best: Mapping[str, str] | None = None) -> str:
     """최적 후보의 해석에 붙은 표시(운동 에너지가 커서 정적이라고 보기 어려움 등)와, 찾은 값이 곡선에서 어림한 값과 많이 다르다는
-    기록(`estimate_check.json`, 리포트와 같은 글)을 사람 글로. 없으면 ""."""
-    best = {str(r.get("stage_id")): str(r.get("candidate_id")) for r in rows}
+    기록(`estimate_check.json`, 리포트와 같은 글)을 사람 글로. 없으면 "". 최적 후보는 `best`(단계 → 후보, `best_ids`), 없으면
+    `rows`(단계마다 한 후보의 행)에서."""
+    best = ({str(k): str(v) for k, v in best.items()} if best is not None else
+            {str(r.get("stage_id")): str(r.get("candidate_id")) for r in rows})
     cases: dict[str, list[str]] = {}
     far: list[str] = []
     for st in (plan or {}).get("stages", []):

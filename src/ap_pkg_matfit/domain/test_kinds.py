@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Literal
 
+from .curves import ABSORBED_ENERGY
 from .errors import ErrorCode, MatfitError
 
 # 종료 시간 공식: (x_first, x_last, velocity_mm_s, initial_gap_mm) -> 해석 종료 시간 [s]
@@ -78,6 +79,9 @@ class TestKind:
     # 뒤 단계가 그 확정값을 받아 속도 항만 찾는다(기준 속도에서 속도 항이 0인 식). "joint" = 한 단계가 모든 속도의 곡선으로 정적 이름
     # 값과 속도 항을 함께 찾는다(어느 속도에서도 강도를 올리는 식이라 가장 느린 곡선에도 속도 효과가 섞인다)
     rate_base: Literal["slowest", "joint"] = "slowest"
+    # 6번 결과 탭 지표 카드(시험 플러그인이 재는 지표 가운데). 빈 튜플 = 곡선 x 축으로 정한다(`run_data.card_metrics`): 시간이면
+    # 최대 충격력·충격량·접촉 시간, 변위면 5대 지표. 파괴 지표 대신 흡수 에너지를 재는 시험(테이프 정적·준정적 압축)이 채운다
+    kpi_metrics: tuple[str, ...] = ()
 
     @property
     def family(self) -> str:
@@ -171,6 +175,7 @@ _BEND_LOADS = (("end_time", 0.015), ("velocity", 100.0))
 _STATIC_KEYS = (("static_e",), ("sigma_y", "etan"))
 _DYNAMIC_KEYS = (("dynamic_e",), ("tens_stress", "tens_strain", "comp_pressure", "comp_strain"))
 _BENDING_TAB = ("bending", "3점굽힘")
+_ENERGY_CARDS = ("stiffness", "max_load", ABSORBED_ENERGY)     # 파괴 지표가 없는 변위 시험의 결과 카드
 _IMPACT_TAB = ("impact", "소형충격")              # 소형충격 탭 = CHIT(예전 impact.compact@1 포함)
 
 THREE_POINT = TestKind(
@@ -226,7 +231,7 @@ COMPRESSION_STATIC = TestKind(
     load_defaults=(("end_time", 0.03), ("velocity", 100.0)), end_time=end_time_by_displacement,
     curve_label="압축 F–δ", fit_keys=_STATIC_KEYS,
     objective="compression_curve_v1", gate_profile="compression_qualification_v1", role_metric="max_load",
-    input_panel="compression", recipe_link="compression", mass_scaling=True,
+    input_panel="compression", recipe_link="compression", mass_scaling=True, kpi_metrics=_ENERGY_CARDS,
     data_note="하중은 아래 평판(로드셀) 값, 변위는 위 평판이 내려온 거리입니다. 장비가 휜 양이 섞이면 처음 기울기(탄성계수)가 "
               "작게 나옵니다",
 )
@@ -258,7 +263,7 @@ TAPE_STATIC = TestKind(
     load_defaults=(("end_time", 0.03), ("velocity", 100.0)), end_time=end_time_by_displacement,
     curve_label="테이프 F–δ", fit_keys=(("coh_t0", "coh_g1c", "coh_s0", "coh_g2c"), ()),
     objective="tape_static_v1", gate_profile="tape_static_qualification_v1", role_metric="max_load",
-    input_panel="tape", recipe_link="tape", mass_scaling=True,
+    input_panel="tape", recipe_link="tape", mass_scaling=True, kpi_metrics=_ENERGY_CARDS,
     data_note="하중은 시편 전체 폭 값, 변위는 하중점 사이가 벌어진 거리(DCB)·누른 거리(ENF)입니다. 장비가 휜 양이 섞이면 처음 기울기가 "
               "낮게 나옵니다",
 )
