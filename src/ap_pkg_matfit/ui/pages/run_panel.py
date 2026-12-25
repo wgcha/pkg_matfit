@@ -376,18 +376,20 @@ class RunPanel(QWidget):
         best = rd.best_of(self._cands)
         live = self._live
         obs = self._obs_cache.get(sid, {}).get(case)
-        curves, aligned = {}, {}
+        curves, aligned, solved = {}, {}, {}
         for c in (*self._cands, *live.pending):
             jid = next((j for j in c.job_ids if rd.case_of_job(j) == case), None)
             if jid and jid in self._curve_cache:
+                solved[c.candidate_id] = self._curve_cache[jid]
                 a = rd.align_for_display(stage, obs, self._curve_cache[jid])    # F–t 시작점 정렬(이슈 88)
                 aligned[c.candidate_id] = a
                 curves[c.candidate_id] = a.xy
         running = [c.candidate_id for c in live.pending]
         bid = best.candidate_id if best else None
         focus = self.selected if self.selected in aligned else bid
-        self.overlay.draw(obs, curves, bid, self.selected, running=running,
-                          note=rd.alignment_note(focus, aligned.get(focus) if focus else None))
+        self.overlay.draw(obs, curves, bid, self.selected, running=running, scored=(stage or {}).get("kind") != "validate",
+                          note=rd.alignment_note(focus, aligned.get(focus) if focus else None),
+                          filtered=rd.filtered_for_display(rd.judging_stage(self._plan, stage, case), obs, solved))
         self.convergence.draw(self._cands if (stage or {}).get("kind") != "validate" else [], bid, self.selected)
         shown = next((c for c in self._cands if c.candidate_id == self.selected), best)
         rows = self._graded(sid, rd.param_rows(stage, shown, self._cands, box=live.box, pending=live.pending))

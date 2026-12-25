@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
@@ -28,6 +29,7 @@ from ap_pkg_matfit.domain.labels import MESH_CHECK_KO
 from ap_pkg_matfit.ui import chit_model, combo_model as cm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.mesh_view import MeshViewer
+from ap_pkg_matfit.ui.pages.case_loads import LOAD_LABELS
 from ap_pkg_matfit.ui.pages.combo_tabs import ComboLinkState
 from ap_pkg_matfit.ui.pages.coupon_editor import FRAME
 from ap_pkg_matfit.ui.pages.material_table import column_head
@@ -193,6 +195,14 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
         """새 시험 레시피에 처음 켤 시편: 창판을 벗어나게 붙인 전단용 시편은 이 시험에 쓸 수 없어 뺀다."""
         return [p for p in packages if not p.frame.panel_shift_b_mm]
 
+    def usable_packages(self) -> Sequence[Any]:
+        """켠 시편이 없으면 처음에 켤 만한 시편만 센다: 다른 방향의 시편뿐이면 시편 설계로 보낸다."""
+        m = self.method()
+        return self._packages if m is not None and m.applies_to else self.first_targets(self._packages)
+
+    def fits(self, package: Any) -> bool:
+        return self.takes(package) and bool(self.first_targets([package]))
+
     def valid_targets(self, method_id: str, packages: Sequence[Any]) -> tuple[str, ...]:
         return super().valid_targets(method_id, self.first_targets(packages))
 
@@ -219,7 +229,7 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
                 self._methods[mid] = replace(m, rig=rig)
             if rig is not None:
                 self._rigs[mid] = rig, self._app.rigs.get(rig.rig_id).model.parts
-        self._empty_row.setVisible(not self._packages)
+        self._empty_row.setVisible(not self.usable_packages())
         self._estimate_timer.start()
 
     def fill_form(self, method: Any) -> None:
@@ -365,16 +375,19 @@ class TapeImpactPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPa
             missing = missing_values(frame, project.baseline.as_dict(), lambda p: column_head(p).split(" [")[0])
             if missing:
                 return "", f"⚠ {head}{missing}"
+            load = dict(case.load)                                # 비운 칸은 nan이다
+            empty = [LOAD_LABELS[k] for k in ("velocity", "mass", "end_time") if not 0 < load.get(k, 0.0) < math.inf]
+            if empty:
+                return "", f"⚠ {head}{'·'.join(empty)} 값을 넣으세요(0보다 큰 숫자)"
             package = next(p for p in self._packages if p.package_id == package_id)
             model = self._app.registry.get("material", DEFAULT_MATERIAL_MODEL)
-            load = dict(case.load)
             asm = self.dupont.build_assembly(method.rig, self._app.rigs.get(method.rig.rig_id).model.parts, frame, method.spec)
             out = self.load_estimate(asm, material_fields(model, project.baseline, material_modes(package)),
                                      load["velocity"], load["mass"], load["end_time"])
         except MatfitError as e:
             return "", f"⚠ {head}{NO_ESTIMATE} — {e.issues[0].message if e.issues else e.message}"
         except (KeyError, ValueError, ZeroDivisionError):
-            return "", f"⚠ {head}{NO_ESTIMATE} — 속도·질량·종료 시간에 0보다 큰 숫자를 넣으세요"
+            return "", f"⚠ {head}{NO_ESTIMATE} — 속도·질량·종료 시간의 값을 확인하세요"
         return head + out.line, "\n".join(f"⚠ {w}" for w in out.warnings)
 
 

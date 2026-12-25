@@ -102,7 +102,7 @@ def tip_faults(tip: TipSpec, mesh: DupontMeshSpec) -> list[tuple[str, str]]:
     if not deep(length, cap):
         wide = None if cap is None else _first_fit(lambda v: deep(length, v), cap, 1.05, _CAP_END_MM)
         rounder = None if wide is None else f"R을 {wide:g} mm 이상으로 키우"
-        level = "평평하게(비움) 하" if cap is not None and deep(length, None) else None
+        level = "0(평평)으로 하" if cap is not None and deep(length, None) else None
         # 가장자리의 기울기는 길이와 무관하다. 둥근 끝의 높이는 반지름을 넘지 않으므로 지름만큼 긴 팁으로 본다
         if cap is not None and not square(tip_shape(diameter, max(length, diameter), cap, mesh)[0]):
             if level is None:

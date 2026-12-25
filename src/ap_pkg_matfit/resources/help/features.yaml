@@ -1014,8 +1014,8 @@ tabs:
     items:
     - id: TapeImpactPanel.make_frame_btn
       title: 듀폰 프레임 만들기
-      text: 듀폰 프레임 시편이 하나도 없을 때 보입니다. 시편 설계 탭의 듀폰 프레임으로 이동합니다.
-      ex: 시편 설계 탭에서 [새로 만들기]를 누르고 돌아오세요.
+      text: 이 시험에 쓸 듀폰 프레임 시편이 하나도 없을 때 보입니다. 시편 설계 탭의 듀폰 프레임으로 이동합니다.
+      ex: 시편 설계 탭에서 [새로 만들기]를 누르고 돌아오세요. 고속 전단이면 테이프를 작게 하고 창판 벗어남을 넣은 뒤 저장합니다.
     - id: TapeImpactEditor.fields.supports.thickness_mm
       title: 받침 높이
       text: 스테이지 윗면에서 지그 판 밑면까지의 높이입니다. 떨어진 창판이 이 안에서 움직이므로 테이프와 창판의 두께를 더한 값보다 커야 합니다.
@@ -1070,20 +1070,20 @@ tabs:
       ex: 볼트로 조였으면 붙임
     - id: [OpeningFields.shape_buttons.circle, OpeningFields.shape_buttons.rect]
       title: 구멍 모양
-      text: 팁이 지나는 구멍의 모양입니다. 바꾸면 그 모양의 치수 칸만 보이고, 새 칸은 지금 크기에서 채웁니다.
+      text: 지그 판에 뚫은 구멍의 모양입니다. 바꾸면 그 모양의 치수 칸만 보이고, 새 칸은 지금 크기에서 채웁니다.
       ex: 테이프 안쪽을 따라 사각으로 뚫었으면 사각
     - id: OpeningFields.spins.diameter_mm
       title: 구멍 지름
-      text: 원형 구멍의 지름입니다. 테이프 안쪽 변에서 0.5 mm 이상 떨어져야 합니다. 노멀 시험에서는 팁보다 커야 합니다.
-      ex: 25 mm
+      text: 원형 구멍의 지름입니다. 테이프 안쪽 변에서 0.5 mm 이상 떨어져야 합니다. 노멀 시험에서는 팁이 지나가므로 팁보다 커야 합니다.
+      ex: 노멀 25 mm, 고속 전단 15 mm
     - id: OpeningFields.spins.size_a_mm
       title: 구멍 가로
-      text: 사각 구멍의 가로입니다. 테이프 안쪽 가로와 같거나 작아야 합니다. 노멀 시험에서는 팁보다 커야 합니다.
-      ex: 24 mm
+      text: 사각 구멍의 가로입니다. 테이프 안쪽 가로와 같거나 작아야 합니다. 노멀 시험에서는 팁이 지나가므로 팁보다 커야 합니다.
+      ex: 노멀 24 mm, 고속 전단 16 mm
     - id: OpeningFields.spins.size_b_mm
       title: 구멍 세로
-      text: 사각 구멍의 세로입니다. 테이프 안쪽 세로와 같거나 작아야 합니다. 노멀 시험에서는 팁보다 커야 합니다.
-      ex: 24 mm
+      text: 사각 구멍의 세로입니다. 테이프 안쪽 세로와 같거나 작아야 합니다. 노멀 시험에서는 팁이 지나가므로 팁보다 커야 합니다.
+      ex: 노멀 24 mm, 고속 전단 16 mm
     - id: [OpeningFields.spins.offset_a_mm, OpeningFields.spins.offset_b_mm]
       title: 구멍 위치
       text: 지그 판 중심에서 구멍 중심까지의 거리입니다. a는 가로, b는 세로(고속 전단에서는 높이 위치)입니다.
@@ -1098,7 +1098,7 @@ tabs:
       ex: 20 mm
     - id: TapeImpactEditor.fields.tip.cap_radius_mm
       title: 팁 끝 R
-      text: 창판을 때리는 팁 끝의 둥근 반지름입니다. 0이면 평평합니다.
+      text: 창판을 때리는 팁 끝의 둥근 반지름입니다. 0을 넣거나 칸을 비우면 평평합니다.
       ex: 평평한 팁이면 0
     - id: TapeImpactEditor.fields.tip.material
       title: 팁 재질
@@ -1160,7 +1160,7 @@ tabs:
       ex: 0 = 지그 판 가운데
     - id: TapeShearEditor.fields.specimen_offset_b_mm
       title: 시편 높이 위치
-      text: 지그 판 중심에서 테이프 중심까지의 높이입니다. 위가 +이고, 올리면 창판이 지그 위로 더 나옵니다. 창판 윗변은 지그 판 윗변보다 높아야 팁이 창판을 때립니다.
+      text: 지그 판 중심에서 테이프 중심까지의 높이입니다. 위가 +이고, 올리면 창판이 지그 위로 더 나옵니다. 창판 윗변이 지그 판 윗변보다 3 mm 이상 높아야 팁이 지그를 먼저 때리지 않습니다.
       ex: 6.5 mm
     - id: TapeShearEditor.fields.jig_plate.size_b_mm
       title: 지그 판 세로
@@ -1188,7 +1188,7 @@ tabs:
       ex: 20 mm
     - id: TapeShearEditor.fields.tip.cap_radius_mm
       title: 팁 끝 R
-      text: 창판의 윗변을 때리는 팁 끝의 둥근 반지름입니다. 0이면 평평합니다. 팁 반지름과 거의 같으면 메쉬를 만들 수 없어 쓸 수 있는 값을 팁 칸 아래에 보입니다.
+      text: 창판의 윗변을 때리는 팁 끝의 둥근 반지름입니다. 0을 넣거나 칸을 비우면 평평합니다. 팁 반지름과 거의 같으면 메쉬를 만들 수 없어 쓸 수 있는 값을 팁 칸 아래에 보입니다.
       ex: 평평한 팁이면 0
     - id: TapeShearEditor.fields.tip.initial_gap_mm
       title: 팁 처음 틈
@@ -1790,7 +1790,7 @@ tabs:
       ex: 전면은 잘 맞는데 후면이 어긋나는지 확인
     - id: OverlayChart.canvas
       title: 시험·해석 곡선 겹쳐 보기
-      text: 회색 띠는 시험 범위(최소~최대), 점선은 시험 평균이고 나머지 선이 해석 결과입니다. 해석 곡선이 띠 안에 들어오면 잘 맞은 것입니다.
+      text: 회색 띠는 시험 범위(최소~최대), 점선은 시험 평균이고 나머지 선이 해석 결과입니다. 해석 곡선이 띠 안에 들어오면 잘 맞은 것입니다. 고속 전단은 굵은 선(5 kHz로 거른 곡선)끼리 견주고, 옅은 선은 거르지 않은 곡선입니다.
       ex: 초기 기울기가 다르면 E, 꺾이는 높이가 다르면 σy를 의심하세요.
     - id: ConvergenceChart.canvas
       title: 수렴 이력

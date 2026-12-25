@@ -130,9 +130,13 @@ class MethodFlow:
     def save_blocked(self, error: MatfitError) -> None:
         """[미리보기]·[시험 레시피 확정]에 앞선 저장이 값 오류로 막혔다(글은 상태 줄에 이미 있다). 고칠 칸을 알려 줄 수 있는 시험만."""
 
+    def usable_packages(self) -> Sequence[Any]:
+        """대상으로 켤 수 있는 것. 비면 단계 ②가 시편 설계 탭으로 보낸다. 대상 표에 보이는 것보다 좁은 시험만 바꾼다."""
+        return self._packages
+
     def needs_design(self) -> bool:
-        """단계 ②를 누르면 대상 탭 대신 시편 설계 탭으로 보낼 것인가: 대상이 하나도 없거나 저장 안 한 편집이 있다."""
-        return not self._packages or self._pkg_dirty()
+        """단계 ②를 누르면 대상 탭 대신 시편 설계 탭으로 보낼 것인가: 쓸 대상이 하나도 없거나 저장 안 한 편집이 있다."""
+        return not self.usable_packages() or self._pkg_dirty()
 
     # ================================================================ 화면 만들기
     def init_flow(self, ctx: PanelContext) -> None:
@@ -615,7 +619,7 @@ class MethodFlow:
         steps = cm.combo_steps(method_id=self._method_id, dirty=dirty, issues=self._issues_by,
                                pkg_dirty=self._pkg_dirty(), applies=applies, previews=previews, keys=keys,
                                statuses=mine, unlinked=loose, noun=self.noun,
-                               design="" if self._packages else self.design_hint)
+                               design="" if self.usable_packages() else self.design_hint)
         for i, s in enumerate(steps):
             self.steps.set(i, s.state, s.text, s.detail)
         badge, detail = cm.combo_badge(method_id=self._method_id, dirty=dirty, applies=applies, statuses=mine)

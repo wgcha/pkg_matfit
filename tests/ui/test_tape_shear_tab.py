@@ -14,6 +14,7 @@ from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractScrollArea, QLabel
 
+from ap_pkg_matfit.domain.dupont_shear_geometry import MAKE_FRAME
 from ap_pkg_matfit.domain.dupont_shear_spec import TapeShearMethod, default_shear_spec
 from ap_pkg_matfit.domain.geometry import frame_package
 from ap_pkg_matfit.domain.opening import Opening
@@ -27,7 +28,7 @@ from ap_pkg_matfit.ui.pages.tape_shear_panel import TapeShearPanel
 from ap_pkg_matfit.ui.tape_impact_diagram import HOLE_KEYS
 from ap_pkg_matfit.ui.tape_shear_diagram import DESCRIPTIONS, TapeShearDiagram
 from ap_pkg_matfit.ui.tape_shear_model import place
-from tests.fixtures.tape_impact import ImpactProject, tape_impact_registered
+from tests.fixtures.tape_impact import ImpactProject, make_impact_project, tape_impact_registered
 from tests.fixtures.tape_shear import (BASELINE, METHOD, NORMAL_FRAME, SHEAR_A, SHEAR_B, SHEAR_CASES, make_shear_project,
                                        shear_frames, tape_shear_registered)
 
@@ -196,6 +197,40 @@ def test_new_recipe_starts_with_its_own_specimens(tab):
     assert normal.method().applies_to == (NORMAL_FRAME,)
 
 
+def test_a_normal_project_is_sent_to_the_specimen_design(tmp_path, make_window, pump):
+    """노멀 시편뿐인 프로젝트에서 새 전단 레시피는 아무 시편도 켜지 않고 시편 설계로 보낸다. 거기서 만든 전단 시편이 저절로 켜진다."""
+    fx, app = make_impact_project(tmp_path)
+    win = make_window(app)
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    tp = _show(mp)
+    tp.new_btn.click()
+    assert tp.method().applies_to == () and MAKE_FRAME in tp.notice.text() and tp.notice.isVisibleTo(tp)
+    assert tp.needs_design() and tp._empty_row.isVisibleTo(tp) is False                            # noqa: SLF001 - 시험 조건 탭이 열려 있다
+    tp.show_tab("applies")
+    assert tp.make_frame_btn.isVisibleTo(tp) and tp.steps.steps[1].text().endswith("전단용 시편 없음")
+    tp.make_frame_btn.click()
+    ce = mp.coupon_editor
+    assert mp.sub_tabs.currentIndex() not in mp.tab_index.values() and ce.isVisibleTo(mp)
+    ce.new_id_edit.setText("frame_s")
+    ce.new_btn.click()
+    assert mp.save_package() and tp.method().applies_to == ()                                      # 아직 노멀 모양이다
+    for key, value in (("tape_a_mm", 23.0), ("tape_b_mm", 23.0), (SHIFT, 5.0)):
+        ce.fields[key].setValue(value)
+    assert mp.save_package(), mp.pkg_message.text()
+    assert tp.method().applies_to == ("frame_s",)
+    mp.sub_tabs.setCurrentIndex(mp.tab_index[KEY])
+    assert MAKE_FRAME not in tp.notice.text() and not tp.needs_design()
+    low, text = tp.method_editor, "창판이 지그 위로 0.5 mm만 나와 팁이 지그 판을 먼저 때릴 수 있습니다"
+    low.fields["specimen_offset_b_mm"].setValue(-3.5)
+    low.opening.spins["offset_b_mm"].setValue(-3.5)
+    assert any(text in m.text() and not m.isHidden() for m in low.messages.values())               # 넣는 즉시 칸 옆에
+    _run(tp, pump, tp.apply_and_generate)
+    assert text in tp.notice.text() and tp.notice.isVisibleTo(tp)                                  # 확정하기 전에 안내 띠에
+    normal = app.recipe_links.service("tape_impact")
+    assert all("frame_s" not in normal.method(k).applies_to for k in normal.methods())
+
+
 def test_shear_tab_fits_a_small_screen(tab, pump):
     _app, mp, tp = tab
     win = mp.window()
@@ -221,6 +256,8 @@ def test_estimate_line_of_the_shear_load(tab, pump):
     assert "ms에 떨어짐" in tp.estimate_label.text()
     tp.loads.table.item(tp.loads.table.currentRow(), tp.loads.col["velocity"]).setText("300")
     assert pump(lambda: "떨어지지 않음" in tp.estimate_label.text(), 5) and tp.estimate_warning.isVisible()
+    tp.loads.table.item(tp.loads.table.currentRow(), tp.loads.col["velocity"]).setText("")
+    assert pump(lambda: tp.estimate_warning.text() == f"⚠ {cid}: 속도 값을 넣으세요(0보다 큰 숫자)", 5), tp.estimate_warning.text()
 
 
 # ---------------------------------------------------------------- 지그·치수 폼
@@ -348,6 +385,10 @@ def test_standing_dimensions(ed):
     low = place(replace(ed.spec(), specimen_offset_b_mm=-14.0), new_frame())
     assert low.standout is not None and low.standout < 0
     assert _diagram(ed, None).place.standout is None
+    for height, shift in ((1.0, 0.0), (1.1, -0.1), (0.7, 0.3)):                                  # 계산의 끝자리가 "-0 mm"로 보이지 않는다
+        ed.fields["specimen_offset_b_mm"].setValue(height)
+        level = _diagram(ed, replace(FRAME, panel_shift_b_mm=shift))
+        assert level._standing_texts()[0] == "지그와 같은 높이"                                    # noqa: SLF001
 
 
 def _red(d: TapeShearDiagram, key: str) -> frozenset[tuple[int, int]]:

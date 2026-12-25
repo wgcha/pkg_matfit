@@ -28,6 +28,7 @@ from ap_pkg_matfit.ui.variable_diagram import ACCENT, FAINT, INK
 NAME_SIDE, DIM_SIDE = 64.0, 24.0         # 옆 여백[px]: 부품 이름의 폭, 늘 보이는 치수의 글 앞에 둘 치수선의 폭
 HEAD, FOOT = 18.0, 27.0                  # 위(팁의 지름)와 아래(가로 치수) 여백[px]
 LINE = 15.0                              # 옆 여백에 적는 글의 줄 간격[px]
+LEVEL = 1e-6                             # 높이 차이가 이보다 작으면 같은 높이로 본다[mm]
 BELOW = 17.0                             # 땅에서 아래 치수선까지[px]
 
 DESCRIPTIONS: Mapping[str, str] = {
@@ -232,8 +233,9 @@ class TapeShearDiagram(TapeImpactDiagram):
         at = self.place
         if at.standout is None or at.room is None:
             return []
-        return [f"지그 위로 {at.standout:.4g} mm" if at.standout > 0 else f"지그보다 {-at.standout:.4g} mm 낮음",
-                f"아래 여유 {at.room:.4g} mm"]
+        above, room = (0.0 if abs(v) < LEVEL else v for v in (at.standout, at.room))      # 계산의 끝자리(-0, 1e-15)를 적지 않는다
+        rises = "지그와 같은 높이" if not above else f"지그 위로 {above:.4g} mm" if above > 0 else f"지그보다 {-above:.4g} mm 낮음"
+        return [rises, f"아래 여유 {room:.4g} mm"]
 
     def _standing(self, p: QPainter, r: QRectF, view: _View) -> None:
         at, texts = self.place, self._standing_texts()
@@ -244,7 +246,7 @@ class TapeShearDiagram(TapeImpactDiagram):
         rows = (((plate.right(), plate.top()), (panel.right(), panel.top()), at.standout),
                 ((panel.right(), panel.bottom()), (panel.right(), self._ground), at.room))
         for (a, b, value), text, y in zip(rows, texts, self._spread(r, [(a[1] + b[1]) / 2 for a, b, _v in rows])):
-            bad = value is not None and value <= 0
+            bad = value is not None and value < LEVEL
             p.setPen(QPen(FAINT, 1))
             for q in (a, b):
                 p.drawLine(QPointF(*q), QPointF(x + 4, q[1]))

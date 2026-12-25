@@ -13,8 +13,9 @@ from dataclasses import replace
 from typing import Any
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (QAbstractSpinBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox, QVBoxLayout,
-                               QWidget)
+from PySide6.QtGui import QValidator
+from PySide6.QtWidgets import (QAbstractSpinBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QSpinBox,
+                               QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.dupont_layout import NORMAL, DupontLayout
 from ap_pkg_matfit.domain.chit_geometry import DEFAULT_ELASTIC
@@ -66,6 +67,23 @@ BASE_HINT = ("위치 a는 가로, b는 세로입니다. 받침은 스테이지 �
 FRICTION_TIP = "팁과 창판 사이의 마찰입니다. 지그 판을 받침에 얹으면 그 사이에도 씁니다."
 MESH_TIP = "단위가 '개'인 칸은 그 방향을 나누는 요소 수입니다. 팁의 메쉬는 지름과 끝 R에 맞춰 자동으로 나눕니다."
 SEAT_TIP = "붙임은 지그 판을 받침에 고정한 것이고, 얹기는 올려만 놓아 들릴 수 있는 것입니다."
+
+
+class CapSpin(QDoubleSpinBox):
+    """끝 R 칸: 글을 지우면 0(평평)으로 받는다. 보통 칸은 지우고 Enter를 누르면 옛 값으로 돌아간다."""
+
+    def __init__(self, limits: tuple[float, float]) -> None:
+        super().__init__()
+        self.setRange(*limits)
+        self.setDecimals(3)
+        self.setKeyboardTracking(False)
+        self.setSpecialValueText(FLAT_TEXT)
+
+    def validate(self, text: str, pos: int) -> object:  # noqa: D102 (Qt 재정의)
+        return super().validate(text, pos) if text.strip() else (QValidator.Acceptable, text, pos)
+
+    def valueFromText(self, text: str) -> float:  # noqa: N802 (Qt 이름)
+        return super().valueFromText(text) if text.strip() else 0.0
 
 
 class TapeImpactEditor(QWidget):
@@ -146,7 +164,7 @@ class TapeImpactEditor(QWidget):
                 w.setSuffix("개")
                 w.setKeyboardTracking(False)
             else:
-                w = _dspin(*spec, 3, FLAT_TEXT if key == _CAP else None)
+                w = CapSpin(spec) if key == _CAP else _dspin(*spec, 3)
                 w.setSingleStep(0.01 if spec[1] <= 1.0 else 0.1 if spec[1] <= 50.0 else 1.0)
             w.valueChanged.connect(lambda _v: self._changed())
         w.setFixedWidth(FIELD_WIDTH)

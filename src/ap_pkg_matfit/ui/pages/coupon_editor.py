@@ -26,6 +26,7 @@ from ap_pkg_matfit.domain.errors import Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec, frame_package, is_tape, tape_package, validate_package
 from ap_pkg_matfit.domain.tape_coupon import TapeCoupon, coupon_issues, default_coupon, new_coupon
 from ap_pkg_matfit.domain.tape_frame import TapeFrame, new_frame
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.coupon_diagram import CouponDiagram
@@ -39,9 +40,10 @@ KINDS: tuple[tuple[str, str, str], ...] = (          # (종류, 단추 글, 단�
     ("dcb", "DCB", "두 판을 벌리는 시험의 시편"), ("enf", "ENF", "굽혀서 미끄러뜨리는 시험의 시편"),
     (FRAME, "듀폰 프레임", "충격으로 테이프를 떼는 시험의 시편"))
 KIND_TEXT = {k: text for k, text, _note in KINDS}
-JIG_NOTES = {                     # 종류 → 시편이 아니라 시험 조건이라 여기 없는 것을 어디서 고치는가
-    "enf": "ENF 돌출(받침 밖으로 나온 길이)은 테이프 정적 탭의 지그·치수에서 스팬과 시편 민 거리로 고칩니다.",
-    FRAME: "듀폰 지그 판과 구멍은 테이프 고속 전단 탭이나 테이프 고속 탭의 지그·치수에서 고칩니다."}
+# 종류 → (그 시편의 시험 탭, 시편이 아니라 시험 조건이라 여기 없는 것을 어디서 고치는가). `{tab}` = 프로젝트에 켠 탭(`_jig_place`)
+JIG_NOTES = {
+    "enf": (("tape",), "ENF 돌출(받침 밖으로 나온 길이)은 {tab}의 지그·치수에서 스팬과 시편 민 거리로 고칩니다."),
+    FRAME: (("tape_shear", "tape_impact"), "듀폰 지그 판과 구멍은 {tab}의 지그·치수에서 고칩니다.")}
 DELETE = "삭제"                   # `leave`에 넘기는 말: 다른 것으로 바꾸는 것이 아니라 지운다
 CHECK_MS = 150                    # 입력을 멈춘 뒤 검사 글을 바꾸기까지(고치는 도중의 0에 오류가 번쩍이지 않게)
 DIAGRAM_HEIGHT = 440              # 1280×720 첫 화면에 그림이 다 보이는 높이
@@ -333,6 +335,24 @@ class CouponEditor(QWidget):
             self.kind = _kind_of(first)
             self._show()
 
+    def showEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
+        self._show_jig_note()                                 # [+ 시험]은 다른 탭에서 켠다
+        super().showEvent(event)
+
+    def _show_jig_note(self) -> None:
+        tabs, text = JIG_NOTES.get(self.kind, ((), ""))
+        self.jig_note.setText(text.format(tab=self._jig_place(tabs)) if text else "")
+        self.jig_note.setVisible(bool(text))
+
+    def _jig_place(self, tabs: tuple[str, ...]) -> str:
+        """이 가운데 프로젝트에 켠 시험 탭의 이름. 하나도 켜지 않았으면 켜는 곳도 말한다."""
+        try:
+            on = self._app.project_service.project_tests()
+        except MatfitError:                                   # 읽을 수 없으면 가리지 않는다
+            on = tabs
+        names, shown = dict(TEST_KINDS.model_tabs(include_legacy=True)), [t for t in tabs if t in on]
+        return ("" if shown else "[+ 시험]에서 켠 ") + "이나 ".join(f"{names[t]} 탭" for t in shown or tabs)
+
     def _show(self, form: bool = True) -> None:
         """지금 종류·시편으로 단추·콤보·칸을 채운다."""
         on = self.saved() is not None
@@ -341,8 +361,7 @@ class CouponEditor(QWidget):
         for frame, widgets in self._forms.items():
             for w in widgets:
                 w.setVisible(frame == self.is_frame)
-        self.jig_note.setText(JIG_NOTES.get(self.kind, ""))
-        self.jig_note.setVisible(self.kind in JIG_NOTES)
+        self._show_jig_note()
         self._arm_label.ensurePolished()                      # 종류를 바꿔도 칸이 옆으로 움직이지 않게(가장 긴 줄 이름)
         self._grid.setColumnMinimumWidth(0, self._arm_label.sizeHint().width())
         self.kind_note.setText(next(note for k, _t, note in KINDS if k == self.kind))

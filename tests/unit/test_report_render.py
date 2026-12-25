@@ -167,3 +167,37 @@ def test_force_time_stages_and_validation_cases_show_metric_errors(tmp_path):
     assert row.replace("imp_a", "imp_slow") in checks and "<td>25.0%</td><td>기준 초과</td>" in checks
     assert checks.count("<svg") == 2 and "견주지 못한 케이스: imp_lost" in checks
     assert "<svg" not in between(old, "<h2>검증 케이스 순위 비교</h2>", "<h2>입력</h2>")
+
+
+def test_a_filtered_stage_draws_the_judged_curves_thick(tmp_path):
+    """거르는 단계만 곡선이 넷이다: 거르지 않은 시험·해석은 옅고 가늘게, 판정에 쓴 거른 곡선은 굵게. 다른 단계의 그림은 그대로다."""
+    import dataclasses
+    import re
+
+    t = np.linspace(0.0, 4.0e-4, 401)
+    force = np.where(t < 1.0e-4, 800.0, 0.0) + 2000.0 * np.exp(-t / 1.0e-4) * np.sin(2 * np.pi * 2.8e4 * t)
+    test, sim = (CurveSeries(t, k * force, AxisKind.TIME, AxisKind.FORCE, "s", "N", None) for k in (1.0, 0.9))
+    data = _data()
+    static, impact = data.stages
+    stage = dataclasses.replace(impact, overlays=(CurveOverlay("shear_a", test, sim, None),), lowpass_hz=5000.0)
+    late = ValidationCase(CurveOverlay("shear_b", test, None, None), None, (), 5000.0)
+    r = HtmlReportRenderer(LocalProjectFiles(tmp_path))
+    r.render(dataclasses.replace(data, stages=(static, stage), validation=(late,)), WorkspaceRef("new"))
+    r.render(data, WorkspaceRef("old"))
+    new, old = ((tmp_path / d / "report.html").read_text(encoding="utf-8") for d in ("new", "old"))
+
+    def svg(text: str, case: str) -> str:
+        return re.search(rf'<svg [^>]*aria-label="{case}">.*?</svg>', text)[0]
+    drawn = svg(new, "shear_a")
+    lines = {c: (style, [float(p.split(",")[1]) for p in points.split()]) for c, style, points in
+             re.findall(r'<polyline class="([\w-]+)" style="([^"]+)" points="([^"]+)"', drawn)}
+    width = {c: float(re.search(r"stroke-width:([\d.]+)", style)[1]) for c, (style, _y) in lines.items()}
+    assert set(lines) == {"obs-raw", "sim-raw", "obs", "sim"}
+    assert width["obs"] == width["sim"] > 2 * width["obs-raw"] == 2 * width["sim-raw"]
+    assert min(lines["obs"][1]) > min(lines["obs-raw"][1]) + 50                     # 거른 꼭대기가 거르지 않은 꼭대기보다 낮다
+    for name in ("시험", "해석"):
+        assert f"{name} · 5 kHz로 거른 곡선(판정에 씀)" in drawn and f"{name} · 거르지 않은 곡선" in drawn
+    checked = svg(new, "shear_b")
+    assert checked.count("<polyline") == 2 and "5 kHz로 거른 곡선(지표에 씀)" in checked and "해석" not in checked
+    assert [svg(new, c) for c in ("case_a", "case_b")] == [svg(old, c) for c in ("case_a", "case_b")]
+    assert new[:new.index("</style>")] == old[:old.index("</style>")]

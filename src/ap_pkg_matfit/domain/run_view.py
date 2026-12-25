@@ -14,8 +14,9 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import numpy as np
 
-from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries, onset_shift_s, pulse_incomplete
+from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries, onset_shift_s, pulse_incomplete, shift_time
 from ap_pkg_matfit.domain.errors import MatfitError
+from ap_pkg_matfit.domain.objectives import judged_curves
 from ap_pkg_matfit.domain.optimization import SearchSpace
 
 AT_BOUND_FRACTION = 0.01        # 탐색 범위의 1% 이내 = 경계에 붙음(화면 배지·에이전트 요약 AT_BOUND 공통)
@@ -339,6 +340,7 @@ class Observation:
     lo: np.ndarray
     hi: np.ndarray
     synthetic: bool = False
+    target: tuple[np.ndarray, np.ndarray] | None = None      # 목적함수가 견주는 곡선(여러 벌이면 평균이 아닐 수 있다). None = `mean`
 
 
 def curve_from_result(result: Any, x_kind: str = "") -> tuple[np.ndarray, np.ndarray] | None:
@@ -371,6 +373,16 @@ def _time_curve(x: np.ndarray, y: np.ndarray) -> CurveSeries | None:
         return None
 
 
+def _onset(objective: Mapping[str, Any], observed: CurveSeries, simulated: CurveSeries) -> float | None:
+    """평가와 같은 규칙으로 해석 곡선을 앞으로 당길 시간 [s]. 구할 수 없으면 None."""
+    force = objective.get("onset_force_n")
+    try:
+        return onset_shift_s(observed, simulated, "onset", float(objective.get("onset_fraction", 0.05)),
+                             float(force) if force is not None else None)
+    except (MatfitError, TypeError, ValueError):
+        return None
+
+
 def align_for_display(stage: Mapping[str, Any] | None, obs: "Observation | None",
                       xy: tuple[np.ndarray, np.ndarray]) -> AlignedCurve:
     """Stage 목적함수(계획 스냅샷)가 F–t 시작점 정렬이면 평가와 같은 규칙(`onset_shift_s`)으로 해석 곡선을 옮긴다
@@ -387,15 +399,51 @@ def align_for_display(stage: Mapping[str, Any] | None, obs: "Observation | None"
     ob = _time_curve(obs.x, obs.mean)
     if ob is None:
         return AlignedCurve(xy, None, incomplete)
-    force = obj.get("onset_force_n")
-    try:
-        shift = onset_shift_s(ob, sim, "onset", float(obj.get("onset_fraction", 0.05)),
-                              float(force) if force is not None else None)
-    except (MatfitError, TypeError, ValueError):
-        shift = None
+    shift = _onset(obj, ob, sim)
     if shift is None:
         return AlignedCurve(xy, None, incomplete)
     x = np.asarray(xy[0], dtype=float) - shift
     if obj.get("compare_range") == "observed" and x[-1] >= ob.x[-1]:     # 데이터가 있는 시간까지만 견준다: 해석은 충분히 길다
         incomplete = False
     return AlignedCurve((x, xy[1]), shift, incomplete)
+
+
+@dataclass(frozen=True)
+class FilteredCurves:
+    """떨림을 거른 뒤 견주는 단계의 그림 자료. 해석 곡선은 후보 ID로 찾고, 거르지 않은 곡선은 시작점만 맞춘 것이다."""
+    lowpass_hz: float
+    test: tuple[np.ndarray, np.ndarray]
+    simulated: dict[str, tuple[np.ndarray, np.ndarray]]
+    raw_test: tuple[np.ndarray, np.ndarray]
+    raw_simulated: dict[str, tuple[np.ndarray, np.ndarray]]
+
+
+def judging_stage(plan: Mapping[str, Any] | None, stage: Mapping[str, Any] | None, case_id: str) -> Mapping[str, Any] | None:
+    """이 케이스의 지표를 재는 목적함수가 든 단계: 피팅 단계는 자기 자신, 검증 단계는 같은 시험의 마지막 피팅 단계(리포트의 검증 절과
+    같다)."""
+    if stage is None or stage.get("kind") != "validate":
+        return stage
+    test = next((c.get("test_id") for c in stage.get("cases") or () if str(c.get("case_id")) == case_id), None)
+    return next((s for s in reversed((plan or {}).get("stages") or ()) if s.get("kind") == "fit" and s.get("test_id") == test), None)
+
+
+def filtered_for_display(stage: Mapping[str, Any] | None, obs: Observation | None,
+                         curves: Mapping[str, tuple[np.ndarray, np.ndarray]]) -> FilteredCurves | None:
+    """목적함수가 곡선을 거르는 단계(`lowpass_hz`)면 평가와 같은 순서로(시작점 맞춤 → 자르기 → 거르기) 만든 곡선. 이미 시작점을 맞춘
+    곡선을 주어도 결과가 같다. 거르지 않는 단계거나 시험 곡선이 없으면 None."""
+    obj = (stage or {}).get("objective") or {}
+    hz = float(obj.get("lowpass_hz") or 0.0)
+    test = _time_curve(*(obs.target or (obs.x, obs.mean))) if hz and obs is not None and obs.x_kind == "time" else None
+    if test is None:
+        return None
+    simulated, raw = {}, {}
+    for cid, xy in curves.items():
+        sim = _time_curve(*xy)
+        if sim is None:
+            continue
+        shift = _onset(obj, test, sim) if obj.get("time_align") == "onset" else None
+        moved = sim if shift is None else shift_time(sim, shift)
+        smooth = judged_curves(test, moved, hz)[1]
+        simulated[cid], raw[cid] = (smooth.x, smooth.y), (moved.x, moved.y)
+    smooth = judged_curves(test, test, hz)[0]
+    return FilteredCurves(hz, (smooth.x, smooth.y), simulated, (test.x, test.y), raw)

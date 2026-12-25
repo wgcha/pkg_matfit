@@ -136,6 +136,17 @@ def test_enf_says_where_the_overhang_is_set(make_window, project):
     assert ce.jig_note.isVisibleTo(ce) and "돌출" in ce.jig_note.text() and "테이프 정적 탭의 지그·치수" in ce.jig_note.text()
 
 
+@pytest.mark.parametrize(("tests", "place"), [
+    (("tape_impact",), "테이프 고속 탭의"), (("tape_shear",), "테이프 고속 전단 탭의"),
+    (("tape_impact", "tape_shear"), "테이프 고속 전단 탭이나 테이프 고속 탭의"), (("chit",), "[+ 시험]에서 켠 테이프 고속 전단 탭이나 테이프 고속 탭의")])
+def test_the_frame_note_names_only_the_tabs_of_the_project(make_window, project, tests, place):
+    app = project.app()
+    app.project_service.project_tests = lambda: tests
+    _mp, ce = _tape_side(make_window, app)
+    ce.kind_buttons["dupont"].click()
+    assert ce.jig_note.text() == f"듀폰 지그 판과 구멍은 {place} 지그·치수에서 고칩니다."
+
+
 # ------------------------------------------------------------------------------ 저장 단추와 결과 글의 자리
 @pytest.mark.parametrize("size", [(1600, 900), (1280, 800)])
 def test_save_and_its_result_are_on_the_first_screen(make_window, project, qapp, size):

@@ -70,6 +70,8 @@ class ObjectiveSpec:
             bad.append(f"lowpass_hz는 0 이상의 수: {hz!r}")
         elif hz and self.curve != "force_time":
             bad.append("lowpass_hz는 force_time 곡선에서만 쓴다")
+        elif hz and self.compare_range != "observed":                # 두 곡선을 같은 구간으로 잘라야 끝의 처리가 같다(`lowpass`)
+            bad.append("lowpass_hz는 compare_range observed와 함께 쓴다")
         if bad:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"목적함수 {self.objective_id}: " + "; ".join(bad))
 
@@ -161,6 +163,15 @@ def _smoothed(curve: CurveSeries, start: float, cutoff_hz: float) -> CurveSeries
     return replace(curve, x=x, y=lowpass(x, y, cutoff_hz))
 
 
+def judged_curves(target: CurveSeries, simulated: CurveSeries, lowpass_hz: float) -> tuple[CurveSeries, CurveSeries]:
+    """지표와 R²을 재는 (시험, 해석) 곡선: 시작점을 맞춘 해석(`align_simulated`)을 데이터가 있는 시간까지만 남기고, `lowpass_hz`가 0이
+    아니면 두 곡선의 떨림을 거른다. 결과 화면과 리포트도 이 곡선을 그린다."""
+    simulated = crop(simulated, target.x[0], target.x[-1])
+    if not lowpass_hz:
+        return target, simulated
+    return _smoothed(target, target.x[0], lowpass_hz), _smoothed(simulated, target.x[0], lowpass_hz)
+
+
 def evaluate(
     observed: ObservationSet, simulated: "SimulationResult", spec: ObjectiveSpec,
     geom: FlexureGeometry | None = None,
@@ -178,14 +189,10 @@ def evaluate(
             notes.append("sim_pulse_incomplete")       # 해석 종료시간 부족: 지표가 하한값, 종료시간을 늘린다
         if spec.time_align == "onset" and shift is None:
             notes.append("onset_not_found")
-    r2_points = 201
+    target, r2_points = observed.target, 201
     if until_data_ends:
-        sim_curve = crop(sim_curve, observed.target.x[0], observed.target.x[-1])
-        r2_points = max(r2_points, int(observed.target.x.size))
-    target = observed.target
-    if spec.lowpass_hz:
-        sim_curve = _smoothed(sim_curve, target.x[0], spec.lowpass_hz)
-        target = _smoothed(target, target.x[0], spec.lowpass_hz)
+        target, sim_curve = judged_curves(target, sim_curve, spec.lowpass_hz)
+        r2_points = max(r2_points, int(target.x.size))
     obs_s, obs_i = _features(target, spec, geom)
     sim_s, sim_i = _features(sim_curve, spec, geom)
     results: list[MetricResult] = []

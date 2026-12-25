@@ -504,8 +504,9 @@ class ReportPage(QWidget):
         self.overlay.set_cases(sorted(set(curves) | set(obs)))
         case = self.overlay.case()
         sim = curves.get(case, {}).get("simulated")
-        self.overlay.draw(obs.get(case), {"후보": sim} if sim is not None else {}, "후보", None,
-                          "단계 결과가 아직 없습니다.")
+        drawn = {"후보": sim} if sim is not None else {}
+        self.overlay.draw(obs.get(case), drawn, "후보", None, "단계 결과가 아직 없습니다.", scored=stage.get("kind") != "validate",
+                          filtered=rd.filtered_for_display(rd.judging_stage(self._plan, stage, case), obs.get(case), drawn))
 
     def _show_ranks(self) -> None:
         ranks = rd.rank_summary(self._app.project_root, self.run_id) if self.run_id else []

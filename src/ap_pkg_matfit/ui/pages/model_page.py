@@ -549,13 +549,15 @@ class ModelPage(QWidget):
         self._each("packages_changed")
         self.refresh_materials()
 
-    def _aim_recipes(self, package_id: str) -> str:
-        """새로 저장한 PKG·시편을 대상이 하나도 없는 시험 레시피의 대상으로 켠다(시험 레시피를 먼저 만들었을 때). 반환 = 안내 글."""
+    def _aim_recipes(self, package_id: str, before: Any = None) -> str:
+        """새로 저장한 PKG·시편을 대상이 하나도 없는 시험 레시피의 대상으로 켠다(시험 레시피를 먼저 만들었을 때). 고쳐 저장한 시편이면
+        `before`(고치기 전)로는 쓸 수 없던 시험에만 켠다: 사람이 끈 대상을 다시 켜지 않는다. 반환 = 안내 글."""
         if getattr(self._app, "recipe_links", None) is None:
             return ""
         try:
             package = self._app.project_service.load().package(package_id)
-            aimed = [p.aim(package) for p in self.test_panels.values() if hasattr(p, "aim")]
+            aimed = [p.aim(package) for p in self.test_panels.values() if hasattr(p, "aim")
+                     and not (before is not None and p.fits(before))]
         except Exception as e:  # noqa: BLE001 - PKG·시편은 이미 저장됐다
             aimed = [([], [e])]
         done = [mid for mids, _failed in aimed for mid in mids]
@@ -854,6 +856,7 @@ class ModelPage(QWidget):
         if ed is not None and not ed.check_now():
             return False
         try:
+            before = None if ed is None else self._app.project_service.load().package(ed.coupon_id)
             self._apply_package()
         except Exception as e:  # noqa: BLE001
             # 표 입력 오류(ValueError)는 내용만 보여 준다("INTERNAL: ValueError:" 접두 없이)
@@ -861,6 +864,8 @@ class ModelPage(QWidget):
             self._save_failed = True
             return False
         self._save_failed = False
+        if before is not None:
+            self._aim_note = self._aim_recipes(ed.coupon_id, before)
         self.reload_project()
         alias_note, self._alias_note = self._alias_note, ""
         aim_note, self._aim_note = self._aim_note, ""
@@ -871,7 +876,7 @@ class ModelPage(QWidget):
         redo = (f"확정된 시험 레시피와 형상이 달라졌습니다. {'·'.join(stale)}: [미리보기]로 새 {cm.josa(what, '을/를')} 확인한 뒤 "
                 "[시험 레시피 확정]을 다시 누르세요.") if stale else ""
         if ed is not None:
-            notes = [redo, *(i.message for i in ed.warnings), *self._missing_note(), alias_note]
+            notes = [aim_note.strip(), redo, *(i.message for i in ed.warnings), *self._missing_note(), alias_note]
             text = " ".join(t if t.endswith(".") else f"{t}." for t in notes if t)
             say(self.pkg_message, f"시편 저장됨 — {text}" if text else "시편 저장됨", "warning" if text else "success")
             return True

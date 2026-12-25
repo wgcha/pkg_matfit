@@ -19,8 +19,8 @@ from ap_pkg_matfit.domain.curves import ABSORBED_ENERGY
 from ap_pkg_matfit.domain.energy_check import FLAG_NOTES
 from ap_pkg_matfit.domain.geometry import FRAME_TESTS
 from ap_pkg_matfit.domain.run_view import (  # noqa: F401 - 화면 모듈·시험이 이 이름들을 run_data에서 import한다
-    AlignedCurve, Candidate, Observation, ParamRow, StageLive, align_for_display, as_float, best_of, best_so_far,
-    candidates_of, case_of_job, curve_from_result, param_rows, plan_stage, stage_live_from,
+    AlignedCurve, Candidate, FilteredCurves, Observation, ParamRow, StageLive, align_for_display, as_float, best_of, best_so_far,
+    candidates_of, case_of_job, curve_from_result, filtered_for_display, judging_stage, param_rows, plan_stage, stage_live_from,
 )
 from ap_pkg_matfit.domain.test_kinds import TAPE_STATIC, TEST_KINDS
 from ap_pkg_matfit.ui import _files
@@ -298,21 +298,20 @@ def read_observation(root: Path, meta_rel: str) -> Observation | None:
     meta = _read_json(mp)
     if not isinstance(meta, dict):
         return None
-    band = _read_csv(mp.parent / "band.csv")
+    band, tgt = (_read_csv(mp.parent / f"{name}.csv") for name in ("band", "target"))
+    target = (np.array([_f(r["x"]) for r in tgt]), np.array([_f(r["y"]) for r in tgt])) if tgt else None
     if band:
         x = np.array([_f(r["x"]) for r in band])
         mean = np.array([_f(r["mean"]) for r in band])
         lo = np.array([_f(r["min"]) for r in band])
         hi = np.array([_f(r["max"]) for r in band])
     else:
-        tgt = _read_csv(mp.parent / "target.csv")
-        if not tgt:
+        if target is None:
             return None
-        x = np.array([_f(r["x"]) for r in tgt])
-        mean = np.array([_f(r["y"]) for r in tgt])
+        x, mean = target
         lo, hi = mean, mean
     return Observation(str(meta.get("case_id")), str(meta.get("x_kind", "")), str(meta.get("x_unit", "")),
-                       str(meta.get("y_unit", "N")), x, mean, lo, hi, bool(meta.get("synthetic")))
+                       str(meta.get("y_unit", "N")), x, mean, lo, hi, bool(meta.get("synthetic")), target)
 
 
 def stage_observations(root: Path, stage: Mapping[str, Any] | None) -> dict[str, Observation]:

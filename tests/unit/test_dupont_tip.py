@@ -72,7 +72,7 @@ def test_the_told_values_make_a_mesh(shape):
         fix = text.split(" — ")[1]
         found = re.findall(NUMBER, fix)
         if not found:
-            assert "평평하게(비움)" in fix or "함께 키우세요" in fix
+            assert "0(평평)으로 하세요" in fix or "함께 키우세요" in fix
             return
         name, value = found[0][0], float(found[0][1])
         diameter, length = value if name == "지름" else diameter, value if name == "길이" else length
@@ -82,7 +82,7 @@ def test_the_told_values_make_a_mesh(shape):
 
 @pytest.mark.parametrize(("shape", "path", "text"), [
     ((20.0, 20.0, 10.0), "tip.cap_radius_mm", "팁 끝 R 10 mm가 팁 반지름 10 mm와 거의 같아 둥근 끝의 가장자리가 너무 가파릅니다 — R을 10.1 mm "
-                                              "이상으로 키우거나 평평하게(비움) 하세요"),
+                                              "이상으로 키우거나 0(평평)으로 하세요"),
     ((20.0, 5.0, 12.0), "tip.length_mm", "팁 길이 5 mm가 둥근 끝의 높이 5.367 mm보다 짧습니다 — 길이를 6.72 mm 이상으로 늘리거나 R을 14.5 mm "
                                          "이상으로 키우세요"),
     ((20.0, 7.35, 10.5), "tip.length_mm", "와 비슷해 팁 가장자리가 너무 얇습니다"),

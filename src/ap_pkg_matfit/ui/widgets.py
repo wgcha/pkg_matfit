@@ -14,9 +14,10 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen, QPolygon
 from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QToolTip,
                                QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.domain.labels import RAW_CURVE, filtered_curve
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.run_data import (AWAITING, BLOCKED, CANCELLED, DEMO_TEXT, DONE, FAILED, METRIC_KO, PENDING, RUNNING,
-                                       Candidate, Kpi, Node, Observation, ParamRow, best_so_far)
+                                       Candidate, FilteredCurves, Kpi, Node, Observation, ParamRow, best_so_far)
 
 # 노드 상태 → (테두리, 배경, 글자, 아이콘)
 _NODE_STYLE = {
@@ -247,9 +248,11 @@ class OverlayChart(QWidget):
 
     def draw(self, obs: Observation | None, curves: Mapping[str, tuple[np.ndarray, np.ndarray]],
              best_id: str | None, selected_id: str | None, empty: str = "곡선 데이터가 아직 없습니다.",
-             running: Sequence[str] = (), note: str = "") -> None:
+             running: Sequence[str] = (), note: str = "", filtered: FilteredCurves | None = None, scored: bool = True) -> None:
         """`running`: 아직 loss가 없는(다른 케이스 해석 중인) 후보 id. 끝난 케이스 곡선을 보라 점선으로 먼저 그린다.
-        `note`: 그림 왼쪽 위 안내 글(예: F–t 시작점 정렬 이동량·종료 시간 부족 경고)."""
+        `note`: 그림 왼쪽 위 안내 글(예: F–t 시작점 정렬 이동량·종료 시간 부족 경고).
+        `filtered`: 떨림을 거른 뒤 견주는 단계의 곡선. 있으면 이것을 굵게 그리고 거르지 않은 시험·최적·선택 곡선은 옅고 가늘게 깐다.
+        `scored`: 합격 판정에 쓰는 케이스인가(범례의 말)."""
         fig = self.figure
         fig.clear()
         ax = fig.add_subplot(111)
@@ -258,7 +261,19 @@ class OverlayChart(QWidget):
             self.canvas.draw_idle()
             return
         theme.style_axes(ax, grid_axis="both")
-        if obs is not None:
+        used = ""                                                 # 거른 곡선의 범례에 덧붙이는 말
+        if filtered is not None and obs is not None:
+            used = f" · {filtered_curve(filtered.lowpass_hz, scored)}"
+            curves = filtered.simulated
+            if np.any(obs.hi > obs.lo):
+                ax.fill_between(obs.x, obs.lo, obs.hi, color="#9CA3AF", alpha=0.2, linewidth=0, label=f"시험 범위(최소–최대) · {RAW_CURVE}")
+            faint = {"linewidth": 0.8, "alpha": 0.75}
+            ax.plot(*filtered.raw_test, color="#9CA3AF", label=f"시험 · {RAW_CURVE}", **faint)
+            for cid, color, name in ((selected_id, "#FCD34D", "선택"), (best_id, "#93C5FD", "최적")):
+                if cid in filtered.raw_simulated and not (name == "선택" and cid == best_id):
+                    ax.plot(*filtered.raw_simulated[cid], color=color, label=f"{name} {cid} · {RAW_CURVE}", **faint)
+            ax.plot(*filtered.test, color="#4B5563", linestyle=(0, (4, 3)), linewidth=2.2, label=f"시험{used}", zorder=4)
+        elif obs is not None:
             ax.fill_between(obs.x, obs.lo, obs.hi, color="#9CA3AF", alpha=0.28, linewidth=0, label="시험 범위(최소–최대)")
             ax.plot(obs.x, obs.mean, color="#4B5563", linestyle=(0, (4, 3)), linewidth=1.6, label="시험 평균")
         first = first_run = True
@@ -270,14 +285,14 @@ class OverlayChart(QWidget):
                         label="해석 중 후보(끝난 케이스)" if first_run else None)
                 first_run = False
                 continue
-            ax.plot(x, y, color="#93C5FD", linewidth=0.9, alpha=0.75, label="후보 해석" if first else None)
+            ax.plot(x, y, color="#93C5FD", linewidth=0.9, alpha=0.75, label=("후보 해석 · 거른 곡선" if used else "후보 해석") if first else None)
             first = False
         if selected_id and selected_id in curves and selected_id != best_id:
             x, y = curves[selected_id]
-            ax.plot(x, y, color="#F59E0B", linewidth=2.2, label=f"선택 {selected_id}")
+            ax.plot(x, y, color="#F59E0B", linewidth=2.2, label=f"선택 {selected_id}{used}")
         if best_id and best_id in curves:
             x, y = curves[best_id]
-            ax.plot(x, y, color=theme.ACCENT, linewidth=2.4, label=f"최적 {best_id}")
+            ax.plot(x, y, color=theme.ACCENT, linewidth=2.4, label=f"최적 {best_id}{used}")
         if obs is not None:
             ax.set_xlabel(f"{_X_LABEL.get(obs.x_kind, obs.x_kind)} [{obs.x_unit}]")
             ax.set_ylabel(f"하중 [{obs.y_unit}]")

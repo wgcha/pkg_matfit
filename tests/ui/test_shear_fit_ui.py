@@ -11,6 +11,7 @@ from ap_pkg_matfit.ui.pages.material_table import COLUMN_OF
 from ap_pkg_matfit.ui.run_data import Kpi
 from ap_pkg_matfit.ui.widgets import KpiCard
 from tests.fixtures import tape_impact as normal
+from tests.fixtures.make_project import submit_and_run
 from tests.fixtures.shear_flow import OWN_RATES, TRUTH, make_flow_project
 from tests.fixtures.tape_impact import add_measured_dataset, tape_impact_registered, write_impact_recipe
 from tests.fixtures.tape_shear import (
@@ -92,3 +93,45 @@ def test_a_filtered_force_card_shows_its_name(qapp):
     assert card.name.text() == LABEL
     card.set_kpi(Kpi("peak_force", "N", 100.0, 99.0, 1.0, "f_1"))
     assert card.name.text() == before
+
+
+# ---------------------------------------------------------------- 결과 그래프: 판정에 쓴 거른 곡선
+
+def _lines(overlay) -> dict[str, tuple[float, float]]:
+    """범례 이름 → (꼭대기 [N], 선 굵기)."""
+    return {line.get_label(): (float(max(line.get_ydata())), line.get_linewidth()) for line in overlay.figure.axes[0].lines}
+
+
+def test_the_charts_draw_what_the_judgement_used(tmp_path, make_window, pump):
+    """전단 단계만: 거른 시험·해석을 굵게, 거르지 않은 곡선을 옅고 가늘게. 거른 곡선의 꼭대기가 카드의 최대 충격력이다."""
+    fx, app = make_flow_project(tmp_path)
+    add_measured_dataset(app, "imp_3", normal.measured(NORMAL_FRAME, 3000.0))
+    rid = submit_and_run(app, write_impact_recipe(fx.root, [stage(TAPE_SHEAR, "shear", ["shear_2"], SHEAR_KEYS, evaluations=3),
+                                                            stage(TAPE_IMPACT, "normal", ["imp_3"], NORMAL_KEYS, evaluations=3)],
+                                                  package="shear_a"))
+    win = make_window(app)
+    page = win.pages["report"]
+    page.set_run(rid)
+    used, raw = "5 kHz로 거른 곡선(판정에 씀)", "거르지 않은 곡선"
+    page.stage_combo.setCurrentIndex(page.stage_combo.findText("shear"))
+    page._draw_overlay()                                                                           # noqa: SLF001
+    row = next(r for r in page._rows if (r["stage_id"], r["metric"]) == ("shear", "peak_force"))   # noqa: SLF001
+    drawn = _lines(page.overlay)
+    assert set(drawn) == {f"시험 · {used}", f"최적 후보 · {used}", f"시험 · {raw}", f"최적 후보 · {raw}"}
+    assert drawn[f"시험 · {used}"][0] == pytest.approx(float(row["observed"]), rel=1e-6)
+    assert drawn[f"최적 후보 · {used}"][0] == pytest.approx(float(row["simulated"]), rel=1e-6)
+    assert min(w for n, (_p, w) in drawn.items() if used in n) > 2 * max(w for n, (_p, w) in drawn.items() if raw in n)
+    assert drawn[f"시험 · {raw}"][0] > 1.01 * drawn[f"시험 · {used}"][0]
+    page.stage_combo.setCurrentIndex(page.stage_combo.findText("normal"))
+    page._draw_overlay()                                                                           # noqa: SLF001
+    assert "시험 평균" in _lines(page.overlay) and not any(raw in n or used in n for n in _lines(page.overlay))
+
+    panel = win.pages["monitor"].panel
+    win.pages["monitor"].attach_run(rid)
+    panel.stage_combo.setCurrentIndex(panel.stage_combo.findText("shear"))
+    pump(lambda: False, 0.3)
+    panel.refresh_graphics()
+    live = _lines(panel.overlay)
+    best = next(n for n in live if n.startswith("최적") and used in n)
+    assert live[best][0] == pytest.approx(float(row["simulated"]), rel=1e-6)
+    assert live[f"시험 · {used}"][0] == pytest.approx(float(row["observed"]), rel=1e-6)
