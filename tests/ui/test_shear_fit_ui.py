@@ -7,7 +7,7 @@ from ap_pkg_matfit.application.dupont_fit import NORMAL, SHEAR
 from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_SHEAR
 from ap_pkg_matfit.ui.pages import stage_page as SP
 from ap_pkg_matfit.ui.pages.coupon_editor import FRAME
-from ap_pkg_matfit.ui.pages.material_table import PARAMS
+from ap_pkg_matfit.ui.pages.material_table import COLUMN_OF
 from ap_pkg_matfit.ui.run_data import Kpi
 from ap_pkg_matfit.ui.widgets import KpiCard
 from tests.fixtures import tape_impact as normal
@@ -29,7 +29,7 @@ def _registered():
 
 
 def _shown(table) -> set[str]:
-    return {p for i, p in enumerate(PARAMS) if not table.table.isColumnHidden(2 + i)}
+    return {p for p, c in COLUMN_OF.items() if not table.table.isColumnHidden(c)}
 
 
 def test_the_speed_choice_follows_the_selected_row(tmp_path, make_window, pump):
