@@ -30,6 +30,8 @@
 | `slow_base_unseen`, `slow_base_reason` | 이 시험의 가장 느린 곡선을 "속도 항까지"의 바탕으로 쓸 때 찾을 수 없는 속도 값과 그 까닭(비우면 없음). 처음 고르는 변수에서 빼고 까닭을 보인다(단계 30 §7) | `speed_plan`, `recipe_compiler` |
 | `rate_labels`, `rate_name` | `rate_params`의 사용자 이름(같은 순서) / 기준 속도와 견주는 속도의 이름(테이프 = "테이프 속도") | 컴파일러 경고 글(시험 이름을 적지 않는다) |
 | `data_note` | 데이터 등록 자리의 한 줄 안내(기본 빈 글 = 안내 없음, 단계 27c) | 3번 데이터 등록 |
+| `kpi_metrics` | 6번 결과 지표 카드(시험 플러그인이 재는 지표 가운데). 빈 튜플 = 곡선 x 축으로: 시간이면 최대 충격력·충격량·접촉 시간, 변위면 5대 지표. 테이프 정적·준정적 압축 = 강성·최대 하중·흡수 에너지 | `run_data.card_metrics`(6번 카드는 고른 단계의 시험으로 고른다) |
+| `start_estimate` | 시편 설계 탭에 [초기값 추정]이 있는 시험(테이프 정적·고속·고속 전단). 4번 변수 고르기 창의 '시작값은 … [초기값 추정]으로' 안내를 이 시험에만 보인다 | `stage_pick.StagePickDialog` |
 
 카탈로그 `TEST_KINDS`(등록 순서 = 화면 순서, 첫 설명서 = 기본 시험): `ids()`, `all()`, `get`/`require`, `match`(정확히 → 같은 계열),
 `resolve`(match → 기본 시험), `by_jig_kind`, `model_tabs(include_legacy)`, `model_tab_of`, `input_panel`. 같은 설명서 재등록은 무시,

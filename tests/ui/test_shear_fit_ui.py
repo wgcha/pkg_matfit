@@ -67,6 +67,32 @@ def test_the_speed_choice_follows_the_selected_row(tmp_path, make_window, pump):
     assert seen() == ("속도", "한 속도 카드 · 3 m/s") and page.table.item(0, SP.C_CASES).text() == "shear_3"      # 시험이 하나면 이름 없음
 
 
+def test_a_removed_stage_is_told_only_beside_its_own_test(tmp_path, make_window):
+    """시험이 둘이면 고르기 칸 말풍선의 뺀 단계 글은 그 단계를 뺀 시험을 볼 때만 보인다. 시험 이름은 단계 표에서 잘리지 않는다."""
+    fx, app = make_flow_project(tmp_path)
+    for cid, velocity in NORMAL_CASES.items():
+        add_measured_dataset(app, cid, normal.measured(NORMAL_FRAME, velocity))
+    win = make_window(app)
+    page = win.pages["stage"]
+    win.resize(1280, 720)
+    win.tabs.setCurrentWidget(page)
+    page.picker.choose(write_impact_recipe(fx.root, [
+        stage(TAPE_IMPACT, "normal", ["imp_3"], NORMAL_KEYS), stage(TAPE_SHEAR, "low", ["shear_2"], SHEAR_KEYS, lock="static"),
+        stage(TAPE_SHEAR, "high", ["shear_3"], SHEAR_RATES[1:], lock_from="low.static")], package=NORMAL_FRAME))
+    page.table.selectRow(2)
+    names = [page.table.cellWidget(i, SP.C_TEST) for i in range(3)]
+    assert [c.currentText() for c in names] == ["테이프 고속", "테이프 고속 전단", "테이프 고속 전단"]
+    assert all(c.sizeHint().width() <= c.width() for c in names) and page.table.horizontalScrollBar().maximum() == 0
+    _pick(page, "한 속도 카드 · 3 m/s")
+    assert [r.stage_id for r in page.model.rows] == ["normal", "high"] and page.message.property("tone") == "warning"
+    warned = page.speed_combo.toolTip()
+    assert warned.startswith("⚠ ") and "low" in warned and warned.endswith(SP.SPEED_TIP)
+    page.table.selectRow(0)
+    assert page.speed_combo.toolTip() == SP.SPEED_TIP
+    page.table.selectRow(1)
+    assert page.speed_combo.toolTip() == warned
+
+
 def test_the_shear_frame_estimates_applies_and_saves(tmp_path, make_window, pump):
     _fx, app = make_flow_project(tmp_path)
     s = Screen(app, make_window(app), pump)
@@ -139,7 +165,7 @@ def test_the_charts_draw_what_the_judgement_used(tmp_path, make_window, pump):
     other = {k: v for k, v in row.items() if k != "label"} | {"stage_id": "normal", "case_id": "imp_3"}
     for rows, names, foot in ((page._rows, ["shear_2 · 최대 충격력"], LABEL),                      # noqa: SLF001
                               ([*page._rows, other], ["imp_3 · 최대 충격력", "shear_2 · 최대 충격력*"], f"* {LABEL}")):      # noqa: SLF001
-        page._plot(rows, True)                                                                     # noqa: SLF001
+        page._plot(rows)                                                                           # noqa: SLF001
         bars = page.figure.axes[0]
         assert sorted(t.get_text() for t in bars.get_yticklabels() if "최대 충격력" in t.get_text()) == names
         assert bars.get_xlabel().split("\n")[1:] == [foot]

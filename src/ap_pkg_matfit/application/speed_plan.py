@@ -512,9 +512,10 @@ def _with_rates(rows: Sequence[StageRow], at: int, used: Sequence[SpeedGroup], k
             if not _is_slow_base(ready, kind, used):
                 ready = replace(ready, cases=used[0].case_ids)
             used = used[1:]
-        if not ready.material_keys or {k.partition(".")[2] for k in ready.material_keys} & set(kind.rate_params):
+        reset = not ready.material_keys or bool({k.partition(".")[2] for k in ready.material_keys} & set(kind.rate_params))
+        if reset:
             ready = _with_keys(ready, "static", new_row)
-        ready = _joint_base(ready, kind, new_row)
+        ready = _joint_base(ready, kind, new_row, fresh=reset)
         head = [ready if r is base else r for r in head]
         lock = f"{ready.stage_id}.{ready.lock_output}"
     stage = replace(rows[at], cases=tuple(cid for g in used for cid in g.case_ids), lock_from=lock, parallel=False)
@@ -539,16 +540,17 @@ def _base_for(rows: Sequence[StageRow], at: int, used: Sequence[SpeedGroup], kin
         if _finds(r, kind):
             return r, [], f"앞 단계의 확정값을 받도록 바꿨습니다({_names((r,), kind)})"
     for r in statics:                                                 # 함께 맞추는 시험만: 정적 이름 값을 더 찾게 해 바탕으로 쓴다
-        if _finds(_joint_base(r, kind, new_row), kind):
+        if _finds(wider := _joint_base(r, kind, new_row), kind):
+            gone = [k.partition(".")[2] for k in r.material_keys if k not in wider.material_keys]
             return r, [], (f"앞 단계의 확정값을 받도록 바꿨습니다({_names((r,), kind)}) · {r.stage_id}에서 "
-                           f"{kind.speed_values[0]}도 찾습니다")
+                           f"{kind.speed_values[0]}도 찾습니다" + (f"({', '.join(dict.fromkeys(gone))}는 뺐습니다)" if gone else ""))
     free = [r for r in others if r.test == kind.test_id and not r.lock_from]
     back = _returning(removed, kind, used)
     if back and not (free and back[-1].test == kind.test_id):         # 이 시험의 단계를 새로 만들었으면 옛것은 되돌리지 않는다
         return None, back, f"계획에 되돌린 {_names(back, kind)}"
     if str(rows[at].raw.get("lock_from") or "").startswith("project:"):
         return None, [], "불러온 계획이 쓰던 확정값 파일을 다시 받도록 바꿨습니다"
-    made = _joint_base(new_row(*static, "static"), kind, new_row) if static is not None else None
+    made = _joint_base(new_row(*static, "static"), kind, new_row, fresh=True) if static is not None else None
     if made is None or len(used) > 1 and not _finds(made, kind):      # 정적 데이터가 다른 값만 정하는 시편이다
         if kind.rate_base == JOINT:
             return None, [], ""
@@ -560,21 +562,42 @@ def _base_for(rows: Sequence[StageRow], at: int, used: Sequence[SpeedGroup], kin
     return None, [made], f"정적 값을 찾는 단계를 앞에 넣었습니다: {made.stage_id}({', '.join(made.cases)})"
 
 
-def _joint_base(row: StageRow, kind: TestKind, new_row: NewRow) -> StageRow:
+def _joint_base(row: StageRow, kind: TestKind, new_row: NewRow, *, fresh: bool = False) -> StageRow:
     """함께 맞추는 시험(`TestKind.rate_base` "joint")의 바탕이 될 같은 계열 정적 단계. 이 시험이 정하는 값을 하나도 찾지 않으면(정적
     시험은 기준값이 있을 때만 σy·Etan을 기본으로 고른다, `TestKind.fit_keys` 둘째 칸) 이 시험의 정적 구분 기본 변수 가운데 그 정적 시험도
     정하는 것(두 설명서의 `fit_keys`, 속도 값 빼고)을 더 찾게 한다 — 바탕이 정적 이름 값을 넘겨야 이 시험의 단계가 속도 항만 찾는다.
-    변수는 `new_row`(이 시험 · 그 단계의 케이스 · 정적 구분)가 고른 것이라 후보 규칙(탐색할 수 없는 키)을 따른다. 시도 횟수는
-    권장값이던 단계만 따라간다. 그 밖의 시험·단계는 그대로 돌려준다."""
-    if kind.rate_base != JOINT or not _is_static_kin(row.test, kind) or _finds(row, kind):
+    그때 정적 시험의 기본 변수 가운데 이 시험이 정하지 않는 것(`_base_only`, 준정적 압축의 static_e: 크로스헤드 변위로는 작게 나와
+    [변수 추천]도 고르지 않는다)은 뺀다. 바탕이 넘길 값은 이 시험이 받는 정적 이름 값이고, 빼면 재료 값을 쓴다. `fresh` = 속도 칸이
+    기본 변수로 새로 채운 단계: 이 시험이 정하는 값을 이미 찾아도 그런 변수를 뺀다(사용자가 고른 단계는 고른 대로 둔다). 빼고 나면 이
+    시험이 정하는 값이 남지 않을 때는 빼지 않는다. 변수는 `new_row`(이 시험 · 그 단계의 케이스 · 정적 구분)가 고른 것이라 후보
+    규칙(탐색할 수 없는 키)을 따른다. 시도 횟수는 권장값이던 단계만 따라간다. 그 밖의 시험·단계는 그대로 돌려준다."""
+    if kind.rate_base != JOINT or not _is_static_kin(row.test, kind) or not row.material_keys:
+        return row
+    found = _finds(row, kind)
+    if found and not fresh:
         return row
     names = {n for part in TEST_KINDS.require(row.test).fit_keys for n in part} - set(kind.rate_params)
-    more = [k for k in new_row(kind.test_id, row.cases, "static").material_keys if k.partition(".")[2] in names]
-    keys = tuple(dict.fromkeys((*row.material_keys, *more)))
+    more = () if found else [k for k in new_row(kind.test_id, row.cases, "static").material_keys if k.partition(".")[2] in names]
+    drop = _base_only(row.test, kind)
+    keys = tuple(dict.fromkeys((*(k for k in row.material_keys if k.partition(".")[2] not in drop), *more)))
+    if not _finds_own(keys, kind):
+        keys = tuple(dict.fromkeys((*row.material_keys, *more)))
     if keys == row.material_keys:
         return row
     return replace(row, material_keys=keys,
                    max_evaluations=suggested_evaluations(len(keys)) if row.auto_evaluations else row.max_evaluations)
+
+
+def _base_only(static_test: str, kind: TestKind) -> set[str]:
+    """정적 시험의 기본 변수(설명서 `fit_keys`) 가운데 함께 맞추는 시험 `kind`가 정하지 않는 이름: 바탕 단계가 넘기지 않는다."""
+    own = {n for part in kind.fit_keys for n in part}
+    return {n for part in TEST_KINDS.require(static_test).fit_keys for n in part} - own - set(kind.rate_params)
+
+
+def _finds_own(keys: Iterable[str], kind: TestKind) -> bool:
+    """찾는 키 가운데 이 시험이 정하는 값이 있는가(`_finds`와 달리 빈 키는 아니다)."""
+    names = {n for part in kind.fit_keys for n in part}
+    return any(k.partition(".")[2] in names for k in keys)
 
 
 def _joint(rows: Sequence[StageRow], at: int, used: Sequence[SpeedGroup], kind: TestKind, new_row: NewRow,

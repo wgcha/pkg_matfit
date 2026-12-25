@@ -1107,15 +1107,16 @@ class ModelPage(QWidget):
         except Exception as e:  # noqa: BLE001
             say(self.pkg_message, describe_error(e), "danger")
             return None
+        specimen = self._specimen_editor() is not None
         if not proposals:
-            say(self.pkg_message, "제안할 재료가 없습니다(PKG에 재료 이름이 없습니다).", "warning")
+            say(self.pkg_message, f"제안할 재료가 없습니다({'시편' if specimen else 'PKG'}에 재료 이름이 없습니다).", "warning")
             return None
         options = list(mt.family_options())
         values, _clear, _errs = mt.values()
         now_bounds = {k: (b.lower, b.upper, b.source) for k, (_s, b) in mt.key_bounds().items()}
         dlg = MaterialProposeDialog(proposals, options, values,
                                     lambda mat, fid: advisor.proposal_for(pkg_id, mat, fid, **ctx), self,
-                                    current_bounds=now_bounds, save=self.pkg_save_btn.text())
+                                    current_bounds=now_bounds, save=self.pkg_save_btn.text(), specimen=specimen)
         self.run_propose(dlg)
         if not dlg.applied:
             return dlg
@@ -1243,7 +1244,7 @@ class ModelPage(QWidget):
         dlg = MaterialProposeDialog(rows, options, values,
                                     lambda mat, fid: advisor.proposal_for(pkg_id, mat, fid, **ctx), self,
                                     current_bounds=now_bounds, agent=True, skipped=skipped,
-                                    save=self.pkg_save_btn.text())
+                                    save=self.pkg_save_btn.text(), specimen=self._specimen_editor() is not None)
         self.run_propose(dlg)
         applied: list[str] = []
         if dlg.applied:

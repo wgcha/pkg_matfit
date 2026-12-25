@@ -1027,7 +1027,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         pkgs = {p.package_id: p for p in self._packages}
         keys = {p: km.change_key(cur, pkgs.get(p)) for p in applies} if cur is not None else {}
         previews = {p: e.summary for (mid, p), e in self._previews.items() if mid == self._method_id}
-        dirty = self.unsaved
+        dirty = self.form_dirty             # ①·배지는 시험 레시피 폼만(하중 편집은 하중 탭의 [하중 저장]이 알린다)
         loose = {p: v for p, v in self.pending_links(mine).items() if p in applies}
         steps = km.combo_steps(method_id=self._method_id, dirty=dirty, issues=self._issues_by,
                                pkg_dirty=self._pkg_dirty(), applies=applies, previews=previews, keys=keys,

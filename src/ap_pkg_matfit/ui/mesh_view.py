@@ -76,6 +76,7 @@ class MeshCanvas(QWidget):
         self.home = VIEWS["등각"]
         self.impact_dir: np.ndarray | None = None     # 충격 방향(축 표시 옆 화살표)
         self.empty_text = "[미리보기]를 실행하면 3D 메쉬가 표시됩니다."
+        self.failure = ""                              # 모델을 만들지 못한 까닭(비면 empty_text): 빈 화면 가운데 빨간 글
         self.yaw, self.pitch = VIEWS["등각"]
         self.zoom = 1.0
         self.pan = QPointF(0.0, 0.0)                   # 화면 이동(픽셀)
@@ -137,6 +138,7 @@ class MeshCanvas(QWidget):
         self.center = np.asarray(center, dtype=float)
         self.nodes = nodes - center
         self.faces = np.asarray(faces, dtype=np.int64).reshape(-1, 4)
+        self.failure = ""
         self.face_pid = np.zeros(len(self.faces), dtype=np.int64)
         self.face_rig_pid = np.zeros(len(self.faces), dtype=np.int64)
         self.highlight_boxes, self.highlight_pids, self.highlight_rig = [], set(), set()
@@ -163,11 +165,13 @@ class MeshCanvas(QWidget):
         self.explode = bool(on)
         self.update()
 
-    def clear(self) -> None:
+    def clear(self, failure: str = "") -> None:
+        """그림을 지운다. failure = 모델을 만들지 못한 까닭(빈 화면 가운데에 안내 글 대신 빨간 글로)."""
         self.nodes = np.zeros((0, 3))
         self.faces = np.zeros((0, 4), dtype=np.int64)
         self.background = np.zeros(0, dtype=bool)
         self.legend = []
+        self.failure = failure
         self.update()
 
     # ---- 보기
@@ -289,8 +293,9 @@ class MeshCanvas(QWidget):
         p.fillRect(self.rect(), QColor("#F8FAFC"))
         vis = np.ones(len(self.faces), dtype=bool) if self.show_background else ~self.background
         if len(self.faces) == 0 or not vis.any():
-            p.setPen(QColor(theme.TEXT_FAINT))
-            p.drawText(self.rect(), Qt.AlignCenter, self.empty_text)
+            p.setPen(QColor(theme.FAIL_FG if self.failure else theme.TEXT_FAINT))
+            box = self.rect().adjusted(24, 16, -24, -16)
+            p.drawText(box, int(Qt.AlignCenter | Qt.TextWordWrap), self.failure or self.empty_text)
             p.end()
             return
         rot = rotation(self.yaw, self.pitch)
@@ -485,6 +490,11 @@ class MeshViewer(QWidget):
         foot.addWidget(hint, 1)
         foot.addWidget(self.info)
         lay.addLayout(foot)
+
+    def show_failure(self, text: str) -> None:
+        """모델을 만들지 못했다: 빈 그림 가운데에 까닭을 빨간 글로(아래 정보 줄은 비운다). 다음 모델을 그리면 사라진다."""
+        self.canvas.clear(text)
+        self.info.setText("")
 
     def set_preview(self, preview) -> None:
         """ModelPreview 표시. `rig_scene`(CHIT 고정 시험기)이 있으면 회색 배경으로 함께 그린다."""

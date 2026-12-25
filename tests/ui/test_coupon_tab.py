@@ -23,6 +23,7 @@ from ap_pkg_matfit.ui.pages.verify_plan import V_PKG
 from ap_pkg_matfit.ui.variable_diagram import ACCENT, CAPTION_HEIGHT, VariableDiagram
 from tests.fixtures.material_card_files import CURVE_E, ERODING_C
 from tests.fixtures.package_models import synthetic_package_bytes
+from tests.fixtures.tape_static import make_tape_project
 
 
 def _files(root) -> dict[str, bytes]:
@@ -183,6 +184,21 @@ def test_new_copy_delete_ids(tape):
     ce.crack_spin.setValue(1.0)
     assert ce.delete_coupon() and ce.coupon_id == "dcb" and not mp.unsaved_package()
     assert set(_coupons(app)) == {"dcb", "dcb_2"} and "삭제했습니다" in ce.note.text()
+
+
+def test_a_coupon_used_by_a_case_is_refused_before_any_question(make_window, tmp_path):
+    """케이스가 쓰는 테이프 시편: '삭제할까요?'·저장 여부를 묻기 전에 서비스와 같은 검사(`check_delete_package`)로 거절한다."""
+    _fx, app = make_tape_project(tmp_path, datasets=False)
+    mp = make_window(app).pages["model"]
+    mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
+    mp.show_side("tape")
+    ce = mp.coupon_editor
+    gone = ce.coupon_id
+    ce.confirm_delete = lambda _t: pytest.fail("지울 수 없는 시편인데 '삭제할까요?'를 물었다")
+    mp.confirm_switch = lambda _t: pytest.fail("지울 수 없는 시편인데 편집을 저장할지 물었다")
+    ce.crack_spin.setValue(ce.crack_spin.value() + 1.0)                            # 저장 안 한 편집도 그대로 둔다
+    assert not ce.delete_coupon() and f"시편 {gone}를 쓰는 케이스가 있어 지울 수 없습니다" in ce.note.text()
+    assert mp.unsaved_package() and gone in _coupons(app)
 
 
 # ------------------------------------------------------------------------------ PKG와 재료 이름을 함께 쓸 때
@@ -523,6 +539,7 @@ def test_propose_window_uses_coupon_materials(tape):
     mp.run_propose = run
     mt.propose_btn.click()
     assert seen[0][0] == "polymer.psa" and "[시편 저장]" in seen[0][1] and "PKG 저장" not in seen[0][1]
+    assert "적층" not in seen[0][1] and "층 이름" not in seen[0][1]                 # 시편 문장(층·적층 위치 없음)
     assert mt.families()["tape"] == "polymer.psa" and "[시편 저장]을 누르면" in mp.pkg_message.text()
     assert mp.save_package(), mp.pkg_message.text()
     assert {f.material: f.family_id for f in app.project_service.load().material_families}["tape"] == "polymer.psa"

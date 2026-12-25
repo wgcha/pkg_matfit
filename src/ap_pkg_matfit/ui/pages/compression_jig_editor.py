@@ -157,4 +157,4 @@ class CompressionJigEditor(QWidget):
         self.mesh_message.setVisible(bool(texts))
 
 
-__all__ = ["CompressionJigEditor", "FRICTION_TITLE", "SIZE_KEY", "USE_HINT"]
+__all__ = ["CompressionJigEditor", "FRICTION_TITLE", "SIZE_KEY", "SIZE_TIP", "USE_HINT"]

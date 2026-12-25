@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace
 from typing import Iterable, Mapping, Sequence
 
 from ..cohesive import COH_REQUIRED, COHESIVE, uses_param
-from ..hardening import RATE_KEYS
+from ..hardening import RATE_KEYS, RATE_WHERE
 from ..materials import ParameterSpec
 from ..search_bounds import (Limit, auto_rule_text, key_bounds, legacy_log, limit_conflict, limit_text, merge_limit,
                              model_lower, norm_limit)
@@ -219,7 +219,7 @@ def _rate_note(family: Family) -> str:
     """속도 항을 쓰지 않는 재료에 보일 참고값 한 줄(값으로는 채우지 않는다)."""
     got = [f"{p} {e.typical:g}" for p in RATE_KEYS if (e := family.param(p)) is not None]
     return (f"속도 항 참고값({', '.join(got)})은 넣지 않았습니다 — 속도가 다른 충격 곡선이 2개 이상이고 속도 항까지 맞출 때만 "
-            "시작값으로 쓰세요")
+            f"{RATE_WHERE}에 시작값으로 넣으세요")
 
 
 def _plan_params(family: Family, inp: MaterialInput, specs: Mapping[str, ParameterSpec],

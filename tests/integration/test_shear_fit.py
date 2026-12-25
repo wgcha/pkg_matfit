@@ -2,6 +2,7 @@
 이름, 노멀과 전단을 한 계획에서 맞춘 카드. 재료·치수는 일반 예시값이고 측정 데이터는 빠른 계산기로 만든 가상 데이터다."""
 from __future__ import annotations
 
+import csv
 import html
 import json
 import math
@@ -129,7 +130,13 @@ def test_both_directions_in_one_plan_and_the_name_of_the_filtered_force(tmp_path
     rows = [{"stage_id": s, "metric": m} for s in ("normal", "shear") for m in ("peak_force", "impulse")]
     marked = run_data.mark_reference(rows, run_data.load_plan(fx.root, rid))
     assert [r.get("label", "") for r in marked] == ["", "", LABEL, ""]
-    assert run_data.is_fast_stage({"kind": "fit", "test_id": TAPE_SHEAR.test_id})
+    # 6번 탭 지표 카드: 단계마다 자기 최적 후보의 값만, 전단은 거른 값이라는 이름으로
+    plan = run_data.load_plan(fx.root, rid)
+    with (fx.root / "runs" / rid / "publish/metrics.csv").open(encoding="utf-8-sig", newline="") as f:
+        rows = run_data.mark_reference(run_data.result_rows(list(csv.DictReader(f)), plan, run_data.best_ids(fx.root, rid, plan)), plan)
+    for sid, kind, case, label in (("normal", TAPE_IMPACT, "imp_3", ""), ("shear", TAPE_SHEAR, "shear_2", LABEL)):
+        metrics, cards = run_data.stage_kpis(rows, sid, kind.test_id)
+        assert metrics == run_data.FAST_METRICS and [(c.case_id, c.label) for c in cards] == [(case, label), (case, ""), (case, "")]
     for sid, want in (("normal", None), ("shear", LABEL)):
         (row,) = app.run_reader.stage_digest(rid, sid)["cases"]
         assert next(m for m in row["metrics"] if m["name"] == "peak_force").get("label") == want

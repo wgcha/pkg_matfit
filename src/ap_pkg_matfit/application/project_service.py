@@ -976,27 +976,41 @@ class ProjectService:
 
     def delete_package(self, package_id: str) -> ProjectManifest:
         """테이프·압축 시편 삭제(단계 27 T2-1, 단계 29). PKG는 지우지 않는다(INVALID_INPUT). 케이스가 쓰는 시편이면 케이스 이름과 함께
-        거절하고, 대상으로 켠 시험 레시피가 있어도 그 이름과 함께 거절한다(지우면 레시피가 없는 시편을 가리킨다).
+        거절하고, 대상으로 켠 시험 레시피가 있어도 그 이름과 함께 거절한다(지우면 레시피가 없는 시편을 가리킨다) — `_delete_refusal`.
         케이스가 쓰지 않는 시편 연결(`specimens`)은 함께 지우고, 재료 기준값·탐색 범위·카드 연결은 남긴다."""
         def fn(m: ProjectManifest) -> ProjectManifest:
-            pkg = m.package(package_id)
-            if pkg is None:
-                raise MatfitError(ErrorCode.NOT_FOUND, f"시편을 찾을 수 없습니다: {package_id}")
-            if not is_specimen(pkg):
-                raise _invalid(f"{package_id}는 테이프 시편이 아니어서 지울 수 없습니다", "package_id")
+            refusal = self._delete_refusal(m, package_id)
+            if refusal is not None:
+                raise refusal
             linked = {s.specimen_id for s in m.specimens if s.package_id == package_id}
-            used = [c.case_id for c in m.cases if c.specimen_id in linked]
-            if used:
-                raise _invalid(f"시편 {package_id}를 쓰는 케이스가 있어 지울 수 없습니다: {', '.join(used)}", "package_id")
-            methods = self._methods_for(pkg) if callable(self._methods_for) else ()
-            if methods:
-                tabs = self._method_tabs(pkg) if callable(self._method_tabs) else ()
-                tab = ", ".join(tabs) or ("테이프 정적" if pkg.frame is None else "테이프 고속")
-                raise _invalid(f"시편 {package_id}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {', '.join(methods)}. "
-                               f"{tab} 탭의 대상 시편에서 먼저 끄세요", "package_id")
             return replace(m, packages=tuple(p for p in m.packages if p.package_id != package_id),
                            specimens=tuple(s for s in m.specimens if s.specimen_id not in linked))
         return self._mutate(fn)
+
+    def check_delete_package(self, package_id: str) -> None:
+        """`delete_package`가 거절할 시편이면 같은 오류를 지금 낸다(아무것도 쓰지 않는다). 화면이 '삭제할까요?'를 묻기 전에 부른다."""
+        refusal = self._delete_refusal(self.load(), package_id)
+        if refusal is not None:
+            raise refusal
+
+    def _delete_refusal(self, m: ProjectManifest, package_id: str) -> MatfitError | None:
+        """시편을 지울 수 없는 까닭(없으면 None): 없는 시편 · PKG · 케이스가 씀 · 대상으로 켠 시험 레시피가 있음."""
+        pkg = m.package(package_id)
+        if pkg is None:
+            return MatfitError(ErrorCode.NOT_FOUND, f"시편을 찾을 수 없습니다: {package_id}")
+        if not is_specimen(pkg):
+            return _invalid(f"{package_id}는 테이프 시편이 아니어서 지울 수 없습니다", "package_id")
+        linked = {s.specimen_id for s in m.specimens if s.package_id == package_id}
+        used = [c.case_id for c in m.cases if c.specimen_id in linked]
+        if used:
+            return _invalid(f"시편 {package_id}를 쓰는 케이스가 있어 지울 수 없습니다: {', '.join(used)}", "package_id")
+        methods = self._methods_for(pkg) if callable(self._methods_for) else ()
+        if not methods:
+            return None
+        tabs = self._method_tabs(pkg) if callable(self._method_tabs) else ()
+        tab = ", ".join(tabs) or ("압축" if is_compression(pkg) else "테이프 정적" if pkg.frame is None else "테이프 고속")
+        return _invalid(f"시편 {package_id}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {', '.join(methods)}. "
+                        f"{tab} 탭의 대상 시편에서 먼저 끄세요", "package_id")
 
     def set_jig_overrides(self, case_ids: Sequence[str], overrides: Mapping[str, float]) -> ProjectManifest:
         probe = JigProfile("probe", "three_point", 1.0, 1.0, 1.0)

@@ -112,13 +112,15 @@ class ReportPage(QWidget):
         theme.muted(self.message)
         self.demo_banner = demo_banner()
         self.stepper = Stepper(("검토", "승인", "내보내기"))
-        self.kpi_cards = [KpiCard(m) for m in rd.FIVE_METRICS]
-        self.tape_cards = [KpiCard(m) for m in rd.TAPE_METRICS]     # 테이프 정적 단계면 다섯 카드 대신 보인다
-        self.fast_cards = [KpiCard(m) for m in rd.FAST_METRICS]     # 테이프 고속 단계면 이 카드가 보인다
-        self._rows: list = []                   # 지금 실행의 지표 행(피팅 단계)
-        self._tape = False                      # 테이프 실행인가(지표 카드 묶음이 다르다)
+        self.kpi_cards = [KpiCard(m) for m in rd.FIVE_METRICS]     # 5대 지표 단계(굽힘)
+        self.tape_cards = [KpiCard(m) for m in rd.TAPE_METRICS]     # 흡수 에너지를 재는 단계(테이프 정적·준정적 압축)
+        self.fast_cards = [KpiCard(m) for m in rd.FAST_METRICS]     # 하중–시간 단계(CHIT·테이프 고속·고속 전단·충격 압축)
+        # 지표 묶음 → 카드. 고른 단계의 시험 설명서가 묶음을 정하고(`rd.card_metrics`), 처음 보는 묶음이면 카드를 더 만든다
+        self._card_sets: dict[tuple[str, ...], list[KpiCard]] = {
+            rd.FIVE_METRICS: self.kpi_cards, rd.TAPE_METRICS: self.tape_cards, rd.FAST_METRICS: self.fast_cards}
+        self._rows: list = []                   # 지금 실행의 지표 행(피팅 단계, `rd.result_rows`)
         self._validation: rd.ValidationView | None = None
-        self.tape_warning = QLabel("")          # 테이프 실행의 최적 후보 해석에 붙은 표시(운동 에너지 등)
+        self.tape_warning = QLabel("")          # 최적 후보 해석에 붙은 표시(운동 에너지 등)
         self.tape_warning.setWordWrap(True)
         theme.set_tone(self.tape_warning, "warning")
         self.tape_warning.setVisible(False)
@@ -196,6 +198,7 @@ class ReportPage(QWidget):
         ll.addWidget(self.demo_banner)
         kpis = QHBoxLayout()
         kpis.setSpacing(10)
+        self._kpi_row = kpis
         for k in (*self.kpi_cards, *self.tape_cards, *self.fast_cards):
             kpis.addWidget(k, 1)
         for k in (*self.tape_cards, *self.fast_cards):
@@ -289,7 +292,7 @@ class ReportPage(QWidget):
             self.path_label.setText("-")
             self._show_plausibility(None)
             self._set_buttons(None, None)
-            self._rows, self._tape, self._validation = [], False, None
+            self._rows, self._validation = [], None
             self._plot([])
             self._draw_overlay()
             return
@@ -322,12 +325,10 @@ class ReportPage(QWidget):
             self._plan = None
         csv_text = _files.read_text(paths.metrics_csv) if paths.metrics_csv is not None else ""
         rows = parse_csv(csv_text) if csv_text else []
-        tape = rd.is_tape_run(self._plan) or any(map(rd.is_fast_stage, (self._plan or {}).get("stages", [])))
-        if tape:
-            rows = rd.tape_rows(rows, rd.best_ids(self._app.project_root, rid, self._plan))
-        self._rows, self._tape = rd.mark_reference(rows, self._plan), tape
+        best = rd.best_ids(self._app.project_root, rid, self._plan)
+        self._rows = rd.mark_reference(rd.result_rows(rows, self._plan, best), self._plan)
         self._validation = self._read_validation(rid)
-        self.tape_warning.setText(rd.tape_warnings(self._app.project_root, rid, self._plan, rows) if tape else "")
+        self.tape_warning.setText(rd.tape_warnings(self._app.project_root, rid, self._plan, (), best))
         self.tape_warning.setVisible(bool(self.tape_warning.text()))
         self.speed_note.setText(speed_scope(self._plan or {}))
         self.speed_note.setVisible(bool(self.speed_note.text()))
@@ -359,32 +360,41 @@ class ReportPage(QWidget):
         self._show_cards()
         v = self._picked_validation()
         self.errors_title.setText("지표 오차 · 검증 케이스" if v is not None else ERRORS_TITLE)
-        self._plot(v.rows if v is not None else self._rows, self._tape)
+        self._plot(v.rows if v is not None else self._rows)
 
     def _picked_validation(self) -> rd.ValidationView | None:
         v = self._validation
         return v if v is not None and self.stage_combo.currentText() == VALIDATION_ITEM else None
 
     def _show_cards(self) -> None:
-        """지표 카드: 굽힘·소형충격 실행은 다섯 지표, 테이프 실행은 고른 단계가 정적이면 정적 지표, 고속이면 충격 지표. '검증'이면 고른
-        케이스와 같은 시험의 검증 케이스만으로, 그 시험이 재는 지표를 보인다."""
+        """지표 카드: 고른 단계의 시험이 재는 지표(시험 설명서, `rd.card_metrics`) — 굽힘은 5대 지표, 테이프 정적·준정적 압축은 강성·
+        최대 하중·흡수 에너지, 하중–시간 시험(CHIT·테이프 고속·고속 전단·충격 압축)은 최대 충격력·충격량·접촉 시간. 값은 그 단계의
+        최적 후보 것이다(단계마다 따로: 노멀과 전단은 하중의 크기와 재는 방법이 달라 섞지 않는다). '검증'이면 고른 케이스와 같은
+        시험의 검증 케이스만으로, 그 시험이 재는 지표를 보인다."""
         v = self._picked_validation()
         if v is not None:
             test = v.tests.get(self.overlay.case(), "")
             rows = [r for r in v.rows if v.tests[r["case_id"]] == test]
-            on = rd.metric_group(test)
+            on = rd.card_metrics(test)
+            values = rd.kpis(rows) if on == rd.FIVE_METRICS else rd.tape_kpis(rows, on)
         else:
-            impact = {str(st.get("stage_id")): st.get("test_id") for st in (self._plan or {}).get("stages", []) if rd.is_fast_stage(st)}
-            test = impact.get(self.stage_combo.currentText())             # 노멀과 전단은 하중의 크기와 재는 방법이 달라 섞지 않는다
-            fast = self._tape and test is not None
-            rows = [r for r in self._rows if not self._tape or impact.get(str(r.get("stage_id"))) == test]
-            on = rd.FAST_METRICS if fast else rd.TAPE_METRICS if self._tape else rd.FIVE_METRICS
-        ks = {k.metric: k for k in (rd.kpis(rows) if on is rd.FIVE_METRICS else rd.tape_kpis(rows, on))}
-        for cards, names in ((self.kpi_cards, rd.FIVE_METRICS), (self.tape_cards, rd.TAPE_METRICS),
-                             (self.fast_cards, rd.FAST_METRICS)):
+            sid = str(self.stage_combo.currentData() or "")
+            on, values = rd.stage_kpis(self._rows, sid, rd.stage_tests(self._plan).get(sid, ""))
+        ks = {k.metric: k for k in values}
+        shown = self._cards_for(on)
+        for cards in self._card_sets.values():
             for card in cards:
-                card.setVisible(names is on)
-                card.set_kpi(ks.get(card.metric_key) if names is on else None)
+                card.setVisible(cards is shown)
+                card.set_kpi(ks.get(card.metric_key) if cards is shown else None)
+
+    def _cards_for(self, metrics: tuple[str, ...]) -> list[KpiCard]:
+        """이 지표 묶음의 카드(없으면 만들어 카드 줄 끝에 넣는다)."""
+        cards = self._card_sets.get(metrics)
+        if cards is None:
+            cards = self._card_sets[metrics] = [KpiCard(m) for m in metrics]
+            for k in cards:
+                self._kpi_row.addWidget(k, 1)
+        return cards
 
     def _show_plausibility(self, rid: str | None) -> None:
         """승인 칸 위 요약 한 줄 + 사유 필수 표시(주의 이상)."""
@@ -449,8 +459,9 @@ class ReportPage(QWidget):
         self.register_btn.setEnabled(not self._register_why and self._register_task is None)
         self.register_btn.setToolTip(self._register_why or REGISTER_TIP)
 
-    def _plot(self, rows: list[dict[str, str]], tape: bool = False) -> None:
-        """단계별 최적 후보(또는 검증 케이스)의 지표 오차: 가로 막대(라벨 겹침 없음), 5%·10% 기준선. 점수에 안 들어간 지표는 회색 "참고"."""
+    def _plot(self, rows: list[dict[str, str]]) -> None:
+        """단계별 최적 후보(또는 검증 케이스)의 지표 오차: 가로 막대(라벨 겹침 없음), 5%·10% 기준선. 점수에 안 들어간 지표는 회색 "참고".
+        축 글은 `케이스 · 지표 이름`(한국어 지표 이름, `rd.METRIC_KO`)."""
         self.figure.clear()
         data = best_candidate_errors(rows)
         ax = self.figure.add_subplot(111)
@@ -460,10 +471,10 @@ class ReportPage(QWidget):
             return
         theme.style_axes(ax, grid_axis="x")
         stages = sorted({st for st, _, _ in data})
-        names = rd.METRIC_KO if tape else {}
+        names = rd.METRIC_KO
         ref = {(r.get("stage_id"), f"{r.get('case_id')}:{r.get('metric')}") for r in rows if r.get("reference")}
         # 눈금은 짧은 이름, 거른 값이라는 말은 축 아래에. 거르지 않은 케이스가 함께 있으면 눈금에서 거른 것을 가리킨다
-        long = {(r.get("stage_id"), f"{r.get('case_id')}:{r.get('metric')}"): r["label"] for r in rows if tape and r.get("label")}
+        long = {(r.get("stage_id"), f"{r.get('case_id')}:{r.get('metric')}"): r["label"] for r in rows if r.get("label")}
         mixed = bool(long) and any(lab.endswith(":peak_force") and (st, lab) not in long for st, lab, _ in data)
         filtered = sorted({f"* {name}" if mixed else name for name in long.values()})
         labels = [f"{lab.partition(':')[0]} · {names.get(lab.partition(':')[2], lab.partition(':')[2])}"

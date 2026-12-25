@@ -268,9 +268,9 @@ def test_load_error_goes_away_once_the_cell_is_fixed(make_window, tmp_path):
     good = cell.text()
     cell.setText("abc")
     tp.save_loads()
-    assert "Time step은 숫자" in tp.load_message.text()
+    assert "케이스 dcb_1의 Time step [s]: 숫자여야 합니다" in tp.load_message.text()     # 어느 케이스의 어느 칸인지
     tp.loads.table.item(0, tp.loads.col["dt2ms"]).setText(good)
-    assert "Time step은 숫자" not in tp.load_message.text()
+    assert "숫자여야" not in tp.load_message.text()
 
 
 def test_material_error_goes_away_once_the_value_is_fixed(make_window, tmp_path):

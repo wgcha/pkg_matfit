@@ -23,12 +23,14 @@ from ap_pkg_matfit.domain.knowledge.identify import min_samples
 from ap_pkg_matfit.domain.knowledge.plausibility import GUARD_GRADES, key_message
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui import theme
-from ap_pkg_matfit.ui.view_models import describe_error, format_event, format_summary, is_terminal
+from ap_pkg_matfit.ui.view_models import common_job_failure, describe_error, format_event, format_summary, is_terminal
 from ap_pkg_matfit.ui.widgets import (Collapsible, ConvergenceChart, FlowChart, OverlayChart, ParamCard,
                                       demo_banner)
 
 # 잡이 끝날 때마다 다시 읽는다: 파이프라인이 후보의 케이스가 다 끝나면 live/<stage>.json에 평가를 바로 남기므로
 # 수렴 이력·곡선·파라미터가 라운드 끝(tell)을 기다리지 않고 후보마다 갱신된다.
+_JOB_CODES = ("JOB_FINISHED", "JOB_REUSED", "JOB_FAILED")
+_CAUSE_STATUSES = ("gate_blocked", "failed")     # 공통 실패 원인을 보일 끝 상태
 _REFRESH_CODES = ("JOB_FINISHED", "JOB_FAILED", "JOB_REUSED", "CHECKPOINT_COMMITTED", "BATCH_PROPOSED",
                   "STAGE_STARTED", "STAGE_FINISHED", "GATE_DECIDED", "RUN_FINISHED", "VALIDATION_FINISHED",
                   "LSDYNA_CHECK_FINISHED")
@@ -84,6 +86,8 @@ class RunPanel(QWidget):
         self._root = Path(root) if root is not None else None
         self.run_id: str | None = None
         self._finished_sent = False
+        self._job_events: list[RunEvent] = []      # 해석 끝·재사용·실패: 멈춘 실행의 공통 실패 원인(`common_job_failure`)
+        self._ended = ""                           # 끝난 실행의 상태(끝나기 전 "")
         self.run_label = QLabel("실행 없음")
         self.run_label.setObjectName("cardTitle")
         self.run_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -211,8 +215,11 @@ class RunPanel(QWidget):
     def set_run(self, run_id: str | None) -> None:
         self.run_id = run_id
         self._finished_sent = False
+        self._job_events = []
+        self._ended = ""
         self.log.clear()
         self.message_label.setText("")
+        theme.set_tone(self.message_label, "")
         self._search_notes.clear()
         self.search_label.setText("")
         self.search_label.setVisible(False)
@@ -282,6 +289,10 @@ class RunPanel(QWidget):
         if ev.run_id != self.run_id:
             return
         self.log.appendPlainText(format_event(ev))
+        if str(ev.message_code) in _JOB_CODES:
+            self._job_events.append(ev)
+            if self._ended:
+                self._show_cause()
         if str(ev.message_code) == "SEARCH_SHIFTED":
             self._search_notes.setdefault(ev.stage_id or "", []).append(ev.detail)
             self.search_label.setText("\n".join(
@@ -314,12 +325,23 @@ class RunPanel(QWidget):
             self.progress.setRange(0, 0 if not is_terminal(st) else 1)
         self._sync_buttons(st)
         if is_terminal(st):
+            self._ended = st
+            self._show_cause()
             if s.planned_count is None:
                 self.progress.setRange(0, 1)
                 self.progress.setValue(1)
             if not self._finished_sent:
                 self._finished_sent = True
                 self.finished.emit(s.run_id, st)
+
+    def _show_cause(self) -> None:
+        """합격 기준 미달·실패로 끝났는데 모든 후보 해석이 같은 오류로 실패했으면 그 오류를 그대로 보인다(진짜 원인)."""
+        if self._ended not in _CAUSE_STATUSES:
+            return
+        text = common_job_failure(self._job_events)
+        if text:
+            self.message_label.setText(f"⚠ {text} — 실행이 멈춘 실제 원인입니다.")
+            theme.set_tone(self.message_label, "danger")
 
     # ---- 그래픽
     def _stage_chosen(self, _idx: int) -> None:

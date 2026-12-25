@@ -5,7 +5,7 @@
   거른 PKG와 다르면 "⚠ 다른 PKG"(한 계획은 PKG 하나만 쓴다 — 계획 PKG는 고른 케이스의 조합 PKG로 맞춰진다).
 - 피팅 키: PKG 재료 × 재료 모델 파라미터 중 Stage role(static/dynamic/joint)에 맞는 것(`ProjectService.fit_key_options`).
   재료 모델을 바꿔 늘어난 변수가 바로 나온다. 계획에 있는데 후보에 없는 키는 'PKG에 없음'으로 맨 아래에 보인다.
-- [변수 추천](단계 22 K3 §7.7, 예전 [시험 맞춤 제안] 자리): 시험 기본 키(`suggest_keys`)에서 출발해 `advise`
+- [변수 추천](단계 22 K3 §7.7, 예전 [시험 맞춤 제안] 자리): 시험 기본 키(`recommended_keys`)에서 출발해 `advise`
   (`stage_page`가 넘기는 `FitAdvisor.advise_plan`)로 정해지는 키(fit)만 체크한다. 고정 추천 키는 회색, 행 툴팁에
   이유·고정값, 위 한 줄에 변수 수·정해지는 방향·예산 기준·함께 움직이는 묶음·근거. 추천 함수가 없으면 시험 기본 키만 체크.
 - 테이프 시험(단계 27c, 계약 §6.2): 체크한 케이스의 시편 종류로 기본 체크를 정하고, 창을 연 뒤 배경에서 케이스마다 곡선을 계산해
@@ -33,7 +33,7 @@ from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._tasks import start_task
-from ap_pkg_matfit.ui.fit_keys import identifiability_warning, suggest_keys, warnings_for
+from ap_pkg_matfit.ui.fit_keys import identifiability_note, identifiability_warning, recommended_keys, warnings_for
 from ap_pkg_matfit.ui.pages.recipe_steps import recipe_status, status_display
 
 ALL_PKGS = "모든 PKG"
@@ -147,6 +147,8 @@ class StagePickDialog(QDialog):
         link = link_for(test)
         self._noun = noun = link.noun if link is not None else "PKG"
         self._tape = noun != "PKG"
+        kind = TEST_KINDS.match(test)
+        self._estimate = kind is not None and kind.start_estimate     # 시편 설계 탭에 [초기값 추정]이 있는 시험
         self._coupons = dict(coupons or {})
         self._judge, self._speed_note = judge, speed_note
         self._checks = tuple(c.case_id for c in cases if c.role != "fit") if speed_note is not None else ()     # 속도를 함께 셀 케이스
@@ -159,7 +161,7 @@ class StagePickDialog(QDialog):
         self._texts: dict[str, str] = {}
         self._heads: dict[str, str] = {}        # "케이스  ·  PKG" (다른 PKG 표시는 PKG 바로 뒤)
         self.setWindowTitle(f"{stage_id} · 케이스·피팅 변수")
-        self.suggested = suggest_keys(test, options, self._coupon_kinds(picked_cases))
+        self.suggested = recommended_keys(test, options, self._coupon_kinds(picked_cases))
         if not picked_keys:                  # 처음 고를 때는 시험에 맞춘 제안을 기본 체크로
             picked_keys = self.suggested
         self.resize(980, 560)                # 1280×720 창 안에 들어가는 크기
@@ -207,8 +209,8 @@ class StagePickDialog(QDialog):
                     + ("" if o.has_baseline else "  · 기준값 없음"))
 
         def tip(o: Any) -> str:
-            w = identifiability_warning(test, o.key)
-            return " / ".join(x for x in (o.description, f"정하기 어려움 주의: {w}" if w else "",
+            w, note = identifiability_warning(test, o.key), identifiability_note(test, o.key)
+            return " / ".join(x for x in (o.description, f"정하기 어려움 주의: {w}" if w else "", f"주의: {note}" if note else "",
                                          "" if o.has_baseline else f"{noun} 재료 물성 표에 기준값 없음") if x)
         self._labels = {o.key: label(o) for o in ok}
         self._tips = {o.key: tip(o) for o in ok}
@@ -218,9 +220,10 @@ class StagePickDialog(QDialog):
         krows += [(k, f"{k}  —  ⚠ {noun}에 없음(재료 이름·재료 모델이 바뀜)", True, "체크를 풀면 계획에서 뺍니다.")
                   for k in picked_keys if k not in opt_keys]
         self.key_list = _check_list(krows)
-        name = TEST_KINDS.match(test).label if self._tape else f"시험 {test}"
+        name = kind.label if kind is not None else f"시험 {test}"          # 시험 번호 대신 표시 이름(모든 시험)
         self.case_hint = QLabel(f"{name}의 케이스(3. 시험 케이스·데이터 탭). 시험 레시피는 2. 모델 탭에서 확정하면 자동으로 반영됩니다.")
-        self.key_hint = QLabel(f"탐색할 수 없는 변수는 회색으로 이유와 함께 보입니다. {START_VALUE_HINT}" if self._tape else
+        self.key_hint = QLabel("탐색할 수 없는 변수는 회색으로 이유와 함께 보입니다."
+                               + (f" {START_VALUE_HINT}" if self._estimate else "") if self._tape else
                                "PKG 재료 × 재료 모델의 모든 파라미터(시험과 무관, PKG를 바꾸면 갱신). 이 단계"
                                f"({ROLE_TEXTS.get(role, ROLE_TEXTS['dynamic'])})에서 탐색할 수 없는 "
                                "변수는 회색으로 이유와 함께 보입니다.")
@@ -246,6 +249,10 @@ class StagePickDialog(QDialog):
         self.all_cases_btn.setToolTip("보이는 케이스(거른 PKG)를 모두 체크합니다.")
         self.all_cases_btn.clicked.connect(lambda: self._set_all(self.case_list, True, visible_only=True))
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("확인")        # 이 앱의 다른 창과 같은 말
+        buttons.button(QDialogButtonBox.Cancel).setText("취소")
+        theme.set_role("primary", buttons.button(QDialogButtonBox.Ok))
+        self.buttons = buttons
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
@@ -291,7 +298,7 @@ class StagePickDialog(QDialog):
     def _cases_changed(self) -> None:
         self.apply_filter(hide=False)
         if self._tape:
-            self.suggested = suggest_keys(self._test, self._options, self._coupon_kinds(self.checked_cases()))
+            self.suggested = recommended_keys(self._test, self._options, self._coupon_kinds(self.checked_cases()))
             self._start_judge()
             self._show_notes()
 
@@ -417,8 +424,8 @@ class StagePickDialog(QDialog):
         return next((w.item(i).text() for i in range(w.count()) if w.item(i).data(Qt.UserRole) == case_id), "")
 
     def _update_warn(self) -> None:
-        if self._tape:
-            w = {k: why for k in self.checked_keys() if (why := self._key_reason(k))}
+        if self._tape:          # 시편 시험: 곡선 계산의 이유, 없으면 시험 규칙(압축 — 테이프 규칙은 비어 있다)
+            w = {k: why for k in self.checked_keys() if (why := self._key_reason(k) or identifiability_warning(self._test, k))}
         else:
             w = warnings_for(self._test, self.checked_keys())
         self.warn.setText(("⚠ 정하기 어려운 변수를 골랐습니다: " if self._tape else "⚠ 함께 정하기 어려운 변수: ") + " / ".join(f"{k}: {why}" for k, why in w.items()) if w else "")

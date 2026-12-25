@@ -10,8 +10,9 @@ from typing import Iterable, Mapping
 from PySide6.QtCore import QModelIndex, QRect, Qt, QTimer
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QPainter, QPalette, QSyntaxHighlighter, QTextCharFormat,
                            QTextDocument)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QHeaderView, QLabel, QPlainTextEdit, QStyle,
-                               QStyleOptionViewItem, QStyledItemDelegate, QTableWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication, QFrame, QHeaderView, QLabel, QLineEdit,
+                               QPlainTextEdit, QStyle, QStyleOptionViewItem, QStyledItemDelegate, QTableWidget, QVBoxLayout,
+                               QWidget)
 
 # ---------------------------------------------------------------- 색
 BG = "#F3F4F6"
@@ -166,6 +167,7 @@ QLineEdit, QComboBox {{ padding:5px 8px; min-height:20px; }}
 /* QSpinBox·QDoubleSpinBox는 기본 스타일(테두리 QSS를 주면 화살표 버튼이 깨진다) */
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QListWidget:focus {{ border-color:{ACCENT}; }}
 QLineEdit:disabled, QComboBox:disabled {{ background:{BG}; color:{TEXT_FAINT}; }}
+QLineEdit[fail="true"], QComboBox[fail="true"] {{ background:{FAIL_BG}; color:{FAIL_FG}; }}
 QComboBox::drop-down {{ border:none; width:24px; }}
 QComboBox QAbstractItemView {{ border:1px solid {BORDER_STRONG}; background:{SURFACE};
     selection-background-color:{ACCENT_SOFT2}; selection-color:{TEXT}; outline:0; }}
@@ -285,6 +287,49 @@ def set_tone(label: QLabel, tone: str) -> None:
     """라벨 글자색만 상태색으로(성공·경고·실패)."""
     label.setProperty("tone", tone)
     _repolish(label)
+
+
+FIELD_FAIL = "fail_reason"            # 빨간 입력 칸(`mark_field`)의 동적 속성: 까닭 글(비면 보통 칸)
+
+
+def _paint_fail(w: QWidget, on: bool) -> None:
+    """칸 바탕을 실패색으로(on) 또는 되돌린다. 스핀은 테두리 QSS 없이(화살표가 깨진다) 스핀과 그 안 줄 입력의 팔레트를, 줄
+    입력·콤보는 앱 QSS가 바탕을 정해 팔레트가 먹지 않으므로 `fail` 속성 QSS를 쓴다."""
+    if not isinstance(w, QAbstractSpinBox):
+        w.setProperty("fail", on)
+        _repolish(w)
+        return
+    for t in (w, *w.findChildren(QLineEdit)):
+        if on:
+            pal = t.palette()
+            pal.setColor(QPalette.Base, QColor(FAIL_BG))
+            pal.setColor(QPalette.Text, QColor(FAIL_FG))
+            t.setPalette(pal)
+        else:
+            t.setPalette(QPalette())        # 앱 팔레트로
+
+
+def mark_field(w: QWidget, reason: str) -> None:
+    """입력 칸(스핀·줄 입력·콤보)을 빨갛게 하고 말풍선 앞에 까닭을 붙인다. 원래 말풍선은 `unmark_field`가 되돌린다. reason이
+    비면 `unmark_field`."""
+    if not reason:
+        unmark_field(w)
+        return
+    if not w.property(FIELD_FAIL):
+        w.setProperty("fail_tip", w.toolTip())
+        _paint_fail(w, True)
+    w.setProperty(FIELD_FAIL, reason)
+    base = w.property("fail_tip") or ""
+    w.setToolTip(f"오류: {reason}" + (f"\n\n{base}" if base else ""))
+
+
+def unmark_field(w: QWidget) -> None:
+    """`mark_field`를 푼다(빨간 칸이 아니면 아무것도 하지 않는다)."""
+    if not w.property(FIELD_FAIL):
+        return
+    w.setProperty(FIELD_FAIL, "")
+    _paint_fail(w, False)
+    w.setToolTip(w.property("fail_tip") or "")
 
 
 def muted(*labels: QLabel) -> None:

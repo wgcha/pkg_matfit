@@ -174,7 +174,12 @@ def test_deleting_specimens(env):
     e = rejected(ps.delete_package, "spare")
     assert e.message == ("시편 spare를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: comp_std. "
                          "압축 탭의 대상 시편에서 먼저 끄세요")
+    before = ps.load()
+    for gone, err in ((CYL, rejected(ps.delete_package, CYL)), ("spare", e)):    # 화면이 묻기 전에 쓰는 같은 검사, 쓰지 않는다
+        assert rejected(ps.check_delete_package, gone).message == err.message
+    assert ps.load() == before
     env.svc.set_applies_to(METHOD, tuple(SPECIMENS))
+    assert ps.check_delete_package("spare") is None
     ps.delete_package("spare")
     assert ps.load().package("spare") is None
     assert "테이프 시편이 아니어서" in rejected(ps.delete_package, "pkg_a").message       # PKG는 지우지 않는다(글 그대로)

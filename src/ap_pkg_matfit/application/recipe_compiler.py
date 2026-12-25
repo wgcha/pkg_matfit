@@ -14,14 +14,15 @@ from ap_pkg_matfit.domain.dupont_spec import TapeImpactRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues
 from ap_pkg_matfit.domain.geometry import (
-    BLOCK_BEND_TESTS_MSG, FRAME_TESTS, PackageSpec, mixed_plan_text, package_test_issue, tape_material_of,
+    BLOCK_BEND_TESTS_MSG, FRAME_TESTS, PackageSpec, is_compression, is_specimen, mixed_package_text, mixed_plan_text,
+    package_test_issue, tape_material_of,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade, check
 from ap_pkg_matfit.domain.cohesive import uses_param
 from ap_pkg_matfit.domain.dupont_identify import STATIC
-from ap_pkg_matfit.domain.hardening import RATE_EXAMPLE, RATE_KEYS, RATE_PAIR_MSG, RateStart
+from ap_pkg_matfit.domain.hardening import RATE_EXAMPLE, RATE_KEYS, RATE_PAIR_MSG, RATE_WHERE, RateStart
 from ap_pkg_matfit.domain.material_cards import effective_material_modes
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, ParameterSet, RawMaterialCard, check_key_overlap, verify_lock,
@@ -43,7 +44,7 @@ from .project_service import (
 )
 from .bend_recipes import BLOCK_BEND_WARNING  # noqa: F401 - 예전 경로(recipe_compiler.BLOCK_BEND_WARNING) 유지
 from .evaluations import material_rate, stage_rate
-from .recipe_combos import check_combo_compile, linked_combo
+from .recipe_combos import check_combo_compile, linked_combo, specimen_package
 from .recipe_links import (
     RECIPE_LINKS, CompileScope, LinkEnv, SnapshotKey, link_for, plan_link_snapshots, plan_order, snapshot_key,
 )
@@ -55,6 +56,9 @@ from .tape_recipes import TapeRecipe
 from .compression_recipes import CompressionRecipe
 
 VALIDATION_STAGE_ID = "validation"
+# 이 PC에서 해석을 돌리는 솔버 실행 설정(local_process)에 실행 명령이 없으면 모든 후보가 시작부터 실패한다 — 실행 전에 막는다
+NO_SOLVER_MSG = ("솔버 실행 설정 '{}'에 LS-DYNA 실행 명령(솔버 경로)이 없어 해석을 시작할 수 없습니다 — "
+                 "1. 환경 > 솔버 실행 설정에서 실행 파일을 등록하세요(이 PC 설정)")
 # 다단 블록 PKG를 받는 시험 레시피 연결 종류: 굽힘(bend, 단계 16 PR A)·CHIT 시험기(rig, 단계 16 PR B)
 BLOCK_LINK_KINDS: tuple[str, ...] = ("bend", "rig")
 # 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`, 한 시험 안에서
@@ -429,8 +433,8 @@ class RecipeCompiler:
                                  "표에서 지우세요")
         if fixed := self._fixed_rate_pairs(recipe, set(base.as_dict())):
             for key, (value, label) in fixed.items():
-                warn("baseline", f"{key}는 찾지 않고 참고값표 {label}의 추정값 {value:g}로 고정합니다(재료 값이 없어서) — 재료 값에 넣으면 "
-                                 "그 값을 씁니다")
+                warn("baseline", f"{key}는 찾지 않고 참고값표 {label}의 추정값 {value:g}로 고정합니다(재료 값이 없어서) — {RATE_WHERE}에 "
+                                 "넣으면 그 값을 씁니다")
             base = base.merged(ParameterSet.of({k: v for k, (v, _label) in fixed.items()}))
         return self._project if base is self._project.baseline else replace(self._project, baseline=base)
 
@@ -440,11 +444,11 @@ class RecipeCompiler:
         (출처 표시 "reference"), 없으면 모델 범위 그대로. 어느 쪽이든 알린다."""
         start = self._rate_starts.get(key)
         if start is None:
-            warn(path, f"{key}의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — 재료 값에 시작값(예: {RATE_EXAMPLE})을 넣거나 탐색 "
-                       "범위를 직접 정하세요")
+            warn(path, f"{key}의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — {RATE_WHERE}에 시작값(예: {RATE_EXAMPLE})을 넣거나 "
+                       "탐색 범위를 직접 정하세요")
             return kb
         typical, lo, hi, label = start
-        warn(path, f"{key}의 시작값이 비어 있어 참고값표 {label}의 추정값 {typical:g}(범위 {lo:g} ~ {hi:g})에서 찾습니다 — 재료 값에 "
+        warn(path, f"{key}의 시작값이 비어 있어 참고값표 {label}의 추정값 {typical:g}(범위 {lo:g} ~ {hi:g})에서 찾습니다 — {RATE_WHERE}에 "
                    "시작값을 넣거나 탐색 범위를 직접 정하면 그 값을 씁니다")
         return replace(key_bounds(spec, typical, (lo, hi), project.limits().get(key), default_limit), source="reference")
 
@@ -478,6 +482,19 @@ class RecipeCompiler:
                         out[k] = (start[0], start[3])
         return out
 
+    def _mixed_targets(self, recipe: RecipeSpec, case_ids: Sequence[str]) -> str:
+        """계획 케이스의 시편 대상에 압축 시편과 PKG(가져온 상세 모델 포함)가 섞였으면 안내 글(`mixed_package_text`, 4번 탭
+        경고·확정 PKG 맞춤과 같은 판정), 아니면 "". 계획 하나는 대상 하나만 해석해 다른 쪽 케이스는 모두 실패한다."""
+        want = dict.fromkeys([*(cid for st in recipe.stages for cid in st.cases), *case_ids])
+        of = {cid: self._project.package(specimen_package(self._project, c) or "")
+              for cid in want if (c := self._project.case(cid)) is not None}
+        text = mixed_package_text(p for p in of.values() if p is not None)
+        if not text:
+            return ""
+        spec = ", ".join(cid for cid, p in of.items() if p is not None and is_compression(p))
+        other = ", ".join(cid for cid, p in of.items() if p is not None and not is_specimen(p))
+        return f"{text} (압축 시편 케이스: {spec} · PKG 케이스: {other})"
+
     def _stage_cases(self, stage: StageSpec) -> list[CaseSpec]:
         return [c for cid in stage.cases if (c := self._project.case(cid)) is not None and c.test_id == stage.test]
 
@@ -498,7 +515,8 @@ class RecipeCompiler:
     def compile(self, recipe: RecipeSpec, profile: ExecutionProfile, *, recipe_sha256: str,
                 mode: Literal["recipe", "model_only", "verify"] = "recipe",
                 case_ids: Sequence[str] = ()) -> RunPlan:
-        if mixed := mixed_plan_text(st.test for st in recipe.stages):       # 대상이 하나로 정해지지 않아 나머지 검사는 뜻이 없다
+        # 대상이 하나로 정해지지 않아 나머지 검사는 뜻이 없다: PKG 시험·테이프 시험, 압축 시편·PKG(가져온 상세 모델 포함) 케이스
+        if mixed := mixed_plan_text(st.test for st in recipe.stages) or self._mixed_targets(recipe, case_ids):
             self.warnings = ()
             raise MatfitError(ErrorCode.INVALID_INPUT, f"계획 파일 {recipe.id} 컴파일 실패: {mixed}",
                               issues=(Issue(ErrorCode.INVALID_INPUT, "stages", mixed),))
@@ -527,6 +545,8 @@ class RecipeCompiler:
         plugin_refs: set[str] = {profile.solver_ref, pi.material_model}
         if profile.solver_ref not in reg.refs("solver"):
             bad("execution_profile.solver_ref", f"등록되지 않은 솔버: {profile.solver_ref}", ErrorCode.NOT_FOUND)
+        if mode == "recipe" and profile.executor == "local_process" and not profile.solver_command:
+            bad("execution_profile.solver_command", NO_SOLVER_MSG.format(profile.profile_id))   # 모든 후보가 시작부터 실패한다
         model: MaterialModel | None = None
         if pi.material_model in reg.refs("material"):
             model = reg.get("material", pi.material_model)  # type: ignore[assignment]

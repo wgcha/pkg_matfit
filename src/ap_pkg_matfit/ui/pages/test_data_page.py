@@ -56,6 +56,13 @@ def _impact_record(test_id: str) -> bool:
     return k is not None and k.impact_record
 
 
+def _shows_failure(test_id: str) -> bool:
+    """데이터 미리보기·등록 글에 파손(하중 최고점 뒤 급락)을 보이는 시험인가: 충격 기록(하중이 늘 0으로 돌아온다)과 파손이 없는
+    시험(`TestKind.shows_failure`, 압축)은 보이지 않는다."""
+    k = TEST_KINDS.get(test_id)
+    return k is None or (k.shows_failure and not k.impact_record)
+
+
 def draw_trim_preview(fig, x: np.ndarray | None, y: np.ndarray | None, end: int, recommended: int,
                       failure_index: int | None, x_kind: str = "displacement", title: str = "",
                       registered=()) -> None:  # noqa: ANN001 - Sequence[CurveSeries]
@@ -645,6 +652,11 @@ class TestDataPage(QWidget):
         case = self._cases.get(self.case_id() or "")
         return case is not None and _impact_record(case.test_id)
 
+    def _failure_shown(self) -> bool:
+        """고른 케이스의 시험이 파손을 보이는가(`_shows_failure`)."""
+        case = self._cases.get(self.case_id() or "")
+        return case is None or _shows_failure(case.test_id)
+
     def mapping(self) -> TableMapping | None:
         if self.x_col.count() == 0 or self.y_col.count() == 0:
             return None
@@ -759,14 +771,14 @@ class TestDataPage(QWidget):
             tr = pv.trim
             end = self.end_spin.value()
             kind = pv.mapping.x_kind if pv.mapping is not None else "displacement"
-            impact = self._impact_case()
-            fail = tr.failure_index if end >= tr.recommended_end_index and not impact else None
+            shown = self._failure_shown()
+            fail = tr.failure_index if end >= tr.recommended_end_index and shown else None
             draw_trim_preview(self.figure, pv.x, pv.y, end, tr.recommended_end_index, fail, kind,
                               f"미리보기(미등록) · {name} → {cid}", self._registered)
             obs = {True: "관측됨", False: "없음", None: "판정 불가"}[tr.failure_observed]
             self.trim_label.setText(f"원본 {tr.n_raw}점 · 추천 끝점 {tr.recommended_end_index} · 선택 {end} "
                                     f"(잘림 {tr.n_raw - 1 - end}점)"
-                                    + ("" if impact else f" · 파손(추천 끝점 기준) {obs}"))
+                                    + (f" · 파손(추천 끝점 기준) {obs}" if shown else ""))
         self.canvas.draw_idle()
 
     def _confirm_replace(self, cid: str, n_old: int) -> bool:
@@ -818,7 +830,7 @@ class TestDataPage(QWidget):
         how = (f"추가(기존 {n_old}개 + 새 {len(self._sources) if many else 1}개)" if append and n_old else
                f"교체(기존 {n_old}개)" if n_old else
                f"새 시험 데이터로 등록({owner}와 공유하던 데이터에서 분리)" if owner else "등록")
-        failed = "" if self._impact_case() else f" · 파손 관측 {'예' if obs.failure_observed else '아니오'}"
+        failed = f" · 파손 관측 {'예' if obs.failure_observed else '아니오'}" if self._failure_shown() else ""
         self.message.setText(f"{how} 완료: {cid} ← 시험 데이터 {obs.dataset_id[:16]} · {ends}{failed}"
                              + ("" if gap or end_t is None else f" · 해석 종료 시간 {end_t:.4g} s")
                              + (" · [산포 분석] 탭에서 대표 커브를 만들 수 있습니다." if many else "")
