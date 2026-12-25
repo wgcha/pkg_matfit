@@ -81,6 +81,9 @@ class TestKind:
     # 방법 화면 [하중 추가]가 짓는 새 케이스 ID의 방식 기호(연결의 `new_case_id == "target_tag"`일 때: `<시편>_<기호><번호>`, 예: 압축
     # 준정적 cyl_s1·충격 cyl_i1). 빈 글 = 기호 없이 `<시편>_<번호>`
     case_tag: str = ""
+    # 시험 데이터의 하중 최고점 뒤 급락을 시편 파손으로 읽어 3번 데이터 미리보기·등록 글에 보이는가(굽힘 등). 파손이 없는 시험(압축:
+    # 충격의 하중 최고점은 위 평판이 되튀기 시작한 곳)은 끈다
+    shows_failure: bool = True
 
     @property
     def family(self) -> str:
@@ -229,7 +232,7 @@ COMPRESSION_STATIC = TestKind(
     load_defaults=(("end_time", 0.03), ("velocity", 100.0)), end_time=end_time_by_displacement,
     curve_label="압축 F–δ", fit_keys=_STATIC_KEYS,
     objective="compression_curve_v1", gate_profile="compression_qualification_v1", role_metric="max_load",
-    input_panel="compression", recipe_link="compression", mass_scaling=True, case_tag="s",
+    input_panel="compression", recipe_link="compression", mass_scaling=True, case_tag="s", shows_failure=False,
     data_note="하중은 아래 평판(로드셀) 값, 변위는 위 평판이 내려온 거리입니다. 장비가 휜 양이 섞이면 처음 기울기(탄성계수)가 "
               "작게 나옵니다",
 )
@@ -251,6 +254,7 @@ COMPRESSION_IMPACT = TestKind(
               "다시 떨어져 부딪힌 하중은 빼세요). 질량과 닿는 순간의 속도는 시험의 실제 값을 넣으세요",
     rate_by_stage=True, rate_params=("cs_c", "cs_p"), rate_labels=("속도 항 C", "속도 항 p"),
     speed_values=("항복 응력·경화 기울기(σy·Etan)", "속도 항 C·p"), rate_name="변형률 속도", rate_base="joint", case_tag="i",
+    shows_failure=False,
 )
 
 # 테이프 정적(단계 27c). 종료 시간은 연결 어댑터가 시편·지그의 진동 주기로 정한다(`RecipeLink.auto_load`): `end_time` 식은

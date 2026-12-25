@@ -8,6 +8,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PySide6.QtCore import Qt
 
@@ -15,7 +16,7 @@ from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.bootstrap import AppOverrides, build_app
 from ap_pkg_matfit.domain.compression_mesh import CHECK_NAMES, IMPORTED_CHECK_NAMES
 from ap_pkg_matfit.domain.package_import import PartLink
-from ap_pkg_matfit.domain.test_kinds import COMPRESSION_IMPACT, COMPRESSION_STATIC
+from ap_pkg_matfit.domain.test_kinds import COMPRESSION_IMPACT, COMPRESSION_STATIC, TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.compression_diagram import CompressionJigDiagram
 from ap_pkg_matfit.ui.pages.case_loads import C_MODE, MODE_HEAD
@@ -313,6 +314,28 @@ def test_a_load_edit_leaves_the_recipe_step_alone(comp):
 
 
 # ---------------------------------------------------------------- 3. 시험 케이스·데이터
+
+def test_the_data_preview_does_not_call_the_peak_a_failure(comp, tmp_path):
+    """QA 11: 압축에는 파손이 없다 — 3번 데이터 미리보기는 충격 압축 곡선의 하중 최고점(위 평판이 되튀기 시작한 곳)을 '파손(피크)'로
+    표시하지 않고(설명서 `shows_failure`), 미리보기 줄·등록 글에도 파손을 말하지 않는다. 굽힘 등은 그대로 보인다."""
+    app, mp, _cp = comp
+    t = np.linspace(0.0, 1.0e-3, 201)
+    y = 4000.0 * np.sin(np.pi * t / 1.0e-3)                                       # 닿아서 되튈 때까지(예시 곡선)
+    path = tmp_path / "impact.csv"
+    path.write_text("Time (s),Load (N)\n" + "".join(f"{a:.6e},{b:.6e}\n" for a, b in zip(t, y)), encoding="utf-8")
+    page = mp.window().pages["data"]
+    page.select_case("cyl_impact")
+    assert page.set_source(str(path)), page.message.text()
+    page.x_kind.setCurrentIndex(page.x_kind.findData("time"))
+    page._kind_changed()                                                          # noqa: SLF001
+    page.set_end(10 ** 9)
+    assert page.preview is not None and page.preview.trim.failure_index is not None    # 공용 판정은 급락을 찾는다
+    labels = page.figure.axes[0].get_legend_handles_labels()[1]
+    assert labels and not any("파손" in t for t in labels) and "파손" not in page.trim_label.text()
+    page.import_btn.click()
+    assert "완료: cyl_impact" in page.message.text() and "파손" not in page.message.text()
+    assert [k.test_id for k in TEST_KINDS.all() if not k.shows_failure] == [STATIC, IMPACT]   # 다른 시험은 그대로
+
 
 # ---------------------------------------------------------------- 가져온 상세 모델(.k, C4)
 
