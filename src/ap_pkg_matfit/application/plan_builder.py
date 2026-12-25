@@ -23,6 +23,9 @@ import yaml
 from ap_pkg_matfit.domain.geometry import TAPE_TESTS, mixed_plan_text, package_test_issue
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
+# 권장 평가 수는 speed_plan도 쓰므로 아래 층 모듈에 둔다(run_service → recipe_compiler → speed_plan이 이 모듈에
+# 닿지 않게, test_layering). 이름은 여기서도 내보낸다
+from .eval_budget import DEFAULT_EVALUATIONS, EVALS_PER_VARIABLE, suggested_evaluations
 from .recipe_combos import specimen_package
 from .recipe_compiler import stage_waves
 from .speed_plan import base_speed, default_speed, fitting_cases, not_faster, speed_groups
@@ -40,15 +43,6 @@ def _keys_text(v: object) -> tuple[str, ...]:
     if isinstance(v, str):
         return tuple(k.strip() for k in v.split(",") if k.strip())
     return tuple(str(k) for k in (v or ()))
-
-
-DEFAULT_EVALUATIONS = 12
-EVALS_PER_VARIABLE = 10
-
-
-def suggested_evaluations(n_keys: int) -> int:
-    """변수(재료 키) 수에 맞춘 권장 평가 수: max(12, 변수 수 × 10)."""
-    return max(DEFAULT_EVALUATIONS, EVALS_PER_VARIABLE * max(int(n_keys), 0))
 
 
 @dataclass
