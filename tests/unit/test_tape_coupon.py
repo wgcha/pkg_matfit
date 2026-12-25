@@ -12,7 +12,7 @@ from ap_pkg_matfit.domain.chit_geometry import DEFAULT_ELASTIC
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import (
-    IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, TAPE_TESTS, TAPE_UNSUPPORTED_MSG, Block, Layer, PackageSpec, build_geometry,
+    COMPRESSION_TESTS, IMPORTED_TESTS, IMPORTED_UNSUPPORTED_MSG, TAPE_TESTS, TAPE_UNSUPPORTED_MSG, Block, Layer, PackageSpec, build_geometry,
     is_imported, is_layered, is_tape, material_modes, package_height, package_test_issue, setup_warnings, tape_package,
     validate_package, validate_setup,
 )
@@ -150,7 +150,7 @@ def test_which_tests_accept_which_package():
     assert IMPORTED_UNSUPPORTED_MSG == (
         "가져온 패키지(kind=imported)는 impact.chit@1에서만 지원한다(v1). 굽힘·소형 충격은 지지·압자 접촉면과 스팬 검사가 "
         "정의되지 않았다 — 적층 패키지를 쓰거나 CHIT 시험으로 비교하라")
-    tests = [t for t in TEST_KINDS.ids() if t not in TAPE_TESTS]
+    tests = [t for t in TEST_KINDS.ids() if t not in TAPE_TESTS and t not in COMPRESSION_TESTS]   # 압축은 압축 시편만(C1 짝 표)
     assert len(tests) >= 4 and IMPORTED_TESTS == ("impact.chit@1",)
     tape = tape_package("dcb", DCB)
     for test_id in tests:

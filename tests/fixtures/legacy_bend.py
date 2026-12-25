@@ -142,8 +142,8 @@ def package_hashes() -> dict[str, str]:
         out[f"content_hash.{k}"] = content_hash(p)
     out["geometry_hash.chit_package"] = package_geometry_hash(CHIT_PACKAGE)
     for t in list_templates():
-        if t.package.tape is not None or t.package.frame is not None:
-            continue                               # 테이프 시편(단계 27c·28)은 옛 PKG 형상 골든에 없다
+        if t.package.tape is not None or t.package.frame is not None or t.package.compression is not None:
+            continue                               # 테이프 시편(단계 27c·28)·압축 시편(단계 29)은 옛 PKG 형상 골든에 없다
         out[f"geometry_hash.template.{t.template_id}"] = package_geometry_hash(t.package)
     return out
 

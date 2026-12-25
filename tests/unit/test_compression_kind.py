@@ -48,13 +48,13 @@ def test_the_kind_describes_a_static_compression_test():
     assert k.end_time(0.0, 2.0, 100.0, 5.0) == pytest.approx(0.02)             # 끝 변위 / 속도(간극 없음)
 
 
-def test_not_registered_by_default_in_c1():
-    """화면에 압축이 나타나지 않게 C3 전에는 기본 등록부에 넣지 않는다."""
-    assert COMPRESSION_STATIC not in BUILTIN_TEST_KINDS
-    assert TEST_KINDS.get(COMPRESSION_STATIC.test_id) is None
-    assert RECIPE_LINKS.get("compression") is None and link_for(LINKED) is None
+def test_registered_by_default_from_c3():
+    """C3(압축 탭)부터 기본 등록부에 있다: 내장 목록 끝(테이프 뒤), 연결 종류 끝, 시험 플러그인."""
+    assert BUILTIN_TEST_KINDS[-2] is COMPRESSION_STATIC and TEST_KINDS.get(COMPRESSION_STATIC.test_id) is COMPRESSION_STATIC
+    assert RECIPE_LINKS.get("compression") is COMPRESSION_LINK and link_for(LINKED) is COMPRESSION_LINK
+    assert RECIPE_LINKS.kinds()[-1] == "compression"
     reg = build_registry(LocalProjectFiles(Path(".")), None, _Clock())        # type: ignore[arg-type]
-    assert COMPRESSION_STATIC.test_id not in reg.refs("test")
+    assert isinstance(reg.get("test", COMPRESSION_STATIC.test_id), CompressionStatic)
 
 
 def test_the_fixture_turns_it_on_and_off(compression):

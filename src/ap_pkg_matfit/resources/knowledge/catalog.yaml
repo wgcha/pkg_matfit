@@ -82,6 +82,11 @@ families:
         limit_basis: rule
         src: [elmahdy2022_rtm6, elmahdy2021_rtm6_silica, rule_model_bounds]
         note: 추정, 신뢰도 낮음 — C 5000 /s와 짝. 약 1000 /s에서 준정적(0.001 /s)의 약 1.6배(RTM6 측정 1.56~1.65배)
+    # 충격 압축(단계 29 C3b)으로만 정해지는 속도 항: 다른 시험의 [변수 추천]에서는 "이 시험으로 정해지지 않음"으로 고정을 권한다.
+    # σy·Etan은 굽힘 등 다른 시험도 정할 수 있어 시험 목록을 정확히 만들기 전에는 넣지 않는다
+    identifiable_by:
+      cs_c: [compression.impact@1]
+      cs_p: [compression.impact@1]
   laminate.substrate:
     label_ko: 적층 기판(PCB·패키지 기판)
     # 동박 적층판(copper clad laminate, CCL)은 기판 코어 재료 — 안의 copper는 구리 계열 아님(가장 긴 정확 일치)
@@ -554,6 +559,11 @@ families:
         limit_basis: rule
         src: [hsu2004_al6063, rule_model_bounds]
         note: 추정, 신뢰도 낮음 — C 1.288e6(6061-T6)과 6500(교과서) 모두 p 4, 6063-T6 맞춤은 9.55
+    # 충격 압축(단계 29 C3b)으로만 정해지는 속도 항: 다른 시험의 [변수 추천]에서는 "이 시험으로 정해지지 않음"으로 고정을 권한다.
+    # σy·Etan은 굽힘 등 다른 시험도 정할 수 있어 시험 목록을 정확히 만들기 전에는 넣지 않는다
+    identifiable_by:
+      cs_c: [compression.impact@1]
+      cs_p: [compression.impact@1]
   metal.stainless_steel:
     label_ko: 스테인리스강(304 계열)
     aliases: [stainless, stainless_steel, sus, sus_304, sts_304, 스테인리스, 스테인리스강]
@@ -612,6 +622,11 @@ families:
         limit_basis: rule
         src: [nordberg2004_ss_rate, rule_model_bounds]
         note: 추정, 신뢰도 낮음 — C 100과 짝. 속도가 2개뿐이면 p를 고정하고 C만 찾으세요
+    # 충격 압축(단계 29 C3b)으로만 정해지는 속도 항: 다른 시험의 [변수 추천]에서는 "이 시험으로 정해지지 않음"으로 고정을 권한다.
+    # σy·Etan은 굽힘 등 다른 시험도 정할 수 있어 시험 목록을 정확히 만들기 전에는 넣지 않는다
+    identifiable_by:
+      cs_c: [compression.impact@1]
+      cs_p: [compression.impact@1]
   metal.solder:
     label_ko: 솔더(SAC 계열)
     aliases: [sac, sac_305, solder, ball, bump, 솔더]
@@ -678,6 +693,11 @@ families:
         limit_basis: rule
         src: [nist_leadfree_v4, rule_half_double]
         note: 한계 = [범위 하한 ÷ 2, 범위 상한 × 2] · 벌크 연신율(출처 하나, 신뢰도 낮음)
+    # 충격 압축(단계 29 C3b)으로만 정해지는 속도 항: 다른 시험의 [변수 추천]에서는 "이 시험으로 정해지지 않음"으로 고정을 권한다.
+    # σy·Etan은 굽힘 등 다른 시험도 정할 수 있어 시험 목록을 정확히 만들기 전에는 넣지 않는다
+    identifiable_by:
+      cs_c: [compression.impact@1]
+      cs_p: [compression.impact@1]
   ceramic_glass.glass:
     label_ko: 유리(무알칼리·붕규산)
     aliases: [glass, 유리]

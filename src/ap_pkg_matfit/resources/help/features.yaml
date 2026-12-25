@@ -323,6 +323,7 @@ tabs:
         소형충격: {text: "시험기(CHIT)에 지그·PCB·패키지·팁을 놓고 충격 조건을 정합니다.", ex: "PCB 쪽(후면)에서 치는 압축 조건"}
         테이프 정적: {text: "테이프로 붙인 시편(DCB·ENF)을 천천히 벌리거나 구부려 강도와 파괴 에너지를 맞추는 시험입니다.", ex: "DCB 블록 치수, ENF 받침 스팬 100 mm"}
         테이프 고속: {text: "듀폰 지그에 테이프로 붙인 창판을 충격으로 떼어 속도에 따라 달라지는 강도를 맞추는 시험입니다.", ex: "듀폰 지그 판 구멍 지름 25 mm, 팁 속도 2 m/s"}
+        압축: {text: "압축 시편(원기둥·직육면체·원뿔대)을 위·아래 평판으로 눌러 항복 응력과 경화를 맞추는 시험입니다. 케이스마다 준정적(정한 속도로 계속 누름)과 충격(질량·처음 속도로 부딪침)을 고릅니다.", ex: "지름 10 · 높이 10 mm 원기둥, 평판 마찰 0.1, 100 mm/s"}
     - id: TestTabs.button
       title: + 시험
       hide_own: true
@@ -789,20 +790,26 @@ tabs:
         케이스: {text: "시험 한 건의 이름입니다. 3번 탭에서 이 케이스에 시험 데이터를 붙입니다.", ex: "bend_a_front"}
         조건: {text: "어느 위치 조건·시험 레시피로 해석하는지입니다."}
         PKG: {text: "어느 패키지의 케이스인지입니다."}
-        시편: {text: "어느 테이프 시편의 케이스인지입니다."}
-        속도: {text: "가압 지그 또는 충격체 속도입니다. 테이프 정적은 시험 데이터의 끝 변위에 맞춰 자동으로 계산해 고칠 수 없습니다.", ex: "낙하 0.32 m면 √(2gh) ≈ 2500 mm/s"}
-        질량: {text: "충격체 질량입니다. g으로 넣으면 해석 파일에는 ton으로 바꿔 씁니다.", ex: "5.6"}
+        시편: {text: "어느 테이프·압축 시편의 케이스인지입니다."}
+        방식: {text: "압축 탭에만 있습니다. 준정적(위 평판이 정한 속도로 계속 내려옴)과 충격(질량을 가진 위 평판이 처음 속도로 부딪친 뒤 느려짐) 중 케이스마다 고릅니다. 시험 데이터가 붙은 케이스는 바꿀 수 없습니다(가로축이 변위·시간으로 다름).", ex: "같은 시편으로 준정적 1개와 충격 1개"}
+        속도: {text: "가압 지그 또는 충격체 속도입니다. 테이프 정적은 시험 데이터의 끝 변위에 맞춰 자동으로 계산해 고칠 수 없습니다. 압축 충격은 위 평판이 시편에 닿는 순간의 속도입니다.", ex: "낙하 0.32 m면 √(2gh) ≈ 2500 mm/s"}
+        질량: {text: "충격체 질량입니다. g으로 넣으면 해석 파일에는 ton으로 바꿔 씁니다. 압축 충격은 위 평판 질량(필수, 평판 밀도를 이 값에 맞춤)이고, 압축 준정적은 칸이 잠깁니다.", ex: "5.6"}
         종료 시간: {text: "해석을 멈출 시각입니다. 비우면 시험 데이터 끝점에 맞춰 자동으로 정합니다.", ex: "굽힘 = 끝 변위 ÷ 속도"}
         Time step: {text: "해석 시간 간격(DT2MS)입니다. 음수면 질량 스케일링으로 이 간격을 지킵니다(실제 간격은 값 × TSSFAC). 비우면 굽힘은 쓰지 않고, 소형충격은 시험기 파일의 값을 씁니다.", ex: "-1e-7"}
     - id: CaseLoadTable.new_id
       title: 새 케이스 ID
       text: 추가할 케이스의 이름입니다. 비우면 고른 케이스 이름 뒤에 번호를 붙입니다.
       ex: bend_a_front_l2
-    - id: [CaseLoadTable.new_cond, CaseLoadTable.new_test]
+    - id: CaseLoadTable.new_cond
       title: 새 케이스의 조건
       hide_own: true
       text: 추가할 케이스가 쓸 위치 조건(시험 레시피)입니다.
       ex: front · bend_std
+    - id: CaseLoadTable.new_test
+      title: 새 케이스의 시험·방식
+      hide_own: true
+      text: 추가할 케이스의 시험입니다. 압축 탭에서는 준정적·충격 중 새 케이스의 방식을 고르고, 고른 행을 따라 바뀝니다.
+      ex: 충격 → [하중 추가]면 질량·속도가 충격 처음 값인 케이스
     - id: CaseLoadTable.new_pkg
       title: 새 케이스의 PKG · 시편
       hide_own: true
@@ -831,7 +838,7 @@ tabs:
       hide_own: true
       text: 고른 행(안 골랐으면 전체)의 그 열을 이 값으로 바꿉니다. 저장은 [하중 저장]으로 합니다.
       ex: 모든 케이스의 Time step을 같은 값으로 맞출 때
-    - id: [MethodTestPanel.load_save_btn, ChitPanel.load_save_btn, JigTestPanel.load_save_btn, TapePanel.load_save_btn, TapeImpactPanel.load_save_btn]
+    - id: [MethodTestPanel.load_save_btn, ChitPanel.load_save_btn, JigTestPanel.load_save_btn, TapePanel.load_save_btn, TapeImpactPanel.load_save_btn, CompressionPanel.load_save_btn]
       title: 하중 저장
       hide_own: true
       text: 바꾼 속도·질량·종료 시간·Time step을 저장합니다. 시험 레시피를 다시 확정하지 않아도 됩니다.
@@ -1115,6 +1122,17 @@ tabs:
       title: 창판 두께 요소 수
       text: 창판의 두께를 나누는 요소 수입니다. 창판이 휘는 정도에 영향을 줍니다.
       ex: 3개
+  - title: 압축 지그
+    items:
+    - id: CompressionJigEditor.friction
+      title: 평판↔시편 마찰
+      hide_own: true
+      text: "위·아래 평판과 시편 면 사이의 마찰입니다. 마찰이 크면 시편이 배불러지고(배럴링) 항복 뒤 하중이 커집니다(대략 1 + μD/(3H)배). 마찰을 실제보다 작게 넣고 맞추면 경화 기울기가 크게 나옵니다."
+      ex: 윤활한 금속 평판이면 0.1 안팎, 테플론 시트면 0.05 안팎. 모르면 높이/지름 비가 다른 시편 둘로 비교하세요.
+    - id: CompressionJigEditor.size_spin
+      title: 요소 크기
+      text: 시편을 나누는 요소 한 변의 길이입니다. 작을수록 배불러지는 모양이 매끄럽지만 해석이 오래 걸립니다. 평판은 시편에 맞춰 자동으로 만듭니다(시편 바닥 큰 쪽의 2배).
+      ex: 지름 10 mm 원기둥이면 0.5 mm(지름 방향 20칸)
   - title: 소형충격 시험기
     items:
     - id: [ChitPanel.rig_combo, RigBox.rig_combo]
@@ -1349,7 +1367,7 @@ tabs:
       hide_own: true
       text: 고른 PKG나 시편에서 마지막으로 확정한 모델의 해석 입력(.k) 폴더를 탐색기로 엽니다. 확정한 뒤에 켜집니다.
       ex: LS-PrePost로 직접 열어 확인할 때
-    - id: [ChitPanel.check_table, MethodTestPanel.check_table, JigTestPanel.check_table, TapePanel.check_table, TapeImpactPanel.check_table]
+    - id: [ChitPanel.check_table, MethodTestPanel.check_table, JigTestPanel.check_table, TapePanel.check_table, TapeImpactPanel.check_table, CompressionPanel.check_table]
       title: 메쉬 검사 결과
       text: 요소 품질·간섭·간격을 자동으로 검사한 결과입니다. 모두 통과해야 확정할 수 있습니다.
       ex: "'야코비안' 실패면 소형충격은 요소 크기를 줄이고, 굽힘은 PKG 층 두께를 확인하세요."
@@ -1359,16 +1377,16 @@ tabs:
         값: {text: "모델에서 잰 값입니다."}
         기준: {text: "통과하려면 지켜야 하는 값입니다.", ex: "종횡비 20 이하, 야코비안은 소형충격 0.2 이상·굽힘 0 초과"}
         상세: {text: "불량 요소 수나 겹친 파트 같은 자세한 값입니다. 고치는 방법은 아래 '실패한 항목'을 누르면 나옵니다."}
-    - id: [ChitPanel.issue_list, MethodTestPanel.issue_list, JigTestPanel.issue_list, TapePanel.issue_list, TapeImpactPanel.issue_list]
+    - id: [ChitPanel.issue_list, MethodTestPanel.issue_list, JigTestPanel.issue_list, TapePanel.issue_list, TapeImpactPanel.issue_list, CompressionPanel.issue_list]
       title: 실패한 항목
       text: 검사에서 실패한 것만 모았습니다. 누르면 고치는 방법이 나오고, 소형충격은 3D에서 그 자리를 강조합니다.
       ex: 누른 뒤 [고칠 칸으로]를 눌러 바로 고치기
-    - id: [ChitPanel.issue_field_btn, MethodTestPanel.issue_field_btn, JigTestPanel.issue_field_btn, TapePanel.issue_field_btn, TapeImpactPanel.issue_field_btn]
+    - id: [ChitPanel.issue_field_btn, MethodTestPanel.issue_field_btn, JigTestPanel.issue_field_btn, TapePanel.issue_field_btn, TapeImpactPanel.issue_field_btn, CompressionPanel.issue_field_btn]
       title: 고칠 칸으로
       hide_own: true
       text: 고른 실패를 해결하려면 고쳐야 할 입력 칸으로 이동합니다.
       ex: "'팁 초기 간격' 실패면 팁의 '초기 간격' 칸으로 이동"
-    - id: [ChitPanel.issue_clear_btn, MethodTestPanel.issue_clear_btn, JigTestPanel.issue_clear_btn, TapePanel.issue_clear_btn, TapeImpactPanel.issue_clear_btn]
+    - id: [ChitPanel.issue_clear_btn, MethodTestPanel.issue_clear_btn, JigTestPanel.issue_clear_btn, TapePanel.issue_clear_btn, TapeImpactPanel.issue_clear_btn, CompressionPanel.issue_clear_btn]
       title: 강조 해제
       text: 3D의 빨간 강조 표시를 지웁니다.
       ex: 확인을 마친 뒤 전체 모양을 다시 볼 때
@@ -1585,8 +1603,8 @@ tabs:
       ex: 표의 케이스·피팅 변수 칸을 두 번 눌러도 열립니다.
     - id: StagePage.speed_combo
       title: 속도 고르기
-      text: 테이프 고속 단계를 한 속도의 곡선만으로 맞출지, 속도에 따라 달라지는 양까지 맞출지 고릅니다. 고르면 단계 표가 바로 바뀌고, 빠진 정적 단계는 '속도 항까지'를 다시 고르면 돌아옵니다(다른 계획을 열기 전까지). 속도 항까지는 속도가 다른 시험 곡선이 2개 이상이거나 DCB·ENF 데이터가 있을 때 고를 수 있습니다.
-      ex: "3 m/s 곡선 하나면 '한 속도 카드 · 3 m/s', 1·2·3 m/s 곡선이 있고 여러 속도에서 쓸 카드면 '속도 항까지'"
+      text: 테이프 고속·충격 압축 단계를 한 속도의 곡선만으로 맞출지(기본), 속도에 따라 달라지는 양까지 맞출지 고릅니다. 고르면 단계 표가 바로 바뀌고, 빠진 정적 단계는 '속도 항까지'를 다시 고르면 돌아옵니다(다른 계획을 열기 전까지). 속도 항까지는 속도가 다른 시험 곡선이 2개 이상(테이프는 DCB·ENF 데이터, 압축은 준정적 곡선도 셈)일 때 고를 수 있습니다. 충격 압축에서 준정적 곡선이 없으면 앞 단계 대신 한 단계가 모든 속도의 곡선으로 항복 응력·경화 기울기와 속도 항 C를 함께 찾습니다(속도 3개 이상이면 p도, 아니면 p는 재료 값이나 참고값표 값으로 고정).
+      ex: "3 m/s 곡선 하나면 '한 속도 카드 · 3 m/s', 1·2·3 m/s 곡선이 있고 여러 속도에서 쓸 카드면 '속도 항까지'. 속도 항 예: 6061-T6 시험 평균 C 1.288e6 /s · p 4(Hsu & Jones 2004)"
     - id: StagePage.adaptive_check
       title: 적응형 탐색
       text: 첫 해석 결과로 범위의 중심을 옮기고, 최적값이 범위 끝이면 그쪽으로 범위를 옮기며, 충분히 맞으면 일찍 끝냅니다.

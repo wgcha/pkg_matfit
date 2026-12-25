@@ -22,13 +22,15 @@ from ap_pkg_matfit.plugins.test_types.tape_impact import TapeImpact
 from tests.fixtures.tape_impact import FRAME_A, measured, tape_impact_registered
 
 OTHERS = tuple(k for k in BUILTIN_TEST_KINDS if k is not TAPE_IMPACT)
+BEFORE = BUILTIN_TEST_KINDS[:BUILTIN_TEST_KINDS.index(TAPE_IMPACT)]       # 테이프 고속 앞의 시험(뒤는 압축 둘, 단계 29 C3)
 LINKED = CaseSpec("imp_1", "spec_a", TAPE_IMPACT.test_id, TAPE_IMPACT.default_jig, "front", None, "fit",
                   TAPE_IMPACT.load_defaults, test_recipe_id="dupont--frame", test_recipe_hash="a" * 64)
 
 
-def test_the_kind_is_registered_last():
+def test_the_kind_is_registered_after_the_tape_static_test():
     k = TAPE_IMPACT
-    assert BUILTIN_TEST_KINDS == (*OTHERS, k) and TEST_KINDS.get(k.test_id) is k
+    assert BUILTIN_TEST_KINDS[:len(BEFORE) + 1] == (*BEFORE, k) and BEFORE[-1] is TAPE_STATIC and TEST_KINDS.get(k.test_id) is k
+    assert {b.family for b in BUILTIN_TEST_KINDS[len(BEFORE) + 1:]} == {"compression"}
     assert (k.x_axis, k.rate, k.rate_by_stage, k.mass_scaling) == ("time", "dynamic", True, True)
     assert k.recipe_link == TAPE_IMPACT_LINK.kind and TAPE_IMPACT_LINK.builds_model
     assert dict(k.load_defaults) == {"velocity": 2000.0, "mass": 5.0e-5, "end_time": 1.0e-3}
@@ -37,11 +39,14 @@ def test_the_kind_is_registered_last():
 
 
 def test_only_the_tape_impact_turns_the_rate_off_without_a_lock():
+    """테이프 고속과 충격 압축(단계 29 C3b, 같은 속도 고르기)만 확정값 없는 단계에서 속도 항을 끈다."""
     with tape_impact_registered():
         assert [stage_rate(TAPE_IMPACT.test_id, lock) for lock in (None, "low.low")] == ["static", "dynamic"]
         assert material_rate(TAPE_IMPACT.test_id) == "dynamic"                  # 검증·발행은 단계가 없다
+    assert [k.family for k in OTHERS if k.rate_by_stage] == ["compression"]
     for k in OTHERS:
-        assert {stage_rate(k.test_id, lock) for lock in (None, "low.low")} == {material_rate(k.test_id)}
+        if not k.rate_by_stage:
+            assert {stage_rate(k.test_id, lock) for lock in (None, "low.low")} == {material_rate(k.test_id)}
     assert stage_rate(TAPE_STATIC.test_id, "low.low") == "static"
 
 

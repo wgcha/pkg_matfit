@@ -111,7 +111,7 @@ def test_server_without_project_lists_same_tools_and_reports_no_project(env):
     before, info, denied, opened, after, info2 = anyio.run(run)
     assert before == after == sorted(s.name for s in REG.specs()) and len(before) == 51
     assert info["data"]["project_root"] is None and info["data"]["project_folder"] is None
-    assert info["data"]["tools"] == 51 and info["toolset_version"] == TOOLSET_VERSION == "0.12.0"
+    assert info["data"]["tools"] == 51 and info["toolset_version"] == TOOLSET_VERSION == "0.13.0"
     env_denied = json.loads(denied.content[0].text)
     assert denied.is_error and env_denied["error"]["code"] == "INVALID_STATE"
     assert env_denied["error"]["hint"] == list(NO_PROJECT_HINT) == ["project_recent", "project_open"]

@@ -22,6 +22,7 @@ from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT, TAPE_STATIC, TEST_KINDS
 
 from ._codec import decode
 from .bend_recipes import BEND_LINK, BendMethod, BendRecipeService
+from .compression_recipes import COMPRESSION_LINK, CompressionMethod
 from .recipe_links import side_name
 from .rig_methods import RigMethodStore
 from .rig_recipes import RIG_LINK, RigRecipeService
@@ -237,6 +238,24 @@ class TapeImpactLibraryKind(_RigUsingKind):
         return TAPE_IMPACT.label, ""
 
 
+LIST_TEST = "압축(준정적·충격)"          # 라이브러리 목록의 "시험" 글: 한 레시피를 두 방식이 같이 쓴다
+
+
+class CompressionLibraryKind(RecipeLibraryKind):
+    """압축 시험 레시피 `CompressionMethod`(단계 29): 두 평판 ↔ 시편 마찰과 요소 크기. 시험기·방향이 없고 평판 크기는 시편에서
+    자동이다. 시편 치수는 프로젝트의 시편이 갖는다. 준정적·충격 압축이 같은 레시피를 쓴다(방식은 케이스가 고른다)."""
+
+    kind = COMPRESSION_LINK.kind
+    method_type = CompressionMethod
+    subject = COMPRESSION_LINK.noun
+
+    def summary(self, method: CompressionMethod) -> tuple[str, str]:
+        return LIST_TEST, ""
+
+    def template_summary(self, template: Mapping) -> tuple[str, str]:
+        return LIST_TEST, ""
+
+
 def _unknown_fields(data: object, value: object, path: str = "") -> Iterator[str]:
     """JSON에는 있는데 DTO에는 없는 칸의 경로."""
     if isinstance(data, Mapping) and dataclasses.is_dataclass(value):
@@ -281,8 +300,10 @@ class RecipeLibraryKinds:
         return tuple(self._kinds.values())
 
 
-RECIPE_LIBRARY_KINDS = RecipeLibraryKinds((BendLibraryKind(), RigLibraryKind(), TapeLibraryKind(), TapeImpactLibraryKind()))
+RECIPE_LIBRARY_KINDS = RecipeLibraryKinds((BendLibraryKind(), RigLibraryKind(), TapeLibraryKind(), TapeImpactLibraryKind(),
+                                           CompressionLibraryKind()))
 
 
 __all__ = ["RecipeLibraryKind", "BendLibraryKind", "RigLibraryKind", "TapeLibraryKind", "TapeImpactLibraryKind",
+           "CompressionLibraryKind",
            "RecipeLibraryKinds", "RECIPE_LIBRARY_KINDS", "missing_rig_error", "unfit_rig_error", "MESH_HASH_KEY", "LOAD_TEXTS"]

@@ -11,7 +11,7 @@ from ap_pkg_matfit.application._codec import decode
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode
 from ap_pkg_matfit.domain.geometry import (
-    FRAME_ONLY_MSG, FRAME_UNSUPPORTED_MSG, IMPORTED_UNSUPPORTED_MSG, MIXED_PLAN_MSG, TAPE_ONLY_MSG,
+    COMPRESSION_TESTS, FRAME_ONLY_MSG, FRAME_UNSUPPORTED_MSG, IMPORTED_UNSUPPORTED_MSG, MIXED_PLAN_MSG, TAPE_ONLY_MSG,
     TAPE_UNSUPPORTED_MSG, Layer, PackageSpec, frame_package, is_tape, material_modes, mixed_plan_text, package_height,
     package_test_issue, tape_material_of, tape_package, validate_package,
 )
@@ -100,7 +100,7 @@ def test_which_tests_accept_which_specimen():
 
     assert row(IMPACT) == [FRAME_ONLY_MSG] * 4 + [None]
     assert row(TAPE_STATIC.test_id) == [TAPE_ONLY_MSG, TAPE_ONLY_MSG, None, None, FRAME_UNSUPPORTED_MSG]
-    others = [t for t in TEST_KINDS.ids() if not t.startswith("tape.")]
+    others = [t for t in TEST_KINDS.ids() if not t.startswith("tape.") and t not in COMPRESSION_TESTS]   # 압축은 C1 짝 표
     assert len(others) >= 4
     for test_id in others:
         imported = None if test_id == "impact.chit@1" else IMPORTED_UNSUPPORTED_MSG

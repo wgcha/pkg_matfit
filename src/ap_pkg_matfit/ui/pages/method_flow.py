@@ -41,6 +41,7 @@ from PySide6.QtWidgets import QListWidgetItem
 
 from ap_pkg_matfit.application.method_fields import clash_note, merge_edits
 from ap_pkg_matfit.application.recipe_combos import check_method_id, condition_key, condition_method
+from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
@@ -177,7 +178,9 @@ class MethodFlow:
     def add_flow_tabs(self) -> None:
         """케이스별 하중(조건·대상 칸) → 대상 → 확정 현황 탭."""
         n = self.noun
-        self.loads = CaseLoadTable(lambda c: self._owns(c.test_id), combo=True, noun=n)
+        link = RECIPE_LINKS.get(self.link_kind)          # 케이스마다 방식을 고르는 연결(압축)이면 방식 칸
+        self.loads = CaseLoadTable(lambda c: self._owns(c.test_id), combo=True, noun=n,
+                                   modes=bool(link is not None and link.per_case_test))
         self.loads.attach(self._app, self.tests)
         self.loads.attach_combo(self.link_kind, self._condition_items, self._condition_packages,
                                 self._default_condition)

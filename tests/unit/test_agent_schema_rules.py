@@ -54,7 +54,7 @@ def test_all_registered_tools_pass_subset_rules():
     names = {s.name for s in reg.specs()}
     assert names == A1_TOOLS | set(A3_TOOLS) | PROGRAM_TOOLS | set(A2_TOOLS) | set(K5_TOOLS) | set(LIBRARY_TOOLS) \
         | set(METHOD_TOOLS)
-    assert TOOLSET_VERSION == "0.12.0" and len(names) == 51 and len(A2_TOOLS) == 25
+    assert TOOLSET_VERSION == "0.13.0" and len(names) == 51 and len(A2_TOOLS) == 25
     assert sorted(t.name for t, _c in A2_TOOLS.values()) == sorted(["R0"] * 10 + ["R1"] * 8 + ["R2"] * 7)
     for s in reg.specs():
         assert schema_issues(s.input_schema) == (), s.name

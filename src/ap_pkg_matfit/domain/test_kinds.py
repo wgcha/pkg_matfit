@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -74,11 +74,19 @@ class TestKind:
     rate_labels: tuple[str, ...] = ()                 # rate_params의 이름(사용자 글, 같은 순서)
     speed_values: tuple[str, str] = ("", "")          # rate_by_stage: 속도 고르기의 설명에 적는 (한 속도에서 정하는 것, 속도 항까지에서 더 찾는 것)
     rate_name: str = ""                               # rate_by_stage: 기준 속도와 견주는, 재료가 변형하는 속도의 이름(사용자 글)
+    # rate_by_stage: 같은 계열 정적 시험의 데이터가 없을 때 "속도 항까지"를 만드는 방식. "slowest" = 가장 느린 속도의 단계가 바탕이고
+    # 뒤 단계가 그 확정값을 받아 속도 항만 찾는다(기준 속도에서 속도 항이 0인 식). "joint" = 한 단계가 모든 속도의 곡선으로 정적 이름
+    # 값과 속도 항을 함께 찾는다(어느 속도에서도 강도를 올리는 식이라 가장 느린 곡선에도 속도 효과가 섞인다)
+    rate_base: Literal["slowest", "joint"] = "slowest"
 
     @property
     def family(self) -> str:
         """시험 계열(ID의 첫 마디, 예: bending·impact)."""
         return self.test_id.partition(".")[0]
+
+    def finds_rates(self, keys: Iterable[str]) -> bool:
+        """찾는 키(`<재료>.<이름>`) 가운데 이 시험의 속도 값(`rate_params`)이 있는가."""
+        return any(str(k).partition(".")[2] in self.rate_params for k in keys)
 
 
 class TestKindCatalog:
@@ -210,9 +218,8 @@ CHIT_IMPACT = TestKind(
     recipe_link="rig", mass_scaling=True,             # Time step = 시험기 .k *CONTROL_TIMESTEP의 DT2MS 칸을 덮어씀
 )
 
-# 압축 정적(단계 29 C1). 아직 BUILTIN_TEST_KINDS에 넣지 않는다(화면에 보이게 하는 일은 C3의 마지막 커밋) — 시험은 등록·해제
-# 고정 장치로 돌린다. 하중 `mass`(위 평판 질량 t)는 기본값이 없다: 비우면 위 평판은 강 밀도다. 같은 압축 탭의 충격 압축과
-# 나란히 서므로 표시 이름은 "준정적 압축"이다(탭 이름은 "압축").
+# 압축 정적(단계 29 C1, C3에서 BUILTIN_TEST_KINDS에 넣음). 하중 `mass`(위 평판 질량 t)는 기본값이 없다: 비우면 위 평판은 강
+# 밀도다. 같은 압축 탭의 충격 압축과 나란히 서므로 표시 이름은 "준정적 압축"이다(탭 이름은 "압축").
 COMPRESSION_STATIC = TestKind(
     test_id="compression.static@1", label="준정적 압축", model_tab="compression", model_tab_label="압축",
     jig_kind="compression_platen", default_jig="jig.compression.std@1", x_axis="displacement", rate="static",
@@ -224,11 +231,12 @@ COMPRESSION_STATIC = TestKind(
               "작게 나옵니다",
 )
 
-# 충격 압축(단계 29 C1b, 계약 stage29-compression §16). 같은 압축 탭·같은 시험 레시피(시편 × 방법 확정본)를 쓰고 케이스마다
+# 충격 압축(단계 29 C1b, 계약 stage29-compression §16·§17). 같은 압축 탭·같은 시험 레시피(시편 × 방법 확정본)를 쓰고 케이스마다
 # 준정적과 고른다. 위 평판(질량 m 필수)이 닿는 속도 v₀로 누르며 느려지다 되튄다. 지그 종류가 다른 까닭: 지그 종류로 설명서를 찾는
-# 곳(종료 시간 식·Mock 출력)이 첫 설명서를 돌려준다. 재료 모델에 변형률 속도 항이 없어 정적 결과를 받은 충격 단계가 찾을 수 있는
-# 값은 dynamic_e뿐이다(§16.8). C1과 같이 아직 BUILTIN_TEST_KINDS에 넣지 않는다.
-_IMPACT_COMPRESSION_KEYS: tuple[tuple[str, ...], tuple[str, ...]] = (("dynamic_e",), ())
+# 곳(종료 시간 식·Mock 출력)이 첫 설명서를 돌려준다. 속도 고르기는 테이프 고속과 같다(§17): 기본은 한 속도의 곡선으로 그 속도의
+# 카드(σy·Etan, 속도 항 없음)를 정하고, 속도가 다른 곡선이 2개 이상이면 "속도 항까지"(Cowper–Symonds C·p)를 고를 수 있다. 바탕은
+# 준정적 압축 단계이고, 준정적 곡선이 없으면 한 단계가 모든 속도로 σy·Etan·C(속도 3개 이상이면 p도)를 함께 찾는다(`rate_base`).
+_IMPACT_COMPRESSION_KEYS: tuple[tuple[str, ...], tuple[str, ...]] = (("sigma_y", "etan", "cs_c", "cs_p"), ())
 COMPRESSION_IMPACT = TestKind(
     test_id="compression.impact@1", label="충격 압축", model_tab="compression", model_tab_label="압축",
     jig_kind="compression_impact", default_jig="jig.compression.impact@1", x_axis="time", rate="dynamic",
@@ -238,6 +246,8 @@ COMPRESSION_IMPACT = TestKind(
     input_panel="compression", recipe_link="compression", mass_scaling=True,
     data_note="하중은 아래 평판(하중계) 값, 가로축은 시간입니다. 첫 충격이 끝난 곳까지만 자른 곡선을 넣으세요(되튄 위 평판이 "
               "다시 떨어져 부딪힌 하중은 빼세요). 질량과 닿는 순간의 속도는 시험의 실제 값을 넣으세요",
+    rate_by_stage=True, rate_params=("cs_c", "cs_p"), rate_labels=("속도 항 C", "속도 항 p"),
+    speed_values=("항복 응력·경화 기울기(σy·Etan)", "속도 항 C·p"), rate_name="변형률 속도", rate_base="joint",
 )
 
 # 테이프 정적(단계 27c). 종료 시간은 연결 어댑터가 시편·지그의 진동 주기로 정한다(`RecipeLink.auto_load`): `end_time` 식은
@@ -274,7 +284,8 @@ TAPE_IMPACT = TestKind(
     speed_values=("수직 강도와 파괴 에너지", "속도에 따른 강도·파괴 에너지"), rate_name="테이프 속도",
 )
 
-BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT, TAPE_STATIC, TAPE_IMPACT)
+BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT, TAPE_STATIC, TAPE_IMPACT,
+                                            COMPRESSION_STATIC, COMPRESSION_IMPACT)
 
 # 프로그램 전체가 읽는 카탈로그(순서 = 화면 목록 순서). 첫 설명서가 기본 시험이다.
 TEST_KINDS = TestKindCatalog(BUILTIN_TEST_KINDS)
@@ -282,4 +293,5 @@ TEST_KINDS = TestKindCatalog(BUILTIN_TEST_KINDS)
 
 __all__ = ["TestKind", "TestKindCatalog", "TEST_KINDS", "BUILTIN_TEST_KINDS", "EndTimeRule",
            "end_time_by_displacement", "end_time_by_duration",
-           "THREE_POINT", "FOUR_POINT", "COMPACT_IMPACT", "CHIT_IMPACT", "TAPE_STATIC", "TAPE_IMPACT"]
+           "THREE_POINT", "FOUR_POINT", "COMPACT_IMPACT", "CHIT_IMPACT", "TAPE_STATIC", "TAPE_IMPACT", "COMPRESSION_STATIC",
+           "COMPRESSION_IMPACT"]

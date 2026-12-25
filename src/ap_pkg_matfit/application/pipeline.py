@@ -963,7 +963,8 @@ class RunExecutor:
             job_id = f"{ctx.run_id}.{local}"
             ws = ctx.path(f"jobs/{local}")
             ledger.register(job_id, st.stage_id, candidate_id, case.case_id, ws)
-            rate = stage_rate(case.test_id, st.lock_source) if st.kind == "fit" else material_rate(case.test_id)
+            rate = stage_rate(case.test_id, st.lock_source, st.search.keys if st.search is not None else ()) \
+                if st.kind == "fit" else material_rate(case.test_id)
             if rate not in by_rate:
                 by_rate[rate] = with_raw_cards(model.resolve(params, plan.material_modes, rate), plan.raw_cards)
             # 요청별 카드 컨텍스트: 스냅샷 연결 케이스(예: chit)는 시험 레시피 MID 기저(model.k와 같은 매핑)

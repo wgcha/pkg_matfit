@@ -1,4 +1,4 @@
-"""시험 레시피 라이브러리 저장소(단계 25 계약 §2·§5·§9): 기본 레시피 5개, 버전 등록·불변, 끊긴 쓰기 복구, 충돌, 동시 등록,
+"""시험 레시피 라이브러리 저장소(단계 25 계약 §2·§5·§9): 기본 레시피 8개, 버전 등록·불변, 끊긴 쓰기 복구, 충돌, 동시 등록,
 해시 변조·손상 격리, 숨기기, 사용자 ID 우선, 잠금 시간 초과."""
 from __future__ import annotations
 
@@ -20,7 +20,8 @@ from ap_pkg_matfit.infrastructure.files.project_lock import OsProjectLock
 from ap_pkg_matfit.infrastructure.files.recipe_library_files import BUILTIN_RECIPES, load_builtin_recipes
 from tests.fixtures.make_project import FakeClock
 
-BUILTIN_IDS = ["comp_front", "comp_rear", "bend_front", "bend_rear", "bend3_std", "tape_static_std", "tape_impact_std"]
+BUILTIN_IDS = ["comp_front", "comp_rear", "bend_front", "bend_rear", "bend3_std", "tape_static_std", "tape_impact_std",
+               "compression_std"]
 BODY = {"chit": {"load_type": "compression", "side": "rear", "tip": {"radius_mm": 1.5}}, "roles": [["1", "fixed"]]}
 
 
@@ -75,7 +76,7 @@ def test_builtin_recipes_without_writing(tmp_path):
     st = _store(tmp_path)
     rows = st.entries()
     assert [e.recipe_id for e in rows] == BUILTIN_IDS
-    assert [e.kind for e in rows] == ["rig"] * 4 + ["bend", "tape", "tape_impact"]
+    assert [e.kind for e in rows] == ["rig"] * 4 + ["bend", "tape", "tape_impact", "compression"]
     for e, raw in zip(rows, load_builtin_recipes()):
         shape = "template" if "template" in raw else "body"
         want = LibraryVersion(1, content_hash({"kind": raw["kind"], shape: raw[shape]}), "", "", True)

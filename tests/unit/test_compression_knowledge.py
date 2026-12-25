@@ -2,7 +2,12 @@
 속도 항과 추정 항복·경화 값이 기본 카드(한 속도, 속도 항 없음)를 바꾸지 않는지도 본다."""
 from __future__ import annotations
 
+from dataclasses import replace
+from types import SimpleNamespace
+
 import pytest
+
+from ap_pkg_matfit.application.fit_advisor import FitAdvisor
 
 from ap_pkg_matfit.domain.hardening import RATE_KEYS, rate_factor
 from ap_pkg_matfit.domain.knowledge import catalog as C
@@ -165,3 +170,43 @@ def test_solder_single_speed_card_is_cautioned_not_blocked(value, grade):
     basis = C.basis_from(CAT, [C.MaterialFamily("m", SOLDER)], SPECS)
     v = check(basis, {"m.sigma_y": value}, scope_materials=["m"], units={"sigma_y": "MPa"})
     assert v.key_grades().get("m.sigma_y", Grade.OK) == grade
+
+
+@pytest.mark.parametrize("fid", [EMC, AL, SUS, SOLDER])
+def test_rate_terms_are_identifiable_only_by_impact_compression(fid):
+    """단계 29 C3b: 충격 압축으로만 정해지는 속도 항(cs_c·cs_p)만 적는다. σy·Etan은 굽힘 등 다른 시험도 정할 수 있어 적지 않는다
+    (시험 목록을 정확히 만들기 전에는 다른 시험의 [변수 추천]을 바꾸지 않는다). 자동 층 카드 종류(`models`)는 그대로다."""
+    fam = CAT.family(fid)
+    want = {"cs_c": ("compression.impact@1",), "cs_p": ("compression.impact@1",)}
+    assert {p: tuple(sorted(t)) for p, t in fam.identifiable_by} == want
+    assert not any(t.startswith("compression.") for m in fam.models for t in m.tests)
+
+
+# 굽힘·CHIT·테이프 정적·압축 두 시험의 [변수 추천] 규칙 고정(FitAdvisor._rules, 계약 stage22 §7.3)
+_RULE_TESTS = ("bending.3point@1", "bending.4point@1", "impact.chit@1", "tape.static@1", "compression.static@1",
+               "compression.impact@1")
+_RULE_NAMES = ("static_e", "sigma_y", "etan", "dynamic_e", "tens_stress", "tens_strain", "cs_c", "cs_p")
+
+
+def _rules(fam, test_id: str) -> dict[str, str]:
+    know = SimpleNamespace(family=lambda _fid: fam)
+    manifest = SimpleNamespace(material_families=[SimpleNamespace(material="m", family_id=fam.family_id)])
+    adv = FitAdvisor(know, None, None)  # type: ignore[arg-type]
+    return adv._rules(manifest, [f"m.{n}" for n in _RULE_NAMES], test_id)
+
+
+@pytest.mark.parametrize("test_id", _RULE_TESTS)
+@pytest.mark.parametrize("fid", [EMC, AL, SUS, SOLDER])
+def test_advisor_rules_change_only_the_rate_terms(fid, test_id):
+    """C3b 전(이 계열들에 `identifiable_by`가 없었음)과 비교: σy·Etan·탄성계수·동적 값 규칙은 어느 시험에서도 그대로이고, 속도 항만
+    충격 압축이 아닌 시험에서 "이 시험으로 정해지지 않음"(고정 권장)이 된다 — 정적 굽힘·준정적 압축은 속도 항이 효과가 없고,
+    CHIT·한 속도 충격은 속도 배율이 σy와 섞여 C·p를 따로 정하지 못한다."""
+    fam = CAT.family(fid)
+    before = _rules(replace(fam, identifiable_by=()), test_id)
+    after = _rules(fam, test_id)
+    rate = {f"m.{n}" for n in RATE_KEYS}
+    assert {k: v for k, v in after.items() if k not in rate} == {k: v for k, v in before.items() if k not in rate} == {}
+    if test_id == "compression.impact@1":
+        assert after == {}
+    else:
+        assert after == {k: "NOT_IDENTIFIABLE_BY_TEST" for k in sorted(rate)}

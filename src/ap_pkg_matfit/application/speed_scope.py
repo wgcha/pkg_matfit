@@ -17,9 +17,13 @@ SINGLE_SPEED = "SINGLE_SPEED"                  # 에이전트 결과 요약의 �
 
 
 def one_speed_kinds(stages: Iterable[tuple[str, object]]) -> tuple[TestKind, ...]:
-    """피팅 단계의 (시험, 받는 확정값)들이 한 속도 계획이면 그 시험의 설명서, 아니면 빈 튜플."""
-    own = [(k, lock) for test, lock in stages if (k := TEST_KINDS.get(test)) is not None and k.rate_by_stage]
-    return () if any(lock for _k, lock in own) else tuple(dict.fromkeys(k for k, _lock in own))
+    """피팅 단계의 (시험, 받는 확정값)들이 한 속도 계획이면 그 시험의 설명서, 아니면 빈 튜플. 셋째 칸으로 찾는 키(`<재료>.<이름>`)를
+    주면 그 시험의 속도 값(`TestKind.rate_params`)을 찾는 단계가 있는 계획도 한 속도가 아니다(확정값 없이 속도 항까지 함께 맞춤)."""
+    own = [(k, lock, more[0] if more else ()) for test, lock, *more in stages
+           if (k := TEST_KINDS.get(test)) is not None and k.rate_by_stage]
+    if any(lock or k.finds_rates(keys) for k, lock, keys in own):
+        return ()
+    return tuple(dict.fromkeys(k for k, _lock, _keys in own))
 
 
 def used_speeds(cases: Iterable[Any], test: str) -> str:
@@ -37,7 +41,8 @@ def _one_speed(plan: Any) -> tuple[str, frozenset[str]]:
     """한 속도 계획이면 (쓴 속도, 그 속도에서 맞춘 재료), 아니면 빈 것. 재료 값에 속도 값이 남은 계획(이 기능 전의 실행)은 카드에도 속도
     항이 있어 아니라고 본다."""
     fits = [s for s in _get(plan, "stages") or () if _get(s, "kind") == "fit"]
-    kinds = one_speed_kinds((str(_get(s, "test_id")), _get(s, "lock_source")) for s in fits)
+    kinds = one_speed_kinds((str(_get(s, "test_id")), _get(s, "lock_source"), _get(_get(s, "search"), "keys") or ())
+                            for s in fits)
     if not kinds:
         return "", frozenset()
     given = {k for k, _v in _get(_get(plan, "baseline"), "values") or ()}

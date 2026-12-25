@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Literal, Mapping
+from typing import Literal, Mapping, NamedTuple
 
 import numpy as np
 
@@ -156,6 +156,16 @@ RATE_P_KEY = "cs_p"
 RATE_KEYS = (RATE_C_KEY, RATE_P_KEY)
 RATE_FIELDS = ((RATE_C_KEY, "c"), (RATE_P_KEY, "p"))      # (파라미터, 재료 필드)
 RATE_PAIR_MSG = "속도 항 C(cs_c)와 p(cs_p)는 함께 있어야 합니다 — 재료 값에 둘 다 넣거나 함께 찾으세요"
+# 시작값이 없을 때 안내에 드는 예(시험으로 잰 값 — 교과서 값 "알루미늄 C 6500 /s·p 4"(Jones, Structural Impact)보다 실제 합금에 가깝다)
+RATE_EXAMPLE = "6061-T6 시험 평균 C 1.288e6 /s · p 4, Hsu & Jones 2004"
+
+
+class RateStart(NamedTuple):
+    """속도 항 키의 참고값(분류된 재료 계열의 추정 항목): 찾을 때 시작값·탐색 범위, 고정할 때 값."""
+    typical: float
+    lower: float
+    upper: float
+    label: str                  # 계열 이름(사용자 글)
 
 
 def rate_factor(rate: float, c: float, p: float) -> float:

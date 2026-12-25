@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Union
 
 from ap_pkg_matfit.domain.chit_geometry import validate_chit
+from ap_pkg_matfit.domain.compression_spec import SIZE_RANGE as COMPRESSION_SIZE_RANGE
 from ap_pkg_matfit.domain.dupont_geometry import MESH_COUNT_RANGE, MESH_SIZE_RANGE_MM, TIP_GAP_RANGE_MM
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
@@ -31,6 +32,8 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ._codec import _hints
 from .bend_recipes import BEND_LINK
 from .bend_recipes import method_path as bend_method_path
+from .compression_recipes import COMPRESSION_LINK
+from .compression_recipes import method_path as compression_method_path
 from .recipe_combos import CONDITION_SEP
 from .rig_recipes import RIG_LINK
 from .rig_recipes import method_path as rig_method_path
@@ -291,8 +294,18 @@ def _tape_impact_rules() -> MethodRules:
         when={f"{_HOLE}.{name}": (f"{_HOLE}.shape", shape) for shape, names in OPENING_SIZES.items() for name, _label in names})
 
 
+def _compression_rules() -> MethodRules:
+    """압축(단계 29): 두 평판 ↔ 시편 마찰 하나와 요소 크기. 평판 크기는 시편에서 자동이라 칸이 없다. 값 사이의 관계(요소 수
+    한도)는 저장·확정 검사(`CompressionRecipeService`)가 본다. 이름은 화면(`CompressionJigEditor`)의 말과 같다."""
+    labels = {"note": "메모", "jig.friction_static": "평판 정지 마찰 μs",
+              "jig.friction_dynamic": "평판 운동 마찰 μd(비우면 정지와 같음)", "jig.friction_decay": "평판 마찰 감쇠 DC",
+              "jig.mesh.size_mm": "요소 크기"}
+    limits = {**{f"jig.{k}": v for k, v in FRICTION_LIMITS.items()}, "jig.mesh.size_mm": COMPRESSION_SIZE_RANGE}
+    return MethodRules(COMPRESSION_LINK.kind, compression_method_path, labels, _COMMON_LOCKED, limits=limits)
+
+
 METHOD_RULES: Mapping[str, MethodRules] = {r.kind: r for r in (_bend_rules(), _rig_rules(), _tape_rules(),
-                                                               _tape_impact_rules())}
+                                                               _tape_impact_rules(), _compression_rules())}
 
 
 def rules_for(kind: str) -> MethodRules:

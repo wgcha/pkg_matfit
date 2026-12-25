@@ -54,7 +54,8 @@ def test_the_kind_describes_an_impact_compression_test():
     assert (k.jig_kind, k.default_jig, k.x_axis, k.rate, k.curve_label) == (
         "compression_impact", "jig.compression.impact@1", "time", "dynamic", "충격 압축 F–t")
     assert k.load_defaults == (("end_time", 1.5e-3), ("mass", 5.0e-3), ("velocity", 5000.0))
-    assert k.fit_keys == (("dynamic_e",), ()) and k.mass_scaling and not k.impactor and not k.legacy
+    assert k.fit_keys == (("sigma_y", "etan", "cs_c", "cs_p"), ()) and k.mass_scaling and not k.impactor and not k.legacy
+    assert (k.rate_by_stage, k.rate_params, k.rate_base) == (True, ("cs_c", "cs_p"), "joint")       # 속도 고르기(§17, C3b)
     assert (k.objective, k.gate_profile, k.role_metric) == (
         "compression_impact_v1", "compression_impact_qualification_v1", "peak_force")
     assert "아래 평판(하중계)" in k.data_note and "가로축은 시간" in k.data_note and "다시 떨어져 부딪힌 하중은 빼세요" in k.data_note
@@ -65,11 +66,12 @@ def test_the_kind_describes_an_impact_compression_test():
     assert (load_kind(k), load_kind(COMPRESSION_STATIC)) == ("initial_velocity", "prescribed_velocity")
 
 
-def test_not_registered_by_default():
-    assert COMPRESSION_IMPACT not in BUILTIN_TEST_KINDS and TEST_KINDS.get(COMPRESSION_IMPACT.test_id) is None
-    assert link_for(LINKED) is None
+def test_registered_by_default_from_c3():
+    """C3부터 기본 등록: 준정적 바로 뒤(내장 목록 맨 끝), 같은 연결, 시험 플러그인."""
+    assert BUILTIN_TEST_KINDS[-1] is COMPRESSION_IMPACT and TEST_KINDS.get(COMPRESSION_IMPACT.test_id) is COMPRESSION_IMPACT
+    assert link_for(LINKED) is COMPRESSION_LINK
     reg = build_registry(LocalProjectFiles(Path(".")), None, _Clock())        # type: ignore[arg-type]
-    assert COMPRESSION_IMPACT.test_id not in reg.refs("test")
+    assert isinstance(reg.get("test", COMPRESSION_IMPACT.test_id), CompressionImpact)
 
 
 def test_the_fixture_turns_on_both_tests_of_the_tab(compression):
@@ -86,8 +88,8 @@ def test_the_fixture_turns_on_both_tests_of_the_tab(compression):
 
 
 def test_link_takes_a_test_per_case():
-    assert COMPRESSION_LINK.per_case_test and not any(
-        RECIPE_LINKS.require(k).per_case_test for k in RECIPE_LINKS.kinds())   # 기본 연결(굽힘·CHIT·테이프)은 그대로
+    assert COMPRESSION_LINK.per_case_test and [k for k in RECIPE_LINKS.kinds() if RECIPE_LINKS.require(k).per_case_test] == [
+        "compression"]                                                         # 다른 연결(굽힘·CHIT·테이프)은 그대로
     assert COMPRESSION_LINK.initial_gap(None, LINKED) == 0.0                   # type: ignore[arg-type]
 
 

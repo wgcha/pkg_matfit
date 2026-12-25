@@ -19,7 +19,7 @@ from ap_pkg_matfit.ui.pages.compression_editor import KFILE_NOTE, METAL_DEFAULTS
 from ap_pkg_matfit.ui.pages.coupon_editor import CHECK_MS
 from ap_pkg_matfit.ui.pages.material_table import HARDENING, PARAMS
 from ap_pkg_matfit.ui.variable_diagram import ACCENT
-from tests.fixtures.compression import attach_compression
+from tests.fixtures.compression import attach_compression, compression_unregistered
 
 SIZES = ("height_mm", "diameter_mm", "top_diameter_mm", "length_mm", "width_mm")
 
@@ -58,12 +58,13 @@ def _cylinder(comp):
 
 
 # ------------------------------------------------------------------------------ 숨김
-def test_hidden_until_a_compression_test_is_registered(make_window, project):
-    """C1·C2만 병합된 프로그램: 압축 시편을 받는 시험이 없으면 단추·콤보 항목·편집기가 없고 화면은 그대로다. 파일에 압축 시편이
-    있어도 PKG 목록·3점굽힘·소형충격 대상에 섞이지 않는다."""
-    app = project.app()
-    app.project_service.update_package(compression_package("cyl", default_specimen("cylinder")))
-    mp = make_window(app).pages["model"]
+def test_hidden_when_no_compression_test_is_registered(make_window, project):
+    """압축 시험이 등록되지 않은 프로그램(C1·C2만 병합): 압축 시편을 받는 시험이 없으면 단추·콤보 항목·편집기가 없고 화면은
+    그대로다. 파일에 압축 시편이 있어도 PKG 목록·3점굽힘·소형충격 대상에 섞이지 않는다. C3부터는 기본 등록이라 잠깐 뺀다."""
+    with compression_unregistered():
+        app = project.app()
+        app.project_service.update_package(compression_package("cyl", default_specimen("cylinder")))
+        mp = make_window(app).pages["model"]
     assert mp.compression_editor is None and set(mp.side_buttons) == {"pkg", "tape"}
     assert [mp.kind_combo.itemData(i) for i in range(mp.kind_combo.count())] == ["layered", "imported", "tape"]
     assert _buttons(mp) == {"pkg": False, "tape": False} and mp.card_title.text() == "PKG"

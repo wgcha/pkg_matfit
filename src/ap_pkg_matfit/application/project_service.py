@@ -258,6 +258,20 @@ def _is_dynamic(test_id: str) -> bool:
     return k is not None and k.rate == "dynamic"
 
 
+def _retargeted(m: "ProjectManifest", case_id: str, test_id: str) -> CaseSpec | None:
+    """케이스 방식 바꾸기의 판정(순수, 저장 안 함): 바꾼 케이스, 같은 시험이면 None. 없는 케이스 → NOT_FOUND, 바꿀 수 없음
+    (연결 없음·`RecipeLink.retarget` 거절) → INVALID_INPUT. `set_case_test`(잠금 안)와 `check_case_test`(미리 보기)가 같이 쓴다."""
+    case = m.case(case_id)
+    if case is None:
+        raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
+    if case.test_id == test_id:
+        return None
+    link = link_for(case)
+    if link is None:
+        raise _invalid(f"케이스 {case_id}는 시험 방식을 바꿀 수 없습니다(시험 레시피를 쓰지 않는 시험)", "test_id")
+    return link.retarget(case, test_id)
+
+
 def _first_fit(m: "ProjectManifest", test_id: str) -> PackageSpec:
     """그 시험에 쓸 수 있는 첫 PKG·시편(없으면 첫 PKG — 맞지 않는 까닭은 컴파일이 알린다)."""
     return next((p for p in m.packages if package_test_issue(p, test_id) is None), m.packages[0])
@@ -884,21 +898,21 @@ class ProjectService:
         대신 잠금을 직접 잡는다."""
         with self.hold_lock():
             m = self.load()
-            case = m.case(case_id)
-            if case is None:
-                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
-            if case.test_id == test_id:
+            new = _retargeted(m, case_id, test_id)
+            if new is None:
                 self.last_recipe_refs, self.last_recipe_joins = (), ()
                 return m
-            link = link_for(case)
-            if link is None:
-                raise _invalid(f"케이스 {case_id}는 시험 방식을 바꿀 수 없습니다(시험 레시피를 쓰지 않는 시험)", "test_id")
-            new = link.retarget(case, test_id)
             m = replace(m, cases=tuple(new if c.case_id == case_id else c for c in m.cases))
             self.save(m)
         self.last_recipe_refs = self._prune_recipes(self._files, case_id) if callable(self._prune_recipes) else ()
         self._join(new, True)
         return m
+
+    def check_case_test(self, case_id: str, test_id: str) -> None:
+        """`set_case_test`가 받을지 저장값으로 미리 본다(읽기만, 잠금·쓰기 없음). 거절할 것이면 `set_case_test`와 같은 오류
+        (NOT_FOUND·INVALID_INPUT — 데이터 붙은 케이스·다른 탭·방식을 고르지 않는 연결)를 낸다. 화면이 저장 안 한 하중 편집을
+        먼저 저장하기 전에 불러, 거절될 바꾸기에서는 아무것도 쓰지 않게 한다."""
+        _retargeted(self.load(), case_id, test_id)
 
     def case_geometry_issues(self, case_id: str) -> tuple[Issue, ...]:
         """케이스 시험 설정(지그·span·스팬 이동)이 그 PKG에 맞는지 메쉬 없이 검사한다(저장 때 바로 알림용).
@@ -1283,12 +1297,14 @@ class ProjectService:
             links.append(lk)
         return replace(m, material_cards=tuple(links))
 
-    def fit_key_options(self, role: str, package_id: str | None = None) -> tuple["FitKeyOption", ...]:
+    def fit_key_options(self, role: str, package_id: str | None = None, test: str | None = None) -> tuple["FitKeyOption", ...]:
         """4번 피팅 키 목록: 시험 조합과 무관하게 항상 PKG 재료(적층 층·가져온 모델 연결) × 재료 모델의 모든 파라미터.
-        재료 모델·재료 키를 바꾸면 바로 갱신된다. 이 단계(role = static|dynamic)에서 탐색할 수 없는 키는 빼지 않고
+        재료 모델·재료 키를 바꾸면 바로 갱신된다. 이 단계(role = static|dynamic|joint)에서 탐색할 수 없는 키는 빼지 않고
         `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드·plastic 모드 침식 키·경화식과 충돌). 점착 요소 `coh_*`는
-        cohesive 재료에만, 속도 항 `cs_c`·`cs_p`는 기준값에 그 재료의 값이 있을 때만 낸다. 범위 = 탐색 범위 또는
-        모델 한계. `package_id`를 주면 그 패키지(레시피 패키지)의 재료만 후보로 낸다(다른 PKG 재료는 숨김). 주지 않으면 테이프 시편은 뺀다 — 같은 재료 이름을 쓰는 PKG의 모델이
+        cohesive 재료에만, 속도 항 `cs_c`·`cs_p`는 기준값에 그 재료의 값이 있거나 단계의 시험(`test`)이 그 키를 속도 값
+        (`TestKind.rate_params`)으로 쓸 때만 낸다. joint = 함께 맞춤 단계(확정값 없이 정적 값과 그 시험의 속도 값을 함께 찾음,
+        `speed_plan.stage_role`): static 키와 그 시험의 속도 값을 찾을 수 있다. 범위 = 탐색 범위 또는 모델 한계. `package_id`를
+        주면 그 패키지(레시피 패키지)의 재료만 후보로 낸다(다른 PKG 재료는 숨김). 주지 않으면 테이프 시편은 뺀다 — 같은 재료 이름을 쓰는 PKG의 모델이
         점착 요소로 덮이지 않게."""
         m = self.load()
         specs = self.material_specs()
@@ -1310,14 +1326,17 @@ class ProjectService:
         dflt = self.default_limits(m)
         out = []
         stage_ko = {"static": "정적(1단계)", "dynamic": "정적 결과 확정 뒤 동적 단계"}
+        kind = TEST_KINDS.get(test) if test else None
+        rates = set(kind.rate_params) if kind is not None else set()
+        joint = rates if role == "joint" and kind is not None and kind.rate_base == "joint" else set()
         raw_names = {lk.material: self._card_name(lk) for lk in m.material_cards if lk.kind == "raw"}
         for mat in sorted(mats):
             for name, spec in specs.items():
                 if not uses_param(modes.get(mat, "auto"), name):
                     continue            # 이 재료 모드에 없는 파라미터(점착 요소 `coh_*` 등)는 행으로도 내지 않는다
                 k = f"{mat}.{name}"
-                if name in RATE_KEYS and k not in base:
-                    continue            # 속도 항(계약 stage29 §17)은 재료 값이 있을 때만 낸다: 지금 화면·도구 목록 그대로
+                if name in RATE_KEYS and k not in base and name not in rates:
+                    continue            # 속도 항(계약 stage29 §17)은 재료 값이 있거나 그 시험의 속도 값일 때만 낸다: 다른 목록은 그대로
                 sr = spec.role  # type: ignore[attr-defined]
                 if mat in raw_names:
                     why = f"원본 카드 고정({raw_names[mat]})"
@@ -1326,7 +1345,7 @@ class ProjectService:
                            "탄성 모드 재료는 탐색 불가(PKG에서 재료 모델을 탄소성으로)")
                 elif sr == "fixed":
                     why = "고정 물성(기준값으로만 씀)"
-                elif sr != role:
+                elif sr != role and not (role == "joint" and (sr == "static" or name in joint)):
                     why = f"{stage_ko.get(sr, sr)}에서 탐색"
                 else:
                     why = ""

@@ -180,6 +180,7 @@ class TapeRecipeLink(RecipeLink):
     recompute_end_time = True           # 하중 시간이 확정한 시편·지그의 진동 주기로 정해진다
     auto_velocity = True
     by_materials = True
+    new_case_id = "condition_target"    # [하중 추가]: 고른 행과 조건·시편이 다르면 ID를 조건·시편에서 짓는다
 
     def latest_hash(self, files: ProjectFiles, recipe_id: str) -> str | None:
         return TAPE_FOLDER.latest_hash(files, recipe_id)

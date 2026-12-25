@@ -15,6 +15,7 @@ from typing import Any
 
 from ap_pkg_matfit.application.method_fields import method_fields
 from ap_pkg_matfit.application.recipe_combos import split_combo
+from ap_pkg_matfit.application.compression_recipes import CompressionMethod
 from ap_pkg_matfit.application.tape_recipes import TapeMethod
 from ap_pkg_matfit.domain.dupont_spec import TapeImpactMethod, default_spec
 from ap_pkg_matfit.domain.errors import MatfitError
@@ -266,7 +267,8 @@ def _tape_impact_labels() -> dict[str, ValueLabel]:
 
 VALUE_LABELS: dict[str, Mapping[str, ValueLabel]] = {"rig": _chit_labels(), "bend": _bend_labels(),
                                                      "tape": _tape_labels("tape", TapeMethod("labels")),
-                                                     "tape_impact": _tape_impact_labels()}
+                                                     "tape_impact": _tape_impact_labels(),
+                                                     "compression": _tape_labels("compression", CompressionMethod("labels"))}
 
 
 def find_label(labels: Mapping[str, ValueLabel], path: str) -> tuple[ValueLabel, str] | None:
