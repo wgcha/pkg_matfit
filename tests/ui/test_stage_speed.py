@@ -82,6 +82,24 @@ def test_a_choice_rewrites_the_table_and_comes_back(app, make_window, pump):
     assert page.table.horizontalScrollBar().maximum() == 0
 
 
+
+def test_a_removed_stage_is_a_warning_and_stays_in_the_tooltip(app, make_window):
+    """QA: 한 속도 카드가 사용자가 둔 단계를 빼면 안내가 초록 한 줄로 묻히지 않는다 — 경고색, 속도 칸 말풍선 맨 앞에도."""
+    _win, page = _loaded(make_window, app)
+    assert page.speed_combo.toolTip() == SP.SPEED_TIP
+    _pick(page, "한 속도 카드 · 3 m/s")
+    assert page.message.property("tone") == "warning"
+    tip = page.speed_combo.toolTip()
+    assert tip.startswith("⚠ 계획에서 뺀 정적 단계: tape_fit. ") and tip.endswith(SP.SPEED_TIP)
+    _pick(page, "한 속도 카드 · 2 m/s")                                 # 빼는 단계가 없는 고르기는 말풍선을 되돌린다
+    assert page.speed_combo.toolTip() == SP.SPEED_TIP and page.message.property("tone") != "warning"
+    _pick(page, "속도 항까지")
+    assert page.speed_combo.toolTip() == SP.SPEED_TIP
+    _pick(page, "한 속도 카드 · 3 m/s")
+    page.picker.choose(PLAN)                                            # 계획을 다시 열면 지운다
+    page.load_recipe()
+    assert page.speed_combo.toolTip() == SP.SPEED_TIP
+
 def test_the_combo_follows_the_table(app, make_window):
     _win, page = _loaded(make_window, app)
     page.set_lock_from(1, "")

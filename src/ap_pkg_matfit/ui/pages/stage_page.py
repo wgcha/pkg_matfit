@@ -59,6 +59,8 @@ EXEC_LABELS = ("앞 단계 다음", "앞 단계와 동시에")
 BAD_ROW_BG = QColor("#fdecea")          # Lock 참조 순서 오류 행 바탕
 BAD_FG = "#c62828"
 GATE_LABELS = dict(GATE_POLICY_KO)
+RUN_TIP = "저장 → 검사(오류면 멈춤) → 실행 요청 후 '5. 실행·진행 상황 › 최적화'에서 진행을 보여 줍니다."
+NO_PLAN_TIP = "불러온 계획이 없어 실행할 수 없습니다 — 왼쪽 '계획 파일 목록'에서 계획을 고르거나 [+ 단계 추가]로 새 계획을 만드세요."
 RUN_STAGE_TIP = ("고른 단계 행을 그 행의 케이스·피팅 변수·시도 횟수로 따로 실행합니다. 값을 바꿔 돌리려면 표에서 고친 뒤 "
                  "누르세요.")
 RUN_STAGE_LOCKED_TIP = ("앞 단계 확정값을 받는 단계는 따로 실행할 수 없습니다 — [이 계획으로 실행]으로 전체를 "
@@ -70,6 +72,8 @@ RUN_BLOCKED = ("검사 오류가 있어 실행하지 않았습니다. 아래 '�
 SPLIT_HOW = "한 종류의 단계만 남기고 저장 경로를 새 이름으로 바꿔 저장하면 됩니다."      # PKG 시험과 테이프 시험을 나누는 방법
 # 속도 항까지에서 찾을 값이 재료 표에 비어 있다. [초기값 추정] 창은 저장된 계획의 방식으로 열린다
 ESTIMATE_FIRST = "저장한 뒤 시편 설계 탭의 [초기값 추정]으로 시작값을 넣으세요"
+SPEED_TIP = ("속도가 다른 곡선을 어떻게 쓸지 고르면 단계 표가 그 방식으로 바뀝니다(저장 전). 한 속도 카드는 그 속도의 단계 하나만 "
+             "남기고 같은 값을 찾던 다른 단계는 계획에서 뺍니다 — 속도 항까지를 다시 고르면 바탕 단계가 돌아옵니다.")
 ADAPTIVE_TIP = "첫 해석 결과로 범위 중심 옮김 · 최적값이 범위 끝이면 그쪽으로 범위 이동 · 충분히 맞으면 일찍 끝냄"
 
 
@@ -116,6 +120,7 @@ class StagePage(QWidget):
         self._new_plan = False              # 이 화면에서 새로 만드는 계획(첫 저장 전): 저장 경로·ID·대상을 화면이 정한다
         self._speed_removed: tuple[StageRow, ...] = ()      # 속도 고르기가 계획에서 뺀 단계(다른 계획을 열거나 새로 시작할 때까지 되돌린다)
         self._speed_message = ""            # 속도를 고를 때의 안내 글(저장하면 지운다)
+        self._auto_open = True              # 처음 보일 때 한 번: 계획 파일이 하나뿐이면 불러온다(`_open_only_plan`)
 
         self.picker = RecipePicker(app.project_root)
         self.picker.setToolTip("계획 파일을 고르면 바로 불러옵니다.")
@@ -124,7 +129,8 @@ class StagePage(QWidget):
         self.save_btn = QPushButton("저장")
         self.save_btn.setToolTip("계획 파일을 저장하고 바로 검사합니다(결과는 옆과 '검사' 카드에 표시).")
         self.run_btn = QPushButton("이 계획으로 실행")
-        self.run_btn.setToolTip("저장 → 검사(오류면 멈춤) → 실행 요청 후 '5. 실행·진행 상황 › 최적화'에서 진행을 보여 줍니다.")
+        self.run_btn.setToolTip(NO_PLAN_TIP)
+        self.run_btn.setEnabled(False)                          # 불러온 계획(단계)이 있을 때만(`update_run_stage`)
         theme.set_role("primary", self.run_btn)
         self.profile_combo = QComboBox()
         self.profile_combo.setToolTip("이 계획을 실행할 솔버 실행 설정. 1. 환경에서 고른 설정이 기본입니다(계획 파일의 execution_profile).")
@@ -152,6 +158,7 @@ class StagePage(QWidget):
         self.speed_combo = QComboBox()
         self.speed_combo.setPlaceholderText("직접 고름")
         self.speed_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.speed_combo.setToolTip(SPEED_TIP)              # 고르기가 단계를 계획에서 빼면 그 안내를 앞에 붙인다(`_speed_warn`)
         self.speed_note = QLabel("")
         theme.muted(self.speed_note)
         self.speed_row = QWidget()                              # 속도 항을 단계에서 켜고 끄는 시험(`rate_by_stage`)이 있을 때만 보인다
@@ -256,8 +263,28 @@ class StagePage(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
         super().showEvent(event)
+        self._open_only_plan()
         self.mark_unknown_keys()
         self.refresh_speed()                # 3번 탭에서 데이터나 하중의 속도가 바뀌었을 수 있다
+
+    def _open_only_plan(self) -> None:
+        """처음 보일 때 아무 계획도 열지 않았고(새 계획도 아님) 계획 파일이 하나뿐이며 그 파일에 단계가 있으면 고른 것처럼 불러온다
+        (템플릿 프로젝트가 '계획 파일 없음'으로 열리지 않게). 단계 없는 파일은 열지 않는다 — [+ 단계 추가]가 새 파일로 만든다."""
+        if not self._auto_open:
+            return
+        self._auto_open = False
+        if self.model.rows or self.model.recipe or self._new_plan or self.picker.path():
+            return
+        root = self._app.project_root
+        plans = _files.list_recipes(root)
+        if len(plans) != 1:
+            return
+        try:
+            stages = load_recipe_dict(_files.read_recipe_text(root, plans[0])).get("stages")
+        except Exception:  # noqa: BLE001 - 읽지 못하는 파일은 사용자가 골라 오류를 보게 둔다
+            return
+        if stages:
+            self.picker.choose(plans[0])
 
     # ---- 케이스·피팅 키 고르기(직접 입력 대신 체크)
     def cases_for(self, test: str, lock_from: str = "") -> tuple[str, ...]:
@@ -563,6 +590,7 @@ class StagePage(QWidget):
         self._new_plan = False
         ids = {r.stage_id for r in self.model.rows}          # 같은 계획을 다시 읽었으면 표에 없는 것만 남긴다
         self._speed_removed = tuple(r for r in self._speed_removed if rel == self.save_path.text().strip() and r.stage_id not in ids)
+        self._speed_warn("")
         self.save_path.setText(rel)
         bare = "stages" in recipe and len(recipe) == 1      # 머리말 없이 단계만 저장된 파일: 새 계획처럼 채운다
         if bare:
@@ -603,6 +631,7 @@ class StagePage(QWidget):
         self.model.recipe = plan_head(plan_id(self.save_path.text()), "", self._project_default())
         self._new_plan = True
         self._speed_removed = ()
+        self._speed_warn("")
         self.fill_profiles()
 
     def _new_path(self) -> str:
@@ -810,13 +839,16 @@ class StagePage(QWidget):
         return bool(r.lock_from) and not r.lock_from.startswith("project:")
 
     def update_run_stage(self) -> None:
-        """[선택 단계만 실행] 켜짐: 단계 행을 하나 골랐고 그 행이 앞 단계 확정값을 참조하지 않을 때."""
+        """[선택 단계만 실행] 켜짐: 단계 행을 하나 골랐고 그 행이 앞 단계 확정값을 참조하지 않을 때. [이 계획으로 실행] 켜짐: 단계가 있을 때."""
         i = self._current()
         sel = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
         ok = bool(sel) and 0 <= i < len(self.model.rows)
         locked = ok and self._stage_lock_ref(i)
         self.run_stage_btn.setEnabled(ok and not locked)
         self.run_stage_btn.setToolTip(RUN_STAGE_LOCKED_TIP if locked else RUN_STAGE_TIP)
+        plan = bool(self.model.rows)        # [이 계획으로 실행]: 실행할 단계가 있을 때만, 없으면 이유를 말풍선으로
+        self.run_btn.setEnabled(plan)
+        self.run_btn.setToolTip(RUN_TIP if plan else NO_PLAN_TIP)
 
     def run_selected_stage(self) -> str | None:
         """[선택 단계만 실행]: 전체 계획 저장(검증으로 막지 않음) → 고른 Stage만 담은 레시피(`recipes/_fit_<stage>.yaml`,
@@ -944,6 +976,8 @@ class StagePage(QWidget):
             self.message.setText(describe_error(e))
             theme.set_tone(self.message, "danger")
             return
+        kept = {r.stage_id for r in rows}
+        gone = [r.stage_id for r in self.model.rows if r.stage_id not in kept]
         self.model.rows = list(rows)
         target = self.sync_package()
         self.rebuild_table()
@@ -954,6 +988,13 @@ class StagePage(QWidget):
             and any(k not in have for r in rows if r.test == test for k in r.material_keys)
         self._speed_message = " · ".join(x for x in (note, target, ESTIMATE_FIRST if empty else "", problems) if x)
         self.message.setText(self._speed_message)
+        self._speed_warn(note if gone else "")
+        if gone:                          # 사용자가 둔 단계가 사라졌다: 초록(문제 없음) 대신 경고색
+            theme.set_tone(self.message, "warning")
+
+    def _speed_warn(self, note: str) -> None:
+        """속도 고르기가 계획에서 뺀 단계를 고르기 칸 말풍선 맨 앞에도 적는다(다음 고르기·다른 계획을 열 때까지). "" = 지운다."""
+        self.speed_combo.setToolTip(f"⚠ {note}\n\n{SPEED_TIP}" if note else SPEED_TIP)
 
     def _speed_new_row(self, test: str, cases: tuple[str, ...], role: str) -> StageRow:
         """`choose_speed`가 넣는 단계: 피팅 변수는 이 속도 구분에서 케이스의 시편으로 정할 수 있는 시험 종류의 기본 변수."""
