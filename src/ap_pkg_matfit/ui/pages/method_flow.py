@@ -379,7 +379,14 @@ class MethodFlow:
 
     @property
     def unsaved(self) -> bool:
-        return self.method_editor.dirty or self._loads_touched
+        """저장 안 한 편집이 있는가(시험 레시피 폼·하중 모두 — 창 닫기·탭 옮기기 전 저장이 본다)."""
+        return self.recipe_unsaved or self._loads_touched
+
+    @property
+    def recipe_unsaved(self) -> bool:
+        """① 시험 조건 단계·상태 배지가 보는 미저장: 시험 레시피(지그 폼) 편집만. 하중 편집은 시험 레시피와 무관해 하중 탭의
+        [하중 저장](켜지면 강조색)으로만 알린다."""
+        return self.method_editor.dirty
 
     def reload_project(self) -> None:
         """지그 폼·하중 편집은 먼저 저장(실패면 화면 값 유지) → 방법·조합·케이스를 다시 읽는다."""
@@ -611,7 +618,7 @@ class MethodFlow:
         if cur is not None:
             keys = {p: cm.change_key(cur, pkgs.get(p)) for p in applies}
         previews = {p: pv for (mid, p), pv in self._previews.items() if mid == self._method_id}
-        dirty = self.unsaved
+        dirty = self.recipe_unsaved
         loose = {p: v for p, v in self.pending_links(mine).items() if p in applies}
         steps = cm.combo_steps(method_id=self._method_id, dirty=dirty, issues=self._issues_by,
                                pkg_dirty=self._pkg_dirty(), applies=applies, previews=previews, keys=keys,

@@ -24,17 +24,17 @@ from __future__ import annotations
 import logging
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Callable
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS, assign_needs_confirm, link_for
-from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.tests import DT2MS_KEY
@@ -60,6 +60,7 @@ NO_CONDITION = "-"
 BULK_KEYS = (("velocity", "속도 [mm/s]"), ("mass", "질량 [g]"), ("end_time", "종료 시간 [s]"),
              (DT2MS_KEY, "Time step [s]"))
 LOAD_LABELS = {key: label.partition(" [")[0] for key, label in BULK_KEYS}      # 고치는 하중 칸 → 이름
+LOAD_HEADS = dict(BULK_KEYS)                                                     # 하중 칸 → 단위를 붙인 이름(오류 글)
 TIMESTEP_TIP = ("Time step(DT2MS, *CONTROL_TIMESTEP) [s]. 음수면 mass scaling: 시간 간격이 |값|×TSSFAC보다 작은 요소에만 "
                 "질량을 더해 그 간격을 지킵니다. 비우면 지정 안 함(굽힘 0 = 끔, 소형충격은 시험기 .k 값 그대로).")
 TIMESTEP_OFF_TIP = "이 시험은 Time step(DT2MS)을 덱에 넣지 않습니다."
@@ -126,21 +127,48 @@ def _with_edits(case: Any, edits: Mapping[str, float | None]) -> Any:
     return replace(case, load=tuple(sorted(load.items())), end_time_manual=manual)
 
 
-def _check_load(case: Any, auto: bool) -> None:
-    """저장할 하중 검사(`auto` = 속도를 프로그램이 계산하는 시험: 속도는 사람이 고칠 수 없어 보지 않는다). 무한대·숫자 아님도
-    막는다."""
+def _load_issues(case: Any, auto: bool, edits: Mapping[str, float | None] | None = None,
+                 typed: Mapping[str, str] | None = None) -> list[tuple[str, str]]:
+    """저장할 하중의 잘못된 칸 (하중 키, 까닭), 칸 순서. `auto` = 속도를 프로그램이 계산하는 시험(속도는 사람이 고칠 수 없어 보지
+    않는다). `edits` = 표에서 고친 칸(빈 칸 None, 숫자 아님 NaN — 둘을 가른다), `typed` = 넣은 글(까닭에 그대로 보인다)."""
     load, manual = _load_state(case)
+    edits, typed = edits or {}, typed or {}
+    out: list[tuple[str, str]] = []
 
-    def positive(key: str) -> bool:
-        return 0 < load.get(key, 0.0) < math.inf
+    def check(key: str, positive: bool, empty: str, note: str = "") -> None:
+        v = load.get(key, math.nan)
+        text = typed.get(key, "")
+        if math.isnan(v):
+            why = empty if (key in edits and edits[key] is None) or not text else f"숫자여야 합니다(넣은 글 '{text}'{note})"
+        elif math.isinf(v):
+            why = f"유한한 숫자여야 합니다(넣은 글 '{text}')" if text else "유한한 숫자여야 합니다"
+        elif positive and v <= 0:
+            why = f"0보다 큰 숫자여야 합니다(넣은 값 {text or _fmt(v * (G_PER_TON if key == 'mass' else 1.0))})"
+        else:
+            return
+        out.append((key, why))
+    if not auto:
+        check("velocity", True, "비었습니다(꼭 넣어야 합니다)")
+    if "mass" in load:
+        check("mass", True, "비었습니다(이 케이스는 꼭 넣어야 합니다)")
+    if manual:
+        check("end_time", True, "비었습니다(비우면 자동)")
+    if DT2MS_KEY in load:
+        check(DT2MS_KEY, False, "비었습니다(비우면 지정 안 함)", " — 음수 = 질량 스케일링(mass scaling)")
+    return out
 
-    if not (auto or positive("velocity")) or ("mass" in load and not positive("mass")):
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"{case.case_id}: 속도·질량은 0보다 큰 숫자여야 합니다.")
-    if manual and not positive("end_time"):
-        raise MatfitError(ErrorCode.INVALID_INPUT, f"{case.case_id}: 종료 시간은 0보다 큰 숫자여야 합니다(비우면 자동).")
-    if not math.isfinite(load.get(DT2MS_KEY, 0.0)):
-        raise MatfitError(ErrorCode.INVALID_INPUT,
-                          f"{case.case_id}: Time step은 숫자여야 합니다(음수 = mass scaling, 비우면 지정 안 함).")
+
+def _issues_text(case_id: str, issues: Sequence[tuple[str, str]]) -> str:
+    """"케이스 cyl_i1 · 질량 [g]: 비었습니다 …" — 어느 케이스의 어느 칸인지 먼저."""
+    return " · ".join(f"케이스 {case_id}의 {LOAD_HEADS[key]}: {why}" for key, why in issues)
+
+
+def _check_load(case: Any, auto: bool) -> None:
+    """저장할 하중 검사(`_load_issues`, 무한대·숫자 아님도 막는다). 잘못된 칸이 있으면 INVALID_INPUT(경로 = load.<칸>)."""
+    issues = _load_issues(case, auto)
+    if issues:
+        raise MatfitError(ErrorCode.INVALID_INPUT, _issues_text(case.case_id, issues),
+                          issues=tuple(Issue(ErrorCode.INVALID_INPUT, f"load.{k}", why) for k, why in issues))
 
 
 def _both_changed(shown: Any, fresh: Any, new: Any, edits: Mapping[str, float | None]) -> list[str]:
@@ -178,6 +206,7 @@ class CaseLoadTable(QWidget):
             self.col = {k: v + 1 for k, v in self.col.items()}
         # 방식 칸이 있는 표의 행 말풍선: 시험 가로축("displacement"·"time") → {하중 칸: 글}. 종료 시간 글은 자동일 때의 글이다
         self.mode_tips: Mapping[str, Mapping[str, str]] = {}
+        self._marked: dict[tuple[str, str], str] = {}    # 저장 전 검사로 빨갛게 한 칸 (케이스, 하중 키) → 원래 말풍선
         self._kind = ""                      # 방법 화면: 연결 종류(굽힘 "bend")
         self._conditions: Callable[[], list[tuple[str, str]]] = lambda: []      # (조건 ID, 글)
         self._packages: Callable[[str], tuple[str, ...]] = lambda _cond: ()     # 조건 ID → 그 방법 적용 PKG
@@ -335,6 +364,10 @@ class CaseLoadTable(QWidget):
     def _item_changed(self, it: object = None) -> None:
         if self._loading:
             return
+        if isinstance(it, QTableWidgetItem) and it.data(theme.FAIL_ROLE) and it.row() < len(self.cases):
+            key = next((k for k, c in self.col.items() if c == it.column()), None)     # 빨간 칸을 고치기 시작했다
+            if key is not None:
+                self.clear_marks((self.cases[it.row()].case_id, key))
         if isinstance(it, QTableWidgetItem) and it.column() == self.col["end_time"]:
             r, text = it.row(), it.text().strip()       # 고친 값도 툴팁에(새로 넣은 값 = 직접 정한 값)
             was = r < len(self.cases) and bool(getattr(self.cases[r], "end_time_manual", False))
@@ -354,6 +387,7 @@ class CaseLoadTable(QWidget):
         넘겨받은 목록 대신 저장본을 읽어 채운다."""
         if self.commit_pending() and self._app is not None:
             cases = self._app.project_service.load().cases
+        self._marked.clear()                             # 칸을 새로 만든다(빨간 칸 표시는 다음 저장 검사가 다시 단다)
         self._loading = True
         focus = self._focused_cell() if self.combo else None
         if self.combo:
@@ -725,6 +759,7 @@ class CaseLoadTable(QWidget):
         종료 시간이 자동이고 시험 데이터가 있으면 다시 계산한다."""
         done: list[str] = []
         changed = {c.case_id for c in self.changed_cases()}
+        self.check_rows(changed)              # 하나라도 잘못되면 아무것도 쓰지 않고 그 칸을 빨갛게
         for r, c in enumerate(self.cases):
             if c.case_id not in changed:
                 continue
@@ -751,6 +786,70 @@ class CaseLoadTable(QWidget):
                 note += f"(다른 곳에서도 바꾼 {', '.join(both)}: 화면 값으로 저장)"
             done.append(note)
         return done
+
+    def check_rows(self, case_ids: set[str]) -> None:
+        """고친 행(`case_ids`)의 하중 검사(저장 전, 쓰지 않음): 잘못된 칸을 빨갛게 하고 까닭을 말풍선에 단 뒤 첫 칸으로 옮기고
+        INVALID_INPUT(글 = 어느 케이스의 어느 칸인지와 까닭). 문제가 없으면 표시를 지운다."""
+        self.clear_marks()
+        found: list[tuple[int, str, str]] = []
+        for r, c in enumerate(self.cases):
+            if c.case_id not in case_ids:
+                continue
+            edits = self._edits(r)
+            typed = {k: self.table.item(r, self.col[k]).text().strip() for k in edits if self.table.item(r, self.col[k])}
+            found += [(r, k, why) for k, why in _load_issues(_with_edits(c, edits), _velocity_auto(c), edits, typed)]
+        if not found:
+            return
+        self._loading = True
+        try:
+            for r, k, why in found:
+                it = self.table.item(r, self.col[k])
+                if it is None:
+                    continue
+                self._marked[(self.cases[r].case_id, k)] = it.toolTip()
+                it.setBackground(QColor(theme.FAIL_BG))
+                it.setForeground(QColor(theme.FAIL_FG))
+                it.setData(theme.FAIL_ROLE, True)
+                it.setToolTip(f"{why}\n{it.toolTip()}" if it.toolTip() else why)
+        finally:
+            self._loading = False
+        r0, k0, _w = found[0]
+        self.table.setCurrentCell(r0, self.col[k0])
+        self.table.scrollToItem(self.table.item(r0, self.col[k0]))
+        by_case: dict[str, list[tuple[str, str]]] = {}
+        for r, k, why in found:
+            by_case.setdefault(self.cases[r].case_id, []).append((k, why))
+        raise MatfitError(ErrorCode.INVALID_INPUT, " / ".join(_issues_text(cid, v) for cid, v in by_case.items()),
+                          issues=tuple(Issue(ErrorCode.INVALID_INPUT, f"{cid}.load.{k}", why)
+                                       for cid, v in by_case.items() for k, why in v))
+
+    def marked(self) -> dict[tuple[str, str], str]:
+        """빨갛게 표시한 칸 {(케이스 ID, 하중 키): 까닭 말풍선}(시험·자동화용)."""
+        out = {}
+        for (cid, k) in self._marked:
+            r = next((i for i, c in enumerate(self.cases) if c.case_id == cid), -1)
+            it = self.table.item(r, self.col[k]) if r >= 0 else None
+            if it is not None and it.data(theme.FAIL_ROLE):
+                out[(cid, k)] = it.toolTip()
+        return out
+
+    def clear_marks(self, only: tuple[str, str] | None = None) -> None:
+        """빨간 칸 표시를 지운다(`only` = 그 칸만, 고치기 시작한 칸)."""
+        keys = [only] if only is not None else list(self._marked)
+        self._loading, was = True, self._loading
+        try:
+            for cid, k in keys:
+                tip = self._marked.pop((cid, k), None)
+                r = next((i for i, c in enumerate(self.cases) if c.case_id == cid), -1)
+                it = self.table.item(r, self.col[k]) if r >= 0 else None
+                if it is None or tip is None:
+                    continue
+                it.setBackground(QBrush())
+                it.setForeground(QBrush())
+                it.setData(theme.FAIL_ROLE, None)
+                it.setToolTip(tip)
+        finally:
+            self._loading = was
 
     def select_case(self, case_id: str) -> None:
         r = next((i for i, c in enumerate(self.cases) if c.case_id == case_id), -1)

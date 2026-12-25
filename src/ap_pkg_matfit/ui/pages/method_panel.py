@@ -218,6 +218,10 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPane
     def unsaved(self) -> bool:
         return super().unsaved or self.jig_editor.jig_touched
 
+    @property
+    def recipe_unsaved(self) -> bool:
+        return super().recipe_unsaved or self.jig_editor.jig_touched     # 예전 시험 지그 칸도 ①의 "지그" 편집이다
+
     def library_dirty(self) -> bool:
         return self.method_editor.dirty                 # 하중·예전 시험 지그 편집은 시험 레시피 값이 아니다
 

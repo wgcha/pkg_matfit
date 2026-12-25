@@ -16,6 +16,7 @@ from ap_pkg_matfit.bootstrap import AppOverrides, build_app
 from ap_pkg_matfit.domain.compression_mesh import CHECK_NAMES, IMPORTED_CHECK_NAMES
 from ap_pkg_matfit.domain.package_import import PartLink
 from ap_pkg_matfit.domain.test_kinds import COMPRESSION_IMPACT, COMPRESSION_STATIC
+from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.compression_diagram import CompressionJigDiagram
 from ap_pkg_matfit.ui.pages.case_loads import C_MODE, MODE_HEAD
 from ap_pkg_matfit.ui.pages.combo_tabs import A_KIND, A_ON
@@ -198,6 +199,60 @@ def test_impact_mass_is_required(comp):
     assert dict(_case(app, "cyl_impact").load)["mass"] == pytest.approx(5.0e-3)    # 저장하지 않았다
 
 
+@pytest.mark.parametrize("text, why", [
+    ("", "비었습니다(이 케이스는 꼭 넣어야 합니다)"), ("0", "0보다 큰 숫자여야 합니다(넣은 값 0)"),
+    ("-5", "0보다 큰 숫자여야 합니다(넣은 값 -5)"), ("abc", "숫자여야 합니다(넣은 글 'abc')")])
+def test_a_bad_load_names_the_case_and_cell_and_paints_it(comp, text, why):
+    """QA 8: 질량 비움·0·음수·글자마다 어느 케이스의 어느 칸인지와 까닭을 말하고 그 칸을 빨갛게 한다(아무것도 쓰지 않음). 고치기
+    시작하면 빨간 칸이 풀리고, 고친 값은 저장된다."""
+    app, _mp, cp = comp
+    cp.show_tab("loads")
+    before = (app.project_root / "project.json").read_bytes()
+    _cell(cp, "cyl_impact", "mass").setText(text)
+    assert not cp.save_loads()
+    assert cp.load_message.text().startswith(f"입력 오류: 케이스 cyl_impact의 질량 [g]: {why}"), cp.load_message.text()
+    assert (app.project_root / "project.json").read_bytes() == before
+    cell = _cell(cp, "cyl_impact", "mass")
+    assert list(cp.loads.marked()) == [("cyl_impact", "mass")] and cell.toolTip().startswith(why)
+    assert cell.background().color().name().upper() == theme.FAIL_BG and cell.data(theme.FAIL_ROLE)
+    assert cp.loads.table.currentItem() is cell                                     # 고칠 칸으로 옮겼다
+    cell.setText("7000")
+    assert cp.loads.marked() == {} and not cell.data(theme.FAIL_ROLE) and "충격" in cell.toolTip()
+    assert cp.save_loads() and dict(_case(app, "cyl_impact").load)["mass"] == pytest.approx(7.0e-3)
+
+
+def test_two_bad_cases_are_both_painted_and_nothing_is_written(comp):
+    app, _mp, cp = comp
+    cp.show_tab("loads")
+    before = (app.project_root / "project.json").read_bytes()
+    _cell(cp, "cyl_1", "velocity").setText("-1")
+    _cell(cp, "cyl_impact", "mass").setText("x")
+    assert not cp.save_loads()
+    msg = cp.load_message.text()
+    assert "케이스 cyl_1의 속도 [mm/s]: 0보다 큰 숫자여야 합니다(넣은 값 -1)" in msg
+    assert "케이스 cyl_impact의 질량 [g]: 숫자여야 합니다(넣은 글 'x')" in msg
+    assert set(cp.loads.marked()) == {("cyl_1", "velocity"), ("cyl_impact", "mass")}
+    assert (app.project_root / "project.json").read_bytes() == before
+
+
+def test_the_save_row_is_on_screen_and_the_mass_column_shows_six_digits(comp, pump):
+    """QA 8·9: 1280×720에서 [하중 저장]과 결과 글이 스크롤 없이 보이고(표 위 — 시편 설계의 [시편 저장]과 같은 자리, 모든 시험 탭
+    같은 모양), 질량 칸은 100000 g(6자리)까지 잘리지 않으며 표에 가로 스크롤이 없다."""
+    _app, mp, cp = comp
+    cp.show_tab("loads")
+    _cell(cp, "cyl_impact", "mass").setText("100000")
+    pump(lambda: False, 0.2)
+    win, btn = mp.window(), cp.load_save_btn
+    bottom = btn.mapTo(win, btn.rect().bottomLeft()).y()
+    assert bottom < 720 - 60 and not btn.visibleRegion().isEmpty(), bottom          # 상태 줄 위에 보인다
+    assert cp.load_message.mapTo(win, cp.load_message.rect().topLeft()).y() < bottom
+    assert btn.mapTo(win, btn.rect().topLeft()).y() < cp.loads.table.mapTo(win, cp.loads.table.rect().topLeft()).y()
+    t = cp.loads.table
+    mass = t.horizontalHeader().sectionSize(cp.loads.col["mass"])
+    assert mass >= t.fontMetrics().horizontalAdvance("100000") + 16, mass
+    assert t.horizontalScrollBar().maximum() == 0
+
+
 def test_a_new_case_takes_the_chosen_mode(comp):
     app, _mp, cp = comp
     cp.show_tab("loads")
@@ -240,6 +295,24 @@ def test_new_ids_are_short_and_the_cut_cells_show_them_whole(comp, make_window, 
     empty = make_window(project.app()).pages["model"].test_panels["compression"]
     assert empty.new_method() == "comp_std" and empty.new_method() == "comp_std_2"
 
+
+def test_a_load_edit_leaves_the_recipe_step_alone(comp):
+    """QA 16: 하중은 시험 레시피와 무관하다 — 하중 칸만 고치면 ① 시험 조건·상태 배지는 그대로이고, 하중 쪽 [하중 저장]만 켜져
+    강조색이 된다(저장하면 꺼짐). 지그 칸을 고치면 ①이 미저장이 된다. 창 닫기 전 저장(`unsaved`)은 하중 편집도 본다."""
+    _app, _mp, cp = comp
+    cp.show_tab("loads")
+    assert _steps(cp)[0] == (DONE, "저장됨") and cp.load_save_btn.property("role") == "secondary"
+    badge = cp.state_badge.text()
+    _cell(cp, "cyl_1", "velocity").setText("150")
+    assert cp.unsaved and not cp.recipe_unsaved
+    assert _steps(cp)[0] == (DONE, "저장됨") and cp.state_badge.text() == badge
+    assert cp.load_save_btn.isEnabled() and cp.load_save_btn.property("role") == "primary"
+    assert cp.save_loads() and not cp.load_save_btn.isEnabled() and cp.load_save_btn.property("role") == "secondary"
+    cp.method_editor.friction.fs_spin.setValue(0.3)
+    assert cp.recipe_unsaved and _steps(cp)[0] == (REDO, "미저장")
+
+
+# ---------------------------------------------------------------- 3. 시험 케이스·데이터
 
 # ---------------------------------------------------------------- 가져온 상세 모델(.k, C4)
 

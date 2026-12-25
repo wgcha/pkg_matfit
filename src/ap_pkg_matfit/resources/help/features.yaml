@@ -843,7 +843,7 @@ tabs:
     - id: [MethodTestPanel.load_save_btn, ChitPanel.load_save_btn, JigTestPanel.load_save_btn, TapePanel.load_save_btn, TapeImpactPanel.load_save_btn, CompressionPanel.load_save_btn]
       title: 하중 저장
       hide_own: true
-      text: 바꾼 속도·질량·종료 시간·Time step을 저장합니다. 시험 레시피를 다시 확정하지 않아도 됩니다.
+      text: 바꾼 속도·질량·종료 시간·Time step을 저장합니다. 시험 레시피를 다시 확정하지 않아도 됩니다. 저장할 하중 편집이 있으면 강조색으로 바뀝니다(하중만 고치면 ① 시험 조건 배지는 그대로). 잘못된 값(빈 칸·0 이하·숫자 아닌 글)이 하나라도 있으면 아무것도 저장하지 않고, 옆 글에 어느 케이스의 어느 칸인지 적고 그 칸을 빨갛게 표시합니다(칸을 고치면 풀림).
       ex: 속도만 고쳤을 때 누르세요. [미리보기]나 [시험 레시피 확정]을 눌러도 함께 저장됩니다.
   - title: 3점굽힘 조건·지그
     items:
