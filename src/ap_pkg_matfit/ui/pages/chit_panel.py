@@ -39,7 +39,7 @@ from ap_pkg_matfit.application.rig_recipes import snapshot_dir
 from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import is_tape
+from ap_pkg_matfit.domain.geometry import is_specimen
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import chit_model as cm, combo_model as km, theme
 from ap_pkg_matfit.ui._app import AppLike
@@ -378,8 +378,8 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         return self._methods.get(self._method_id or "")
 
     def takes(self, package: Any) -> bool:
-        """이 화면이 다루는 대상인가(PKG와 테이프 시편은 같은 목록에 있다)."""
-        return not is_tape(package)
+        """이 화면이 다루는 대상인가(PKG와 테이프·압축 시편은 같은 목록에 있다)."""
+        return not is_specimen(package)
 
     def _read(self) -> None:
         """방법·조합 표·케이스·PKG를 다시 읽는다(화면은 `_show`). 처음 읽을 때 한 번 확정 조합의 연결 안 된 케이스를

@@ -336,6 +336,10 @@ tabs:
       title: 테이프 시편 보기
       text: 판 두 장 사이에 테이프를 붙인 시편의 치수와 재료를 고치는 화면을 엽니다. 저장하지 않은 편집이 있으면 먼저 묻습니다.
       ex: DCB 시편의 초기 균열 길이를 고칠 때
+    - id: ModelPage.side_buttons.compression
+      title: 압축 시편 보기
+      text: 위·아래 평판 사이에서 누르는 시편(원기둥·직육면체·원뿔대)의 치수와 재료를 고치는 화면을 엽니다. 저장하지 않은 편집이 있으면 먼저 묻습니다.
+      ex: 원기둥 시편의 높이를 고칠 때
   - title: PKG 고르기
     items:
     - id: ModelPage.pkg_combo
@@ -355,11 +359,11 @@ tabs:
       ex: 몰드 두께만 다른 설계안을 만들 때
     - id: ModelPage.kind_combo
       title: PKG 만드는 방법
-      text: 층 두께로 직접 만들지, 상세 패키지 모델(.k)을 가져올지 고릅니다. '테이프 시편(DCB·ENF·듀폰)'을 고르면 PKG는 그대로 두고 테이프 시편 화면을 엽니다.
+      text: 층 두께로 직접 만들지, 상세 패키지 모델(.k)을 가져올지 고릅니다. '테이프 시편(DCB·ENF·듀폰)'이나 '압축 시편(원기둥·직육면체·원뿔대)'을 고르면 PKG는 그대로 두고 그 시편 화면을 엽니다.
       ex: 층이 단순하면 '파라미터 적층', 범프까지 있는 상세 모델이면 '상세 모델 가져오기'
     - id: ModelPage.pkg_save_btn
       title: PKG 저장 · 시편 저장
-      text: 크기·층·재료 값을 저장합니다. PKG의 층·크기가 바뀌면 시험 레시피를 다시 확정해야 하고, 재료 값만 바꾸면 다시 확정하지 않아도 됩니다. 테이프 시편 화면에서는 [시편 저장]으로 바뀌고 치수와 재료 값을 저장합니다.
+      text: 크기·층·재료 값을 저장합니다. PKG의 층·크기가 바뀌면 시험 레시피를 다시 확정해야 하고, 재료 값만 바꾸면 다시 확정하지 않아도 됩니다. 테이프·압축 시편 화면에서는 [시편 저장]으로 바뀌고 치수와 재료 값을 저장합니다.
       ex: E 값을 고친 뒤에는 저장만, 두께를 고친 뒤에는 저장 + 시험 레시피 확정
   - title: 크기·층
     items:
@@ -513,6 +517,60 @@ tabs:
       title: 창판 재료 이름
       text: 창판의 재료 이름입니다. 아래 재료 물성 표의 줄 이름이 됩니다. PKG나 다른 시편과 같은 이름을 쓰면 값도 함께 씁니다(함께 쓰는 곳은 칸 아래에 보입니다).
       ex: panel
+  - title: 압축 시편
+    items:
+    - id: CompressionEditor.coupon_combo
+      title: 시편
+      text: 편집할 압축 시편을 고릅니다.
+      ex: cyl
+    - id: CompressionEditor.new_id_edit
+      title: 새 시편 ID
+      hide_own: true
+      text: 새로 만들거나 복사할 시편의 이름입니다. 영문 소문자·숫자·_·-로 21자까지 쓸 수 있고, 비우면 모양에 따라 자동으로 정합니다. PKG나 다른 시편과 같은 이름은 쓸 수 없습니다.
+      ex: cyl_h20
+    - id: CompressionEditor.new_btn
+      title: 새로 만들기
+      hide_own: true
+      text: 모양 칸에 보이는 모양의 시편을 처음 치수로 만들어 바로 저장합니다. 재료 이름은 마지막으로 연 시편을 이어받습니다. 저장하지 않은 편집이 있으면 먼저 묻습니다.
+      ex: 같은 재료로 높이가 다른 원기둥을 하나 더 만들 때
+    - id: CompressionEditor.copy_btn
+      title: 시편 복사
+      hide_own: true
+      text: 지금 시편(저장된 상태)을 새 ID로 복사합니다. 고친 값이 있으면 먼저 [시편 저장]을 누르세요.
+      ex: 높이만 다른 시편을 만들 때
+    - id: CompressionEditor.delete_btn
+      title: 시편 삭제
+      hide_own: true
+      text: 지금 시편을 지웁니다. 재료 값은 남습니다. 저장하지 않은 편집이 있으면 먼저 저장할지 묻습니다. 케이스나 압축 시험 레시피가 쓰는 시편은 지울 수 없습니다.
+      ex: 잘못 만든 시편을 정리할 때
+    - id: CompressionEditor.shape_combo
+      title: 시편 모양
+      text: 원기둥·직육면체·원뿔대(위·아래 지름이 다름) 중 고릅니다. 고른 모양의 치수 칸만 보이고, 화면이 열린 동안은 다른 모양의 칸 값도 기억합니다. [시편 저장]을 누르면 그 모양으로 저장됩니다. 시편이 없을 때는 [새로 만들기]가 만들 모양입니다.
+      ex: 위가 넓은 잔 모양 시편이면 '원뿔대'
+    - id: CompressionEditor.height_spin
+      title: 시편 높이
+      text: 아랫면(아래 평판에 닿는 면)에서 윗면(위 평판에 닿는 면)까지, 누르는 방향의 길이입니다. 높이가 지름(직육면체는 짧은 변)의 2배를 넘으면 휘어 꺾일 수 있고, 절반보다 작으면 마찰 때문에 항복 응력이 크게 보인다고 경고합니다.
+      ex: 지름 10 mm 원기둥이면 높이 10~20 mm
+    - id: CompressionEditor.diameter_spin
+      title: 지름 · 아랫면 지름
+      text: 원기둥의 지름입니다. 원뿔대에서는 아래 평판에 닿는 면의 지름입니다.
+      ex: 10 mm
+    - id: CompressionEditor.top_diameter_spin
+      title: 윗면 지름
+      text: 원뿔대에서 위 평판에 닿는 면의 지름입니다. 아랫면보다 커도 됩니다. 두 지름이 같으면 원기둥을 고르라고 알리고, 옆면이 30°보다 많이 기울면 요소가 비뚤어진다고 경고합니다.
+      ex: 아랫면 10 mm, 윗면 8 mm
+    - id: CompressionEditor.length_spin
+      title: 길이
+      text: 직육면체 바닥의 가로 길이입니다.
+      ex: 10 mm
+    - id: CompressionEditor.width_spin
+      title: 폭
+      text: 직육면체 바닥의 세로 길이입니다.
+      ex: 8 mm
+    - id: CompressionEditor.material_edit
+      title: 시편 재료 이름
+      text: 시편 전체의 재료 이름입니다. 아래 재료 물성 표의 줄 이름이 됩니다. 모양·치수가 다른 시편들이 같은 이름을 쓰면 한 재료의 값을 함께 맞춥니다(함께 쓰는 곳은 칸 아래에 보입니다).
+      ex: metal
   - title: 재료 물성
     items:
     - id: MaterialTable.propose_btn
