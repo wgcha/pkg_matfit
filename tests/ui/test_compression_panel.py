@@ -13,13 +13,19 @@ from PySide6.QtCore import Qt
 
 from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+from ap_pkg_matfit.domain.compression_mesh import CHECK_NAMES, IMPORTED_CHECK_NAMES
+from ap_pkg_matfit.domain.package_import import PartLink
 from ap_pkg_matfit.domain.test_kinds import COMPRESSION_IMPACT, COMPRESSION_STATIC
 from ap_pkg_matfit.ui.compression_diagram import CompressionJigDiagram
 from ap_pkg_matfit.ui.pages.case_loads import C_MODE, MODE_HEAD
+from ap_pkg_matfit.ui.pages.combo_tabs import A_KIND, A_ON
 from ap_pkg_matfit.ui.pages.compression_jig_editor import SIZE_KEY, CompressionJigEditor
-from ap_pkg_matfit.ui.pages.compression_panel import CHECK_LABELS, DESIGN_HINT, EMPTY_TEXT, LEFT_WIDTH, CompressionPanel
+from ap_pkg_matfit.ui.pages.compression_panel import (
+    CHECK_LABELS, DESIGN_HINT, EMPTY_TEXT, IMPORTED_MOCK_NOTE, LEFT_WIDTH, CompressionPanel,
+)
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
 from tests.fixtures.make_project import FakeClock, Sleeper
+from tests.fixtures.package_models import synthetic_package_bytes
 
 STATIC, IMPACT = COMPRESSION_STATIC.test_id, COMPRESSION_IMPACT.test_id
 
@@ -113,7 +119,7 @@ def test_preview_checks_use_plain_names(comp, pump):
     _run(cp, pump, cp.apply_and_generate)
     t = cp.check_table
     names = [t.item(r, 0).text() for r in range(t.rowCount())]
-    assert names == list(CHECK_LABELS.values()) and all(t.item(r, 1).text() == "통과" for r in range(t.rowCount()))
+    assert names == [CHECK_LABELS[n] for n in CHECK_NAMES] and all(t.item(r, 1).text() == "통과" for r in range(t.rowCount()))
     assert [n for n, _c in cp.viewer.canvas.legend] == ["시편(al)", "평판(위·아래)"]
 
 
@@ -205,6 +211,44 @@ def test_a_new_case_takes_the_chosen_mode(comp):
     case = _case(app, cid)
     assert case.test_id == IMPACT and dict(case.load)["mass"] > 0 and case.dataset_id is None
     assert case.test_recipe_id == "comp_std--cyl_demo"                             # 확정본을 함께 쓴다
+
+
+# ---------------------------------------------------------------- 가져온 상세 모델(.k, C4)
+
+def test_imported_model_is_listed_picked_and_previewed(made, tmp_path, make_window, pump):
+    """PKG 쪽 '상세 모델 가져오기'로 가져온 PKG가 대상 시편 탭에 '가져온 모델'로 보이고, 켜면 미리보기에서 원본 메쉬 + 평판의
+    검사(장착면이 아래 평판에)가 쉬운 말로 보인다. 시편 설계 탭 [압축 시편]의 안내 글은 계약 §8 글이다(합성 모델, 가상 치수)."""
+    app = _open(Path(shutil.copytree(made, tmp_path / "p", ignore=shutil.ignore_patterns(".runtime"))))
+    pkg = app.packages.import_package(synthetic_package_bytes("a"), "pkg_imp", name="synthetic_a.k")
+    app.packages.set_links("pkg_imp", [PartLink(p.pid, "link", {31: "die", 32: "emc"}[p.pid]) if p.pid in (31, 32)
+                                       else PartLink(p.pid, "keep", "") for p in pkg.imported.parts])
+    win = make_window(app)
+    win.resize(1280, 720)
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    mp.sub_tabs.setCurrentIndex(mp.tab_index["compression"])
+    cp = mp.test_panels["compression"]
+    assert cp.applies.packages == ["cyl_demo", "pkg_imp"]
+    r = cp.applies.packages.index("pkg_imp")
+    assert cp.applies.table.item(r, A_KIND).text() == "가져온 모델"
+    assert cp.applies.table.item(r, A_ON).checkState() == Qt.Unchecked
+    cp.applies.set_checked("pkg_imp", True)
+    assert cp.method().applies_to == ("cyl_demo", "pkg_imp")
+    _run(cp, pump, cp.apply_and_generate)
+    assert cp.message.text().startswith("미리보기 완료 · 통과 2/2"), cp.message.text()
+    cp.applies.select_package("pkg_imp")
+    t = cp.check_table
+    assert [t.item(i, 0).text() for i in range(t.rowCount())] == [CHECK_LABELS[n] for n in IMPORTED_CHECK_NAMES]
+    assert all(t.item(i, 1).text() == "통과" for i in range(t.rowCount()))
+    legend = [n for n, _c in cp.viewer.canvas.legend]
+    assert {"시편(die)", "시편(emc)", "평판(위·아래)"} <= set(legend)
+    assert any(n.startswith("시편(원본 재료 번호(MID) ") for n in legend) and not any("keep:" in n for n in legend)
+    assert cp.warn_label.isVisible() and f"⚠ {IMPORTED_MOCK_NOTE}" in cp.warn_label.text().splitlines()
+    assert cp.diagram.values["shape"] == "box" and cp.diagram.values["height_mm"] == pytest.approx(pkg.imported.height_mm)
+    assert mp.compression_editor.kfile_note.text() == (
+        "실물 모델(.k)은 PKG 쪽의 '상세 모델 가져오기'로 가져오면 압축 탭에서 고를 수 있습니다.")
+    cp.applies.select_package("cyl_demo")                                      # 압축 시편에는 그 줄이 없다
+    assert IMPORTED_MOCK_NOTE not in cp.warn_label.text()
 
 
 # ---------------------------------------------------------------- 시편이 없을 때

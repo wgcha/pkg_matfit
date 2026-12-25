@@ -126,6 +126,50 @@ def test_a_quasi_static_curve_is_the_base():
     assert SP.current_choice(joint, _project(STATIC, SLOW, MID), HIT) is None                       # 준정적이 있으면 바탕 모양이 기본
 
 
+def _press_e_only(test, cases, role):
+    """준정적 압축의 σy·Etan은 기준값이 있을 때만 기본 변수다(`TestKind.fit_keys` 둘째 칸): 기준값이 없으면 준정적 새 단계는 static_e만."""
+    if test != PRESS:
+        return _new_row(test, cases, role)
+    keys = ("al.static_e",) if role == "static" else ()
+    return replace(_new_row(test, cases, role), material_keys=keys, max_evaluations=PB.suggested_evaluations(len(keys)))
+
+
+@pytest.mark.parametrize("impact", [(SLOW, MID), (MID,)], ids=["two_speeds", "one_speed"])
+def test_a_quasi_static_base_also_finds_the_impact_static_values(impact):
+    """준정적 새 단계가 static_e만 고르더라도 바탕은 준정적이다: 충격 압축이 정하는 σy·Etan(정적 시험도 정하는 것)을 더 찾게 하고 충격
+    단계는 그 확정값을 받아 속도 항만 찾는다. 함께 맞춤으로 준정적 곡선을 버리지 않는다(고친 뒤 "속도 항까지"로 읽힌다)."""
+    project = _project(STATIC, *impact)
+    choice = next(c for c in SP.speed_choices(project, HIT) if c.key == SP.RATES)
+    rows, held, note = SP.choose_speed(START, choice, project, HIT, _press_e_only)
+    base, stage = rows
+    assert (base.test, base.cases, base.lock_from) == (PRESS, ("press",), "")
+    assert base.material_keys == ("al.static_e", "al.sigma_y", "al.etan") and base.max_evaluations == PB.suggested_evaluations(3)
+    assert stage.cases == tuple(c.case_id for c in impact) and stage.material_keys == ("al.cs_c", "al.cs_p")
+    assert stage.lock_from == f"{base.stage_id}.{base.lock_output}" and held == ()
+    assert note == "정적 값을 찾는 단계를 앞에 넣었습니다: new_static(press)"
+    assert SP.current_choice(rows, project, HIT) == choice and not [m for _i, m in PB.StageModel({}, list(rows)).issues()]
+    one = next(c for c in SP.speed_choices(project, HIT) if c.text.endswith("· 5 m/s"))             # 한 속도로 갔다가 돌아와도 같다
+    back, held, _ = SP.choose_speed(rows, one, project, HIT, _press_e_only)
+    assert [r.test for r in back] == [HIT] and held == (base,)
+    assert SP.choose_speed(back, choice, project, HIT, _press_e_only, held)[0] == rows
+
+
+def test_a_quasi_static_stage_in_the_plan_is_the_base_even_without_the_impact_values():
+    """계획에 있는 준정적 단계가 static_e만 찾아도 바탕이다: σy·Etan을 더 찾게 하고(시도 횟수는 권장값이면 따라감) 그 글을 단다."""
+    project = _project(STATIC, SLOW, MID)
+    press = replace(_press_e_only(PRESS, ("press",), "static"), stage_id="press_fit")
+    plan = (press, START[0])
+    assert SP.current_choice(plan, project, HIT).text == "한 속도 카드 · 5 m/s"                     # static_e만 찾는 준정적은 한 속도를 바꾸지 않는다
+    choice = next(c for c in SP.speed_choices(project, HIT) if c.key == SP.RATES)
+    rows, held, note = SP.choose_speed(plan, choice, project, HIT, _press_e_only)
+    base, stage = rows
+    assert (base.stage_id, base.material_keys, base.max_evaluations) == (
+        "press_fit", ("al.static_e", "al.sigma_y", "al.etan"), PB.suggested_evaluations(3))
+    assert (stage.cases, stage.lock_from, stage.material_keys) == (("h25", "h5"), f"press_fit.{base.lock_output}", ("al.cs_c", "al.cs_p"))
+    assert note == "앞 단계의 확정값을 받도록 바꿨습니다(정적 단계: press_fit) · press_fit에서 항복 응력·경화 기울기(σy·Etan)도 찾습니다"
+    assert SP.current_choice(rows, project, HIT) == choice and held == ()
+
+
 def test_a_mixed_stage_without_rate_values_is_not_a_joint_fit():
     project = _project(SLOW, MID)
     mixed = (replace(START[0], cases=("h25", "h5")),)                                                # 속도 항 없이 두 속도를 섞음
