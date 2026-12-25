@@ -347,7 +347,6 @@ def _without(row: StageRow, names: Iterable[str], new_row: NewRow, manifest: Any
 
 def _with_values(row: StageRow, keys: tuple[str, ...], case_ids: Iterable[str], manifest: Any) -> StageRow:
     """변수와, 그 변수를 정할 수 있는 시편의 케이스. 시도 횟수는 권장값(자동)이던 단계만 새 변수 수의 권장값으로 바꾼다."""
-    from .plan_builder import suggested_evaluations         # plan_builder가 이 모듈을 쓴다
 
     names, want = {k.partition(".")[2] for k in keys}, tuple(case_ids)
     known = {c.case_id: c for c in manifest.cases}
