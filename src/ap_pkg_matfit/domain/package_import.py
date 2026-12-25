@@ -272,12 +272,14 @@ def side_mount_suspect(length_mm: float, width_mm: float, height_mm: float) -> b
     return float(height_mm) > min(float(length_mm), float(width_mm))
 
 
-def mount_segments(mesh: RigMesh, face: str, tol_mm: float = 0.0) -> tuple[np.ndarray, float]:
-    """장착 세그먼트 (K,4) 원본 NID(바깥 법선 = d, 삼각형 n4=n3)와 면적. 0개 → INVALID_INPUT."""
+def mount_segments(mesh: RigMesh, face: str, tol_mm: float = 0.0, *,
+                   boundary: tuple[np.ndarray, np.ndarray] | None = None) -> tuple[np.ndarray, float]:
+    """장착 세그먼트 (K,4) 원본 NID(바깥 법선 = d, 삼각형 n4=n3)와 면적. 0개 → INVALID_INPUT.
+    `boundary` = 이미 구한 `boundary_faces(mesh)`(같은 메쉬의 바깥 면을 두 번 구하지 않게, 결과는 같다)."""
     if face not in MOUNT_FACES:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"알 수 없는 장착면: {face!r}")
     tol = float(tol_mm) if tol_mm and tol_mm > 0 else auto_tol(mesh)
-    faces, fpid = boundary_faces(mesh)
+    faces, fpid = boundary if boundary is not None else boundary_faces(mesh)
     unit, area = _face_geom(mesh, faces) if len(faces) else (np.zeros((0, 3)), np.zeros(0))
     segs, a, _, _ = _segments_for(mesh, faces, fpid, unit, area, face, tol)
     if not len(segs):

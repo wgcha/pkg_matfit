@@ -17,7 +17,7 @@ from ap_pkg_matfit.domain.compression_case import MASS_REQUIRED_MSG
 from ap_pkg_matfit.domain.compression_spec import CompressionSpecimen
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import (
-    COMPRESSION_ONLY_MSG, COMPRESSION_TESTS, COMPRESSION_UNSUPPORTED_MSG, IMPORTED_UNSUPPORTED_MSG, TAPE_UNSUPPORTED_MSG,
+    COMPRESSION_ONLY_MSG, COMPRESSION_TESTS, COMPRESSION_UNSUPPORTED_MSG, TAPE_UNSUPPORTED_MSG,
     Layer, PackageSpec, compression_package, package_test_issue, tape_package,
 )
 from ap_pkg_matfit.domain.package_import import ImportedPackage
@@ -178,7 +178,7 @@ def test_specimen_pairs_for_the_impact_test():
     assert msg(cyl) is None
     assert msg(layered) == COMPRESSION_ONLY_MSG
     assert msg(tape) == TAPE_UNSUPPORTED_MSG
-    assert msg(imported) == IMPORTED_UNSUPPORTED_MSG                           # C4 전까지
+    assert msg(imported) is None                                               # C4: 가져온 상세 모델도 받는다
     assert package_test_issue(cyl, "impact.chit@1").message == COMPRESSION_UNSUPPORTED_MSG     # type: ignore[union-attr]
 
 

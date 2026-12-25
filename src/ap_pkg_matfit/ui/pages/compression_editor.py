@@ -40,7 +40,7 @@ SHAPE_NOTES = {"cylinder": "높이가 지름의 1~2배인 시편이 흔합니다
 ID_BASE = {"cylinder": "cyl", "box": "box", "frustum": "frustum"}     # 새 시편 ID의 앞부분
 # 재료 표에서 기준값이 없는 칸에 보이는 처음 값: 교과서 알루미늄(밀도·푸아송비·탄성계수는 테이프 시편 판과 같다)
 METAL_DEFAULTS = {**ARM_DEFAULTS, "sigma_y": 250.0, "etan": 700.0}
-KFILE_NOTE = "실물 모델(.k)은 PKG 쪽 '상세 모델 가져오기'로 가져옵니다. 압축 시험에서 고르는 기능은 준비 중입니다."
+KFILE_NOTE = "실물 모델(.k)은 PKG 쪽의 '상세 모델 가져오기'로 가져오면 압축 탭에서 고를 수 있습니다."   # 계약 §8(C4)
 
 
 class CompressionEditor(QWidget):
