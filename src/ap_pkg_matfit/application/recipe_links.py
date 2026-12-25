@@ -5,7 +5,7 @@
 다시 만든다. 시험 종류 설명서의 `TestKind.recipe_link`(예: "bend"·"rig")가 어댑터를 고르고, 컴파일러·평가·발행·
 설계안 비교·프로젝트 서비스·3번 레시피 상태 열·4번 재확정 경고는 시험 ID로 분기하지 않고 이 등록부를 읽는다.
 
-케이스 저장 칸은 연결 종류마다 그대로다(굽힘 `bend_recipe_*`, 시험기·테이프 정적·테이프 고속 `test_recipe_*`): 어댑터가 자기 칸을 읽고 쓴다.
+케이스 저장 칸은 연결 종류마다 그대로다(굽힘 `bend_recipe_*`, 시험기·테이프 정적·테이프 고속·고속 전단 `test_recipe_*`): 어댑터가 자기 칸을 읽고 쓴다.
 기본 어댑터는 `bend_recipes.BendRecipeLink`·`rig_recipes.RigRecipeLink`·`tape_recipes.TapeRecipeLink`·
 `tape_impact_recipes.TapeImpactRecipeLink`(처음 조회할 때 등록).
 계약: docs/contracts/test-kind.md §5
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -606,19 +606,25 @@ class RecipeLinkService:
     def methods_for(self, package: "PackageSpec") -> tuple[str, ...]:
         """이 PKG(시편)를 대상으로 켠 시험 레시피 이름(종류 순서). 이 대상을 쓸 수 없는 시험에 남은 이름(예: 굽힘 레시피의 테이프
         시편)과 읽을 수 없는 방법은 뺀다. 시편 삭제를 거절할 때 쓴다."""
-        usable = {k.recipe_link for k in TEST_KINDS.all() if package_test_issue(package, k.test_id) is None}
-        out: list[str] = []
+        return tuple(m for _tab, m in self._aimed(package))
+
+    def method_tabs(self, package: "PackageSpec") -> tuple[str, ...]:
+        """`methods_for`의 시험 레시피가 있는 모델 탭의 이름(같은 순서, 겹치지 않게)."""
+        return tuple(dict.fromkeys(tab for tab, _m in self._aimed(package)))
+
+    def _aimed(self, package: "PackageSpec") -> Iterator[tuple[str, str]]:
+        """이 시편을 대상으로 켠 시험 레시피의 (모델 탭 이름, 방법 ID)."""
+        tabs = {k.recipe_link: k.model_tab_label for k in TEST_KINDS.all() if package_test_issue(package, k.test_id) is None}
         for k in self._combo_kinds(None):
-            if k not in usable:
+            if k not in tabs:
                 continue
             svc = self._combo_source(k)
             for m in svc.methods():
                 try:
                     if package.package_id in svc.applies_to(m):
-                        out.append(m)
+                        yield tabs[k], m
                 except MatfitError:
                     continue
-        return tuple(out)
 
     def combo_status(self, kind: str, method_id: str, package_id: str) -> ComboStatus:
         """조합 (방법 m, PKG p) 상태 한 칸(그 종류 확정 서비스의 `combo_status`, 쓰기 없음). 서비스가 없으면 NOT_FOUND."""

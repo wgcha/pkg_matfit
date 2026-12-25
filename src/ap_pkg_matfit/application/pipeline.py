@@ -1358,7 +1358,7 @@ class _Live:
     def unmeasured(self, ev: Evaluation) -> str:
         """테이프 시험만: 해석은 끝났는데 비교할 값을 계산하지 못한 이유. PKG 시험의 저장 결과는 그대로 둔다."""
         geo = self.models[ev.case_id].geometry
-        if self.st.objective is None or (geo.tape is None and geo.dupont is None):
+        if self.st.objective is None or (geo.tape is None and geo.dupont is None and geo.dupont_shear is None):
             return ""
         return unmeasured_reason(ev, self.st.objective)
 

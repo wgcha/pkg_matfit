@@ -4,8 +4,8 @@
 그 밖(steel/aluminum/urethane/custom)은 변형체: `*MAT_ELASTIC`(ro = 질량 / 임팩터 체적),
 `*INITIAL_VELOCITY_GENERATION`(파트 기준, vz = −v0), 상단 중심 절점의 `*DATABASE_HISTORY_NODE` +
 `*DATABASE_NODOUT`, Hourglass 제어(`hourglass` 참, None이면 urethane만)는 `*HOURGLASS` hgid 1(ihq 6, qm 0.1).
-소형충격(`geometry.chit`)은 `chit_deck`, 테이프 정적 시험(`geometry.tape`)은 `tape_deck`, 테이프 고속 시험(`geometry.dupont`)은
-`dupont_deck`이 글을 만든다.
+소형충격(`geometry.chit`)은 `chit_deck`, 테이프 정적 시험(`geometry.tape`)은 `tape_deck`, 테이프 고속 시험(`geometry.dupont`)과 고속
+전단 시험(`geometry.dupont_shear`)은 `dupont_deck`이 글을 만든다.
 """
 from __future__ import annotations
 
@@ -383,7 +383,8 @@ class LsDynaDeckBuilder:  # DeckBuilder
     def build(self, case: SimulationCase, request: OutputRequest, target: WorkspaceRef) -> DeckRef:
         if case.geometry.chit is not None:   # CHIT(단계 8): rig_fixed + model + case + material 4파일 덱
             return chit_deck.build(self._files, self._encoder, case, request, target)
-        if self._gpu and (case.geometry.tape is not None or case.geometry.dupont is not None):
+        dupont = case.geometry.dupont or case.geometry.dupont_shear      # 테이프 고속·고속 전단
+        if self._gpu and (case.geometry.tape is not None or dupont is not None):
             raise MatfitError(ErrorCode.INVALID_INPUT, GPU_MSG)
         if case.card_context.unit_system != U.REQUIRED_UNIT_SYSTEM:
             raise MatfitError(ErrorCode.INVALID_INPUT,
@@ -391,7 +392,7 @@ class LsDynaDeckBuilder:  # DeckBuilder
         if not case.mesh.ok:
             raise MatfitError(ErrorCode.INVALID_INPUT, "메쉬 검사 실패 모델로 덱을 만들 수 없다")
         self._check_lock(case)
-        if case.geometry.dupont is not None:      # 소형충격처럼 시험기를 포함한 덱
+        if dupont is not None:      # 소형충격처럼 시험기를 포함한 덱
             return dupont_deck.build(self._files, self._encoder, case, request, target)
         tape = _tape_input(case)
         bundle = self._encoder.encode(case.material, case.card_context)   # MID 범위·단위 검사 포함

@@ -918,6 +918,7 @@ class LsDynaRigIO:  # RigKeywordIO
 
     def write_dupont(self, recipe: "TapeImpactRecipe", mesh: "MeshResult",
                      mid_map: tuple[tuple[str, int], ...]) -> bytes:
+        """테이프 고속(`TapeImpactRecipe`)·고속 전단(`TapeShearRecipe`) 시험의 model.k."""
         from . import dupont_deck
         return dupont_deck.model_text(recipe, mesh, mid_map).encode("utf-8")
 

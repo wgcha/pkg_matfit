@@ -10,9 +10,10 @@ from collections.abc import Sequence
 
 from .chit_geometry import _mount_part, assembly_origin, canonical_bbox
 from .chit_mesh import MAX_ELEMENTS
-from .chit_spec import ElasticSpec, TipPart
+from .chit_spec import ElasticSpec, SupportSpec, TipPart
 from .dupont_mesh import element_estimate
 from .dupont_spec import Box, DupontAssembly, DupontSpec
+from .dupont_tip import tip_faults
 from .errors import ErrorCode, Issue, MatfitError
 from .friction import friction_issues
 from .opening import OFFSET_RANGE_MM, OPENING_SIZES, SIZE_RANGE_MM, Opening, circle_gap, edge_gap, opening_issues
@@ -91,11 +92,11 @@ class _Found:
 
 # ---------------------------------------------------------------- 시험 조건
 
-def _value_issues(spec: DupontSpec) -> list[Issue]:
-    """칸 하나씩의 범위. 받침·팁·마찰의 규칙은 소형충격과 같다."""
+def _value_issues(spec: DupontSpec, support_sizes: Sequence[tuple[str, str]] = _SUPPORT_SIZES) -> list[Issue]:
+    """칸 하나씩의 범위. 받침·팁·마찰의 규칙은 소형충격과 같다. `support_sizes` = 받침 치수의 칸과 부르는 이름."""
     out = _Found()
     s, p, t, m = spec.supports, spec.jig_plate, spec.tip, spec.mesh
-    out.fields(s, "supports", _SUPPORT_SIZES, SIZE_RANGE_MM)
+    out.fields(s, "supports", support_sizes, SIZE_RANGE_MM)
     out.offsets(s, "supports", "받침")
     out.elastic(s.material, "supports.material", "받침 재질의")
     out.fields(p, "jig_plate", _PLATE_SIZES, SIZE_RANGE_MM)
@@ -163,18 +164,45 @@ def _hole_path(o: Opening) -> str:
     return f"jig_plate.opening.{OPENING_SIZES[o.shape][0][0]}"
 
 
-def _layout_issues(spec: DupontSpec) -> list[Issue]:
-    """시편 없이 볼 수 있는 치수 사이의 관계. 값은 모두 범위 안이어야 한다."""
-    out = _Found()
-    s, p, t, o = spec.supports, spec.jig_plate, spec.tip, spec.jig_plate.opening
-    if s.span_mm <= s.width_mm + _TOL:
-        out.bad("supports.span_mm", f"받침 중심 간격 {s.span_mm:.6g} mm가 받침 폭 {s.width_mm:.6g} mm보다 크지 않아 두 받침이 "
-                                    "겹칩니다 — 간격을 늘리거나 폭을 줄이세요")
-        return out.items
+def _supports_apart(out: _Found, spec: DupontSpec) -> bool:
+    """두 받침이 떨어져 있는가."""
+    s = spec.supports
+    if s.span_mm > s.width_mm + _TOL:
+        return True
+    out.bad("supports.span_mm", f"받침 중심 간격 {s.span_mm:.6g} mm가 받침 폭 {s.width_mm:.6g} mm보다 크지 않아 두 받침이 "
+                                "겹칩니다 — 간격을 늘리거나 폭을 줄이세요")
+    return False
+
+
+def _rim_issues(out: _Found, spec: DupontSpec) -> None:
+    """구멍 둘레에 남는 지그 판의 폭."""
+    p, o = spec.jig_plate, spec.jig_plate.opening
     rim = edge_gap(o, -o.offset_a_mm, -o.offset_b_mm, p.size_a_mm / 2.0, p.size_b_mm / 2.0)
     if rim < MIN_PLATE_RIM_MM - _TOL:
         out.bad(_hole_path(o), f"지그 판의 구멍 둘레가 {rim:.4g} mm로 너무 얇습니다 — {MIN_PLATE_RIM_MM:g} mm 이상 남게 "
                                      "구멍을 줄이거나 옮기거나 판을 키우세요")
+
+
+def _tip_issues(out: _Found, spec: DupontSpec) -> None:
+    """이 지름·길이·끝 R로 팁의 메쉬가 되는가."""
+    for path, text in tip_faults(spec.tip, spec.mesh):
+        out.bad(path, text)
+
+
+def _strip_issues(out: _Found, spec: DupontSpec) -> None:
+    """테이프 폭 방향 요소 수."""
+    if spec.mesh.tape_width_elements < MIN_TAPE_ELEMENTS:
+        out.warn("mesh.tape_width_elements", f"테이프 폭 방향 요소가 {spec.mesh.tape_width_elements}개뿐이라 폭 안의 응력 차이를 "
+                                             f"담지 못합니다 — {MIN_TAPE_ELEMENTS}개 이상으로 늘리세요")
+
+
+def _layout_issues(spec: DupontSpec) -> list[Issue]:
+    """시편 없이 볼 수 있는 치수 사이의 관계. 값은 모두 범위 안이어야 한다."""
+    out = _Found()
+    t, o = spec.tip, spec.jig_plate.opening
+    if not _supports_apart(out, spec):
+        return out.items
+    _rim_issues(out, spec)
     _seat_issues(out, spec)
     gap = circle_gap(o, spec.specimen_offset_a_mm + t.offset_a_mm - o.offset_a_mm,
                      spec.specimen_offset_b_mm + t.offset_b_mm - o.offset_b_mm, t.diameter_mm / 2.0)
@@ -184,29 +212,39 @@ def _layout_issues(spec: DupontSpec) -> list[Issue]:
     elif gap < NARROW_TIP_GAP_MM - _TOL:
         out.warn("tip.diameter_mm", f"팁과 구멍 가장자리 사이가 {gap:.4g} mm뿐이라 실제 시험에서 닿을 수 있습니다 — "
                                     f"{NARROW_TIP_GAP_MM:g} mm 이상으로 하세요")
-    if spec.mesh.tape_width_elements < MIN_TAPE_ELEMENTS:
-        out.warn("mesh.tape_width_elements", f"테이프 폭 방향 요소가 {spec.mesh.tape_width_elements}개뿐이라 폭 안의 응력 차이를 "
-                                             f"담지 못합니다 — {MIN_TAPE_ELEMENTS}개 이상으로 늘리세요")
+    _tip_issues(out, spec)
+    _strip_issues(out, spec)
     return out.items
 
 
-def _seat_issues(out: _Found, spec: DupontSpec) -> None:
-    """지그 판이 두 받침에 얹히는가. 판의 위치는 받침 중심에서 잰다."""
+def _seat_reach(out: _Found, spec: DupontSpec) -> float:
+    """지그 판이 두 받침에 a 방향으로 걸치는가. 받침 바깥으로 나간 길이를 돌려준다(음수 = 안쪽)."""
     s, p = spec.supports, spec.jig_plate
-    half_a, half_b, da, db = p.size_a_mm / 2.0, p.size_b_mm / 2.0, p.offset_a_mm, p.offset_b_mm
+    half_a, da = p.size_a_mm / 2.0, p.offset_a_mm
     inner, outer = (s.span_mm - s.width_mm) / 2.0, (s.span_mm + s.width_mm) / 2.0
     if min(half_a - abs(da), outer) - inner < MIN_SEAT_MM - _TOL:
         moved = f", 옮긴 거리 {abs(da):.6g} mm" if da else ""
         out.bad("supports.span_mm", f"지그 판(반폭 {half_a:.6g} mm{moved})이 받침(안쪽 {inner:.6g} mm, 폭 {s.width_mm:.6g} mm)에 "
                                     f"{MIN_SEAT_MM:g} mm 이상 걸치지 않습니다 — 받침 중심 간격을 줄이거나 판을 키우세요")
+    return half_a + abs(da) - outer
+
+
+def _seat_over(out: _Found, over: float) -> None:
+    if over > _TOL:
+        out.warn("jig_plate", f"지그 판이 받침 바깥으로 {over:.4g} mm 나가 있습니다 — 뜻한 배치가 아니면 판이나 받침의 치수·위치를 "
+                              "고치세요")
+
+
+def _seat_issues(out: _Found, spec: DupontSpec) -> None:
+    """지그 판이 두 받침에 얹히는가. 판의 위치는 받침 중심에서 잰다."""
+    s, p = spec.supports, spec.jig_plate
+    half_b, db = p.size_b_mm / 2.0, p.offset_b_mm
+    over_a = _seat_reach(out, spec)
     seat_b = min(half_b + db, s.length_mm / 2.0) - max(db - half_b, -s.length_mm / 2.0)
     if seat_b < MIN_SEAT_MM - _TOL:
         out.bad("jig_plate.offset_b_mm", f"지그 판이 받침(길이 {s.length_mm:.6g} mm)에 b 방향으로 {MIN_SEAT_MM:g} mm 이상 걸치지 "
                                          "않습니다 — 판의 위치 b를 줄이거나 받침을 늘리세요")
-    over = max(half_a + abs(da) - outer, half_b + abs(db) - s.length_mm / 2.0)
-    if over > _TOL:
-        out.warn("jig_plate", f"지그 판이 받침 바깥으로 {over:.4g} mm 나가 있습니다 — 뜻한 배치가 아니면 판이나 받침의 치수·위치를 "
-                              "고치세요")
+    _seat_over(out, max(over_a, half_b + abs(db) - s.length_mm / 2.0))
 
 
 def spec_issues(spec: DupontSpec) -> tuple[Issue, ...]:
@@ -237,14 +275,13 @@ def check(frame: TapeFrame, spec: DupontSpec) -> tuple[Issue, ...]:
 def _joint_issues(frame: TapeFrame, spec: DupontSpec) -> list[Issue]:
     out = _Found()
     s, p = spec.supports, spec.jig_plate
-    sa, sb = spec.specimen_offset_a_mm, spec.specimen_offset_b_mm
+    if frame.panel_shift_b_mm:
+        return [Issue(ErrorCode.INVALID_INPUT, "frame.panel_shift_b_mm",
+                      f"창판이 테이프 가운데에서 {abs(frame.panel_shift_b_mm):.6g} mm 벗어나 있어 이 시험에 쓸 수 없습니다. "
+                      "벗어난 거리가 0인 시편을 고르세요")]
     _tape_gap_issues(out, frame, spec)
-    for axis, plate, at, tape in (("a", p.size_a_mm, sa, frame.tape_a_mm), ("b", p.size_b_mm, sb, frame.tape_b_mm)):
-        room = plate / 2.0 - abs(at) - tape / 2.0
-        if room < -_TOL:
-            out.bad(f"jig_plate.size_{axis}_mm", f"테이프가 지그 판 밖으로 {-room:.4g} mm 나갑니다 — 판을 키우거나 시편을 붙이는 "
-                                                 f"위치 {axis}를 줄이세요")
-    inner, moved = (s.span_mm - s.width_mm) / 2.0, abs(p.offset_a_mm + sa)
+    _tape_on_plate(out, frame, spec)
+    inner, moved = (s.span_mm - s.width_mm) / 2.0, abs(p.offset_a_mm + spec.specimen_offset_a_mm)
     if inner - moved - frame.panel_a_mm / 2.0 <= _TOL:
         shift = f", 가운데에서 {moved:.6g} mm 옮김" if moved > _TOL else ""
         out.bad("supports.span_mm", f"창판({frame.panel_a_mm:.6g} mm{shift})이 받침 사이({2.0 * inner:.6g} mm)에 들어가지 않습니다 — "
@@ -260,6 +297,23 @@ def _joint_issues(frame: TapeFrame, spec: DupontSpec) -> list[Issue]:
         out.warn("tip.length_mm", f"팁 길이 {spec.tip.length_mm:.6g} mm가 지그 판 {p.thickness_mm:.6g} mm, 테이프 "
                                   f"{frame.tape_thickness_mm:.6g} mm, 창판을 미는 길이 약 {push:.3g} mm를 더한 {reach:.4g} mm보다 "
                                   "짧아 팁의 뒤쪽(팁을 잡은 부분)이 지그 판에 닿을 수 있습니다 — 팁을 늘리세요")
+    _size_issues(out, frame, spec)
+    return out.items
+
+
+def _tape_on_plate(out: _Found, frame: TapeFrame, spec: DupontSpec) -> None:
+    """테이프 테두리가 지그 판 안에 있는가."""
+    p = spec.jig_plate
+    for axis, plate, at, tape in (("a", p.size_a_mm, spec.specimen_offset_a_mm, frame.tape_a_mm),
+                                  ("b", p.size_b_mm, spec.specimen_offset_b_mm, frame.tape_b_mm)):
+        room = plate / 2.0 - abs(at) - tape / 2.0
+        if room < -_TOL:
+            out.bad(f"jig_plate.size_{axis}_mm", f"테이프가 지그 판 밖으로 {-room:.4g} mm 나갑니다 — 판을 키우거나 시편을 붙이는 "
+                                                 f"위치 {axis}를 줄이세요")
+
+
+def _size_issues(out: _Found, frame: TapeFrame, spec: DupontSpec) -> None:
+    """어림한 요소 수의 한도."""
     parts = element_estimate(frame, spec)
     total = sum(parts.values())
     if total > MAX_ELEMENTS:
@@ -269,7 +323,6 @@ def _joint_issues(frame: TapeFrame, spec: DupontSpec) -> list[Issue]:
         out.bad(f"mesh.{key}", f"요소가 약 {total / 1e4:,.0f}만 개로 {MAX_ELEMENTS // 10_000}만 개를 넘습니다. 가장 많은 곳은 "
                                f"{_ESTIMATE_LABELS[key]}입니다 — 메쉬 크기 칸의 {_ESTIMATE_LABELS[key]}({value:g}{unit})를 "
                                f"{change} 치수를 확인하세요")
-    return out.items
 
 
 def _tape_gap_issues(out: _Found, frame: TapeFrame, spec: DupontSpec) -> None:
@@ -303,12 +356,25 @@ def _tape_gap_issues(out: _Found, frame: TapeFrame, spec: DupontSpec) -> None:
 def mount_issues(config: RigConfig, rig_parts: Sequence[RigPart], spec: DupontSpec) -> tuple[Issue, ...]:
     """받침 밑면이 스테이지(장착 파트) 위에 있는가: 하나라도 전혀 겹치지 않으면 오류, 일부만 걸치면 경고. 스테이지의 범위는 메쉬의 외곽
     상자로 본다(메쉬가 없는 시험기는 보지 않는다). `spec`은 `spec_issues`를 통과한 값이어야 한다."""
+    stage = _stage_box(config, rig_parts)
+    if stage is None:
+        return ()
+    s = spec.supports
+    return _on_stage(stage, s, _overlap(s.offset_b_mm, s.length_mm, stage[0][2], stage[1][2]))
+
+
+def _stage_box(config: RigConfig, rig_parts: Sequence[RigPart]
+               ) -> tuple[Sequence[float], Sequence[float]] | None:
+    """스테이지(장착 파트)의 외곽 상자(정준 좌표). 메쉬가 없으면 None."""
     stage = next((p for p in rig_parts if p.pid == config.interface.mount_pid), None)
     if stage is None or stage.bbox is None or stage.bbox_source != "mesh":
-        return ()
-    lo, hi = canonical_bbox(config.interface.impact_axis, assembly_origin(config, stage), stage.bbox)
-    s = spec.supports
-    b_on = _overlap(s.offset_b_mm, s.length_mm, lo[2], hi[2])
+        return None
+    return canonical_bbox(config.interface.impact_axis, assembly_origin(config, stage), stage.bbox)
+
+
+def _on_stage(stage: tuple[Sequence[float], Sequence[float]], s: SupportSpec, b_on: float) -> tuple[Issue, ...]:
+    """두 받침의 밑면이 스테이지에 걸치는 몫. `b_on` = b 방향으로 걸친 몫(0 ~ 1)."""
+    lo, hi = stage
     share = {side: _overlap(s.offset_a_mm + at, s.width_mm, lo[1], hi[1]) * b_on
              for side, at in (("왼쪽", -s.span_mm / 2.0), ("오른쪽", s.span_mm / 2.0))}
     least = min(share.values())
