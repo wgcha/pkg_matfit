@@ -12,7 +12,7 @@ from ap_pkg_matfit.ui.pages.stage_page import C_TEST
 
 # 리팩터 전 하드코딩 값(스냅샷)
 OLD_TESTS = ("bending.3point@1", "bending.4point@1", "impact.compact@1", "impact.chit@1")
-NEW_TESTS = ("tape.static@1", "tape.impact@1",                     # 리팩터 뒤에 더한 내장 시험(단계 27c·28·29) — 목록 끝에만 붙는다
+NEW_TESTS = ("tape.static@1", "tape.impact@1", "tape.shear@1",     # 리팩터 뒤에 더한 내장 시험(단계 27c·28·30·29)
              "compression.static@1", "compression.impact@1")
 OLD_TEST_SHORT = {"bending.3point@1": "3점 굽힘", "bending.4point@1": "4점 굽힘",
                   "impact.compact@1": "소형 충격", "impact.chit@1": "CHIT 충격"}

@@ -73,6 +73,19 @@ def test_tape_template_opens_with_its_own_tab(tmp_path, make_window):
         getattr(win.pages[key], "reload_project", lambda: None)()
 
 
+def test_shear_template_opens_with_its_own_tab(tmp_path, make_window, pump):
+    """전단만 든 프로젝트에는 전단 탭만, 노멀만 든 프로젝트에는 노멀 탭만 보인다. 3번 표에서 시험 이름이 잘리지 않는다."""
+    win = make_window(_app(tmp_path, "tape_fast_shear"))
+    assert _visible(win.pages["model"]) == ["시편 설계", "테이프 고속 전단"]
+    data = win.pages["data"]
+    win.tabs.setCurrentWidget(data)
+    win.resize(1280, 720)
+    item, table = data.case_table.item(0, 1), data.case_table
+    assert item.text() == "테이프 고속 전단"
+    assert pump(lambda: table.columnWidth(1) >= table.fontMetrics().horizontalAdvance(item.text()) + 16, 10)
+    assert _visible(make_window(_app(tmp_path, "tape_fast")).pages["model"]) == ["시편 설계", "테이프 고속"]
+
+
 def test_old_project_without_field_keeps_its_tests(tmp_path, make_window, project):
     """예전 project.json(enabled_tests 없음)은 그대로 읽히고, 든 시험대로 탭이 보인다."""
     app = project.app()
