@@ -7,10 +7,11 @@ import shutil
 import pytest
 
 from ap_pkg_matfit.application import project_templates as pt
+from ap_pkg_matfit.application.recipe_compiler import NO_SOLVER_MSG
 from ap_pkg_matfit.bootstrap import AppOverrides, build_app
 from ap_pkg_matfit.ui import _files
 from ap_pkg_matfit.ui.pages import stage_page as SP
-from tests.fixtures.make_project import FakeClock, Sleeper, make_project
+from tests.fixtures.make_project import RECIPE_PATH, FakeClock, Sleeper, make_project
 
 
 def _open(root):  # noqa: ANN001, ANN202
@@ -56,3 +57,21 @@ def test_two_plan_files_wait_for_a_choice(make_window, tmp_path):
     assert page.picker.path() == "" and not page.model.rows and not page.run_btn.isEnabled()
     page.picker.choose(plan)
     assert page.model.rows and page.run_btn.isEnabled()
+
+
+def test_a_long_check_message_is_whole_in_the_tooltip(make_window, tmp_path):
+    """QA: 솔버 실행 명령이 빈 설정의 계획을 저장하면 검사 표에 그 오류가 나오고, 1280 폭에서 줄임표로 잘리는 글 끝(고칠 곳
+    '1. 환경 > 솔버 실행 설정')은 칸 말풍선에 전체가 있다."""
+    fx = make_project(tmp_path / "bend", budgets=(4, 4), validation=False)
+    path = fx.root / RECIPE_PATH
+    path.write_text(path.read_text(encoding="utf-8").replace("execution_profile: mock_test", "execution_profile: local_dyna"),
+                    encoding="utf-8")
+    page = _stage(make_window, fx.app())
+    page.picker.choose(RECIPE_PATH)
+    page.save_btn.click()
+    want = NO_SOLVER_MSG.format("local_dyna")
+    t = page.issue_table
+    rows = {t.item(r, 0).text(): t.item(r, 1) for r in range(t.rowCount())}
+    assert page.verdict.text().startswith("오류") and rows["execution_profile.solver_command"].text() == want
+    assert all(t.item(r, c).toolTip() == t.item(r, c).text() for r in range(t.rowCount()) for c in (0, 1))
+    assert "1. 환경 > 솔버 실행 설정" in rows["execution_profile.solver_command"].toolTip()

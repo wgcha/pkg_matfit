@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -395,6 +396,35 @@ def test_imported_model_is_listed_picked_and_previewed(made, tmp_path, make_wind
         "실물 모델(.k)은 PKG 쪽의 '상세 모델 가져오기'로 가져오면 압축 탭에서 고를 수 있습니다.")
     cp.applies.select_package("cyl_demo")                                      # 압축 시편에는 그 줄이 없다
     assert IMPORTED_MOCK_NOTE not in cp.warn_label.text()
+
+
+def test_plan_keys_are_checked_against_an_imported_model(made, tmp_path, make_window):
+    """QA 다시 써 보기: 가져온 상세 모델은 압축 시험의 대상도 된다 — 4번 탭은 그 재료로 피팅 변수를 검사해, 다른 시편의 재료
+    키(al.*)를 저장 전에 빨갛게 표시하고 안내한다(전에는 '종류가 다른 대상'으로 건너뛰어 저장 검사에서야 막혔다)."""
+    from ap_pkg_matfit.ui.pages.stage_page import same_kind
+    app = _open(Path(shutil.copytree(made, tmp_path / "p", ignore=shutil.ignore_patterns(".runtime"))))
+    pkg = app.packages.import_package(synthetic_package_bytes("a"), "pkg_imp", name="synthetic_a.k")
+    app.packages.set_links("pkg_imp", [PartLink(p.pid, "link", {31: "die", 32: "emc"}[p.pid]) if p.pid in (31, 32)
+                                       else PartLink(p.pid, "keep", "") for p in pkg.imported.parts])
+    m = app.project_service.load()
+    imported, coupon = m.package("pkg_imp"), m.package("cyl_demo")
+    assert same_kind(imported, STATIC) and same_kind(imported, IMPACT) and same_kind(coupon, STATIC)
+    assert same_kind(imported, "bending.3pt@1") and not same_kind(coupon, "bending.3pt@1")   # 굽힘 짝은 그대로
+    win = make_window(app)
+    page = win.pages["stage"]
+    win.tabs.setCurrentWidget(page)
+    assert page.model.rows and page.model.rows[0].material_keys == ("al.sigma_y", "al.etan")   # 계획 하나: 불러옴
+    assert page.key_problems() == {}
+    page.model.recipe["project_inputs"]["package"] = "pkg_imp"
+    page.mark_unknown_keys()
+    assert set(page.key_problems()[0]) == {"al.sigma_y", "al.etan"}
+    assert not page.keys_warn.isHidden() and "al.sigma_y" in page.keys_warn.text()
+    own = tuple(o.key for o in app.project_service.fit_key_options("static", "pkg_imp", STATIC)
+                if o.enabled and o.key.endswith((".sigma_y", ".etan")))
+    assert own and not any(k.startswith("al.") for k in own)
+    page.model.rows[0] = replace(page.model.rows[0], material_keys=own)
+    page.mark_unknown_keys()
+    assert page.key_problems() == {} and page.keys_warn.isHidden()
 
 
 # ---------------------------------------------------------------- 시편이 없을 때

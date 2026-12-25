@@ -33,8 +33,9 @@ from ap_pkg_matfit.application.speed_plan import (
 )
 from ap_pkg_matfit.application.tape_fit import tape_fit_for
 from ap_pkg_matfit.domain.errors import Issue
-from ap_pkg_matfit.domain.geometry import (COMPRESSION_TESTS, FRAME_TEST, MIXED_SPECIMEN_MSG, TAPE_TESTS, is_compression,
-                                            is_specimen, is_tape, mixed_plan_text, package_test_issue)
+from ap_pkg_matfit.domain.geometry import (COMPRESSION_TESTS, FRAME_TEST, IMPORTED_TESTS, MIXED_SPECIMEN_MSG, TAPE_TESTS,
+                                            is_compression, is_imported, is_specimen, is_tape, mixed_plan_text,
+                                            package_test_issue)
 from ap_pkg_matfit.domain.labels import GATE_POLICY_KO, LOCK_MODE_KO
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
@@ -85,8 +86,10 @@ def _defaults(test: str) -> tuple[str, str]:
 
 
 def same_kind(pkg: Any, test: str) -> bool:
-    """계획 대상(PKG·시편)과 단계 시험의 종류가 같은가: 테이프 시편 ↔ 테이프 시험, 압축 시편 ↔ 압축 시험, PKG ↔ 나머지."""
-    return is_tape(pkg) == (test in TAPE_TESTS) and is_compression(pkg) == (test in COMPRESSION_TESTS)
+    """계획 대상(PKG·시편)과 단계 시험의 종류가 같은가: 테이프 시편 ↔ 테이프 시험, 압축 시편 ↔ 압축 시험, PKG ↔ 나머지. 가져온
+    상세 모델은 압축 시험의 대상도 된다(`IMPORTED_TESTS`) — 그 재료로 피팅 변수를 검사한다."""
+    return is_tape(pkg) == (test in TAPE_TESTS) and (is_compression(pkg) == (test in COMPRESSION_TESTS)
+                                                     or is_imported(pkg) and test in IMPORTED_TESTS)
 
 
 def kind_labels() -> dict[str, str]:
@@ -664,8 +667,10 @@ class StagePage(QWidget):
         issues = self._merged_yield_notes(issues)
         self.issue_table.setRowCount(len(issues))
         for r, i in enumerate(issues):
-            self.issue_table.setItem(r, 0, QTableWidgetItem(i.path))
-            self.issue_table.setItem(r, 1, QTableWidgetItem(i.message))
+            for c, text in enumerate((i.path, i.message)):
+                it = QTableWidgetItem(text)
+                it.setToolTip(text)                     # 1280 폭에서는 긴 글(고칠 곳 안내가 끝에 있다)이 줄임표로 잘린다
+                self.issue_table.setItem(r, c, it)
         return not errors
 
     def _merged_yield_notes(self, issues: list[Issue]) -> list[Issue]:
