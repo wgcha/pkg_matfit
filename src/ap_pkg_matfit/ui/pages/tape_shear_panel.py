@@ -28,7 +28,8 @@ FIXES: Mapping[str, tuple[str | None, str | None, str]] = {
 DESIGN_HINT = f"창판이 지그 위로 {MIN_RISE_MM:g} mm 이상 나오는 전단용 시편이 없습니다. {MAKE_FRAME}"
 # 시편 설계에 새로 여는 전단용 시편: (ID, 처음 치수). 나머지는 새 듀폰 프레임과 같다
 NEW_SPECIMEN = ("dupont_shear", {"tape_a_mm": 23.0, "tape_b_mm": 23.0, "panel_shift_b_mm": 5.0})
-RISE_PATHS = (".frame.panel_shift_b_mm", ".spec.specimen_offset_b_mm", ".spec.supports.span_mm")      # 팁이 지그를 먼저 때린다는 경고
+# 팁이 지그나 받침을 먼저 때린다는 글의 칸
+RISE_PATHS = (".frame.panel_shift_b_mm", ".spec.specimen_offset_b_mm", ".spec.supports.span_mm", ".spec.supports.thickness_mm")
 
 
 class TapeShearPanel(TapeImpactPanel):

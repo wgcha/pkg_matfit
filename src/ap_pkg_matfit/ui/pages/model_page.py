@@ -759,8 +759,9 @@ class ModelPage(QWidget):
 
     def _apply_side(self, side: str) -> None:
         """시험 패널의 [미리보기]·[시험 레시피 확정] 전 저장: 그 시험이 쓰는 쪽을 보고 있을 때만(다른 쪽 편집은 건드리지
-        않는다). 테이프 시편은 고친 것이 있을 때만(연 시편이 없을 수 있다)."""
-        if side == self._side and (side == "pkg" or self.unsaved_package()):
+        않는다). 테이프 시편은 고친 것이 있을 때만(연 시편이 없을 수 있다). 저장 전인 새 시편은 저장하지 않는다: [시편 저장]만
+        프로젝트에 만들고 대상으로 켠다."""
+        if side == self._side and (side == "pkg" or self.unsaved_package()) and not getattr(self._specimen_editor(), "draft", ""):
             self._apply_package()
 
     def _apply_package(self) -> None:
@@ -770,15 +771,18 @@ class ModelPage(QWidget):
             ed.sync_materials()                          # 이름을 고치던 재료 칸 → 재료 표의 행
             ps, gone = self._app.project_service, ed.coupon_id
             m = ps.load()
-            if getattr(ed, "draft", ""):
+            made = bool(getattr(ed, "draft", ""))
+            if made:
                 self._table_input()                      # 표를 저장할 수 없으면 새 시편도 만들지 않는다
-                if m.package(gone) is not None:
+                if m.package(gone) not in (None, ed.written):
                     ed.reload(m, keep=True)              # 그새 다른 곳에서 같은 ID를 썼다: 새 시편이 ID를 바꾼다
             elif m.package(gone) is None:                # 다른 곳에서 지운 시편을 말없이 되살리지 않는다
                 raise ValueError(f"시편 {gone}이(가) 프로젝트에 없습니다(다른 곳에서 지웠습니다). 필요하면 [새로 만들기]로 "
                                  "다시 만드세요.")
-            ps.update_package(ed.package())
-            ed.draft = ""
+            package = ed.package()
+            ps.update_package(package)
+            if made:
+                ed.written = package                     # 아래에서 재료 값을 쓰다 실패하면 아직 새 시편이다(`draft`가 남는다)
         elif self.kind_combo.currentData() == "imported":
             if not self.import_panel.apply():
                 raise ValueError(self.import_panel.message.text() or "가져온 패키지 적용 실패")
@@ -828,6 +832,8 @@ class ModelPage(QWidget):
             if changes:          # 연결을 쓰다 멈췄다: 표의 저장 상태(연결·기준값)를 프로젝트에서 다시 읽는다(편집은 남김)
                 self.refresh_materials()
             raise
+        if ed is not None:
+            ed.draft, ed.written = "", None
         self.material_table.mark_saved()
         self.material_table.keep_remember(unsaved_aliases)      # 별칭 쓰기 실패: 다음 [PKG 저장]이 다시 쓴다
         self._modes_before_card.clear()

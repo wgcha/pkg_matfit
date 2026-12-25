@@ -268,6 +268,81 @@ def test_the_new_specimen_is_only_a_draft_until_saved(tmp_path, make_window):
     assert ce.coupon_id == "dupont_shear_2" and ce.draft == ""
 
 
+@pytest.fixture
+def draft(tmp_path, make_window):  # noqa: ANN001, ANN201
+    """(앱, 모델 페이지, 전단 패널): 노멀 프로젝트에서 전단 레시피와 저장 전 새 시편을 연 상태."""
+    _fx, app = make_impact_project(tmp_path)
+    win = make_window(app)
+    mp = win.pages["model"]
+    win.tabs.setCurrentWidget(mp)
+    tp = _show(mp)
+    tp.new_btn.click()
+    tp.make_frame_btn.click()
+    assert mp.coupon_editor.draft == "dupont_shear" and tp.method().applies_to == ()
+    return app, mp, tp
+
+
+@pytest.mark.parametrize("size", [23.0, 40.0])
+def test_other_tabs_do_not_save_the_new_specimen(draft, pump, size):
+    """저장 전 새 시편을 둔 채 노멀·전단 탭의 단추를 눌러도 저장하지 않는다(치수가 틀려도 노멀은 막히지 않는다). [시편 저장]을 눌러야
+    저장되고 대상으로 켜진다."""
+    app, mp, tp = draft
+    ce, before = mp.coupon_editor, app.project_service.load()
+
+    def nothing_saved() -> bool:
+        now = app.project_service.load()
+        return (now.packages, now.baseline) == (before.packages, before.baseline) and tp.method().applies_to == ()
+    ce.fields["tape_a_mm"].setValue(size)
+    normal = _show(mp, "tape_impact")
+    normal.method_editor.fields["tip.initial_gap_mm"].setValue(0.02)
+    _run(normal, pump, normal.apply_and_generate)
+    assert normal.message.text().startswith("미리보기 완료 · 통과 2/2"), normal.message.text()
+    _run(normal, pump, normal.confirm)
+    assert _show(mp).apply_and_generate() is False and "대상 시편이 없습니다" in tp.message.text()
+    assert nothing_saved()
+    assert ce.draft == ce.coupon_id == "dupont_shear" and ce.fields["tape_a_mm"].value() == size
+    assert mp.unsaved_package() and normal.steps.steps[1].text().endswith("시편 미저장")                 # 남아 있다는 표시
+    ce.fields["tape_a_mm"].setValue(23.0)
+    assert mp.save_package(), mp.pkg_message.text()
+    assert tp.method().applies_to == ("dupont_shear",) and ce.draft == ""
+
+
+def test_a_new_specimen_saved_again_after_a_failure_is_switched_on(draft, monkeypatch):
+    """시편을 쓴 뒤 재료 값에서 실패하면 새 시편으로 남는다: 그사이 화면을 다시 읽어도, 다시 저장하면 같은 ID로 저장되고 대상으로 켜진다."""
+    app, mp, tp = draft
+    ps, ce = app.project_service, mp.coupon_editor
+    before = ps.load().packages
+
+    def full(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        raise OSError("디스크가 가득 찼습니다")
+    with monkeypatch.context() as patch:
+        patch.setattr(type(ps), "update_baseline", full)
+        assert not mp.save_package() and "가득" in mp.pkg_message.text()
+    assert ce.draft == "dupont_shear" and tp.method().applies_to == ()
+    ce.fields[SHIFT].setValue(6.0)
+    mp.reload_project()
+    assert (ce.coupon_id, ce.fields[SHIFT].value()) == ("dupont_shear", 6.0)
+    assert mp.save_package(), mp.pkg_message.text()
+    assert tp.method().applies_to == ("dupont_shear",) and ce.draft == "" and _frame(app, "dupont_shear").panel_shift_b_mm == 6.0
+    assert ps.load().packages == (*before, ps.load().package("dupont_shear"))
+
+
+def test_a_support_to_lower_is_told_before_confirming(tab, pump):
+    """받침을 벌릴 수 없는 배치: 낮출 높이가 칸 옆에도, 미리보기 뒤의 안내 띠에도 보인다."""
+    _app, _mp, tp = tab
+    low, text = tp.method_editor, "팁이 받침을 때립니다. 받침 높이를 57 mm 이하로 낮추세요"
+    for key, value in (("supports.span_mm", 30.0), ("supports.thickness_mm", 70.0), ("jig_plate.size_a_mm", 25.0),
+                       ("tip.diameter_mm", 30.0)):
+        low.fields[key].setValue(value)
+    low.opening.spins["diameter_mm"].setValue(11.0)
+    assert text in low.messages["supports"].text()
+    _run(tp, pump, tp.apply_and_generate)
+    assert text in tp.notice.text() and tp.notice.isVisibleTo(tp)
+    low.fields["supports.thickness_mm"].setValue(57.0)
+    _run(tp, pump, tp.apply_and_generate)
+    assert tp.message.text().startswith("미리보기 완료 · 통과") and "낮추세요" not in tp.notice.text(), tp.message.text()
+
+
 def test_shear_tab_fits_a_small_screen(tab, pump):
     _app, mp, tp = tab
     win = mp.window()

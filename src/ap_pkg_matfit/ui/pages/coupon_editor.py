@@ -97,7 +97,8 @@ class CouponEditor(QWidget):
         self.kind = "dcb"
         self.errors: tuple[Issue, ...] = ()
         self.warnings: tuple[Issue, ...] = ()
-        self.draft = ""                                       # 아직 저장하지 않은 새 시편의 ID(`open_draft`)
+        self.draft = ""                                       # 아직 저장하지 않은 새 시편의 ID(`open_draft`). 끝까지 저장해야 비운다
+        self.written: PackageSpec | None = None               # 재료 값 저장이 실패해 프로젝트에 먼저 들어간 그 새 시편
         self._coupons: dict[str, TapeCoupon | Frame | None] = {}      # 저장된 시편(ID → 치수, None = 파일에 정보가 없다)
         self._filled: TapeCoupon | Frame | None = None        # 칸을 채운 저장값과 그때 칸에 보인 숫자
         self._shown: dict[str, float] = {}
@@ -309,7 +310,10 @@ class CouponEditor(QWidget):
         """프로젝트를 다시 읽는다. keep = 저장 안 한 화면 값을 그대로 둔다(그 시편이 아직 있을 때). 그대로 뒀으면 True."""
         new, frame = self.draft, self._coupons.get(self.draft)
         self._coupons = {p.package_id: _coupon_of(p) for p in m.packages if is_tape(p)}
-        self.draft = free_id(new, {p.package_id for p in m.packages}) if new and keep else ""      # 그새 다른 곳에서 쓴 ID는 비킨다
+        # 그새 다른 곳에서 쓴 ID는 비킨다
+        self.draft = free_id(new, {p.package_id for p in m.packages if p != self.written}) if new and keep else ""
+        if self.draft != new:
+            self.written = None
         if self.draft:
             self._coupons[self.draft] = frame
             self._open[self.kind] = self.draft
