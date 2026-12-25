@@ -123,11 +123,22 @@ def test_original_elements_and_parts_are_kept_as_they_are(built):
     assert parts[IMPORTED_PART_BASE + by_pid[31]] == ("AP_DIE", "die")
     assert parts[IMPORTED_PART_BASE + by_pid[32]][1] == "emc"
     assert parts[IMPORTED_PART_BASE + by_pid[61]][1].startswith("keep:")    # 원본 재료 카드
-    assert min_edge(solid.nodes, solid.elements) == pytest.approx(_built_min_edge(built), rel=1e-12)
 
 
-def _built_min_edge(built) -> float:  # noqa: ANN001
-    return float(built[2].imported.min_edge_mm)
+def test_min_edge_is_the_shortest_edge_measured_on_the_original_mesh(built):
+    """가장 짧은 요소 변(계산 단계 수 어림)은 원본 메쉬(원본 좌표·원본 절점 ID)에서 따로 잰 값과 같다. 육면체 12변을 원본 ID 쌍으로
+    모아 겹친 쌍·같은 절점 쌍(퇴화 요소)을 뺀 뒤 numpy로 길이를 잰다(국소 좌표로 옮겨도 길이는 그대로)."""
+    _pkg, mesh0, asm, solid, _mesh = built
+    conn = mesh0.conn[pi.solid_mask(mesh0)][:, :8]
+    first, second = [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3], [1, 2, 3, 0, 5, 6, 7, 4, 4, 5, 6, 7]
+    pairs = np.unique(np.sort(np.stack([conn[:, first], conn[:, second]], axis=-1).reshape(-1, 2), axis=1), axis=0)
+    pairs = pairs[pairs[:, 0] != pairs[:, 1]]
+    order = np.argsort(mesh0.node_ids)
+    ends = mesh0.nodes[order[np.searchsorted(mesh0.node_ids[order], pairs)]]                  # (E, 2, 3) 원본 좌표
+    want = float(np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1).min())
+    assert asm.imported.min_edge_mm == pytest.approx(want, rel=1e-9)
+    assert min_edge(solid.nodes, solid.elements) == asm.imported.min_edge_mm
+    assert want == pytest.approx(0.06, rel=1e-6)            # 합성 모델 a의 수동소자 두께(가상 치수, 가장 얇은 층)
 
 
 def test_missing_mount_face_keeps_the_import_message(src):
