@@ -5,6 +5,8 @@
 (G4) 방법에 칸이 없다. 위 평판 질량은 케이스 하중(`mass`)이라 확정에 들어가지 않는다.
 확정본(시편 × 방법)은 준정적·충격 압축 두 시험이 함께 쓴다(확정 해시에 시험이 없다). 방식은 케이스의 시험·하중이 정하고
 (`RecipeLink.per_case_test`), 시험에 따라 다른 것은 설명서(`x_axis`·`rate`)로 가른다.
+대상은 압축 시편(원기둥·직육면체·원뿔대)과 가져온 상세 모델 PKG(kind `imported`, 계약 §8 C4)다. 가져온 모델은 원본 메쉬
+(`package_import.load_package_mesh`)를 국소 좌표(장착면 z = 0, 바깥 상자 가운데 x = y = 0)로 옮겨 평판 둘만 더한다.
 """
 from __future__ import annotations
 
@@ -13,16 +15,22 @@ from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.compression_case import GPU_NOTE, INITIAL, PRESCRIBED, LoadKind, laws_of, load_issues, load_of
-from ap_pkg_matfit.domain.compression_mesh import mesh_assembly
+from ap_pkg_matfit.domain.compression_mesh import ImportedSolid, mesh_assembly, mesh_imported, min_edge
 from ap_pkg_matfit.domain.compression_spec import (
-    CompressionAssembly, CompressionJig, CompressionSpecimen, assembly_warnings, build_assembly, jig_errors, jig_issues,
-    specimen_warnings,
+    CompressionAssembly, CompressionJig, CompressionSpecimen, ImportedModel, ModelPart, assembly_warnings,
+    build_assembly, imported_assembly, jig_errors, jig_issues, specimen_warnings,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import normalize_friction
-from ap_pkg_matfit.domain.geometry import Geometry, PackageSpec, package_test_issue
+from ap_pkg_matfit.domain.geometry import Geometry, PackageSpec, is_compression, is_imported, package_test_issue
+from ap_pkg_matfit.domain.package_import import (
+    DEFAULT_KEEP_E, auto_tol, boundary_faces, imported_ranks, local_frame, mount_segments, solid_mask,
+)
+from ap_pkg_matfit.domain.rig import RigMesh
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, to_jsonable
 from ap_pkg_matfit.domain.mesh import CheckResult, MeshResult
 from ap_pkg_matfit.domain.specimens import CaseSpec
@@ -96,24 +104,140 @@ def compression_recipe_hash(package_hash: str, jig: CompressionJig) -> str:
                          "friction": (j.friction_static, j.friction_dynamic, j.friction_decay)})
 
 
+MeshLoader = Callable[[PackageSpec], RigMesh]          # 가져온 PKG → 원본 메쉬(`package_import.package_mesh_loader`)
+
+
 @lru_cache(maxsize=64)
 def _mesh_fingerprint(spec: CompressionSpecimen, jig: CompressionJig) -> str:
     """지금 프로그램이 만드는 메쉬의 지문(한 번에 0.1 ~ 0.3 s라 기억해 둔다)."""
     return mesh_assembly(build_assembly(spec, jig)).fingerprint()
 
 
-def _specimen(recipe: CompressionRecipe) -> CompressionSpecimen:
+_IMPORTED_PRINTS: dict[tuple[str, CompressionJig], str] = {}     # (가져온 PKG 형상 해시, 지그) → 메쉬 지문
+
+
+def _imported_fingerprint(package: PackageSpec, jig: CompressionJig, mesh_of: MeshLoader) -> str:
+    """가져온 모델 + 평판 메쉬의 지문. 형상 해시(원본 sha·연결·장착면·배치·치수)와 지그가 같으면 메쉬가 같아 기억해 둔다."""
+    key = (package_geometry_hash(package), jig)
+    hit = _IMPORTED_PRINTS.get(key)
+    if hit is None:
+        asm, solid = assembly_of(package, jig, mesh_of)
+        assert solid is not None
+        hit = mesh_imported(asm, solid).fingerprint()
+        if len(_IMPORTED_PRINTS) >= 64:
+            _IMPORTED_PRINTS.clear()
+        _IMPORTED_PRINTS[key] = hit
+    return hit
+
+
+def _specimen(recipe: CompressionRecipe) -> CompressionSpecimen | None:
+    """확정본의 압축 시편(가져온 모델이면 None). 둘 다 없으면 HASH_MISMATCH."""
     spec = recipe.package.compression
-    if spec is None:
+    if spec is None and not (is_imported(recipe.package) and recipe.package.imported is not None):
         raise MatfitError(ErrorCode.HASH_MISMATCH, f"시험 레시피 {recipe.recipe_id}에 압축 시편 정보가 없습니다. "
                                                    "[시험 레시피 확정]을 다시 하세요")
     return spec
 
 
+# ---------------------------------------------------------------- 가져온 상세 모델(C4)
+
+def imported_model(package: PackageSpec, min_edge_mm: float = 0.0) -> ImportedModel:
+    """가져온 PKG → 압축 배치 값(파트별 요소 수·부피·연결 재료, keep 파트 원본 탄성계수 — 없으면 가져오기의 대리 값)."""
+    imp = package.imported
+    if not is_imported(package) or imp is None:
+        raise invalid(f"{package.package_id}: 가져온 상세 모델이 아닙니다", "package_id")
+    links = {lk.pid: lk for lk in imp.links}
+    parts = []
+    for p in imp.parts:
+        lk = links.get(p.pid)
+        linked = lk is not None and lk.mode == "link"
+        parts.append(ModelPart(int(p.pid), p.name, int(p.n_elements), float(p.volume_mm3),
+                               lk.material if linked and lk is not None else "",
+                               0.0 if linked else float(p.keep_e or DEFAULT_KEEP_E), int(p.mid)))
+    return ImportedModel(package.package_id, imp.source_name, imp.source_sha256, str(imp.mount), tuple(parts),
+                         float(min_edge_mm))
+
+
+def imported_solid(mesh0: RigMesh, package: PackageSpec) -> ImportedSolid:
+    """원본 메쉬 → 국소 좌표 고체(장착면 z = 0·위 +z, 바깥 상자 가운데 x = y = 0, 원본 ID 오름차순). 배치 치수가 PKG와 다르면
+    (원본을 바꿔 다시 가져와야 함) INVALID_INPUT, 장착면에 세그먼트가 없으면 가져오기와 같은 INVALID_INPUT."""
+    imp = package.imported
+    assert imp is not None
+    frame = local_frame(mesh0, imp.mount, imp.placement)
+    for name, got, want in (("length_mm", frame.length_mm, package.length_mm),
+                            ("width_mm", frame.width_mm, package.width_mm),
+                            ("height_mm", frame.height_mm, imp.height_mm)):
+        if abs(float(got) - float(want)) > 1e-9 * max(1.0, abs(float(want))):
+            raise invalid(f"가져온 모델 {package.package_id}의 {name}({float(want):.9g})가 원본 메쉬 배치 결과"
+                          f"({float(got):.9g})와 다릅니다 — PKG 쪽에서 다시 가져오세요", "package.imported")
+    ranks = imported_ranks(mesh0)
+    order = np.argsort(mesh0.node_ids, kind="stable")
+    rows = order[np.searchsorted(mesh0.node_ids[order], ranks.node_ids)]
+    local = frame.apply(mesh0.nodes[rows])
+    mid = (local[:, :2].min(axis=0) + local[:, :2].max(axis=0)) / 2.0
+    local[:, 0] -= mid[0]
+    local[:, 1] -= mid[1]
+    sel = np.flatnonzero(solid_mask(mesh0))
+    sel = sel[np.argsort(mesh0.element_ids[sel], kind="stable")]
+    elements = np.searchsorted(ranks.node_ids, mesh0.conn[sel][:, :8]).astype(np.int64)
+    part_index = np.searchsorted(ranks.pids, mesh0.element_part_ids[sel]).astype(np.int64)
+    links = {lk.pid: lk for lk in imp.links}
+    names = {p.pid: p.name for p in imp.parts}
+    mids = {p.pid: p.mid for p in imp.parts}
+    parts = []
+    for pid in ranks.pids.tolist():
+        lk = links.get(int(pid))
+        mat = lk.material if lk is not None and lk.mode == "link" else f"keep:{mids.get(int(pid), 0)}"
+        parts.append((names.get(int(pid)) or f"part_{pid}", mat))
+    faces, _fpid = boundary_faces(mesh0)
+    segs, _area = mount_segments(mesh0, imp.mount, imp.mount_tol_mm)
+    return ImportedSolid(local, elements, part_index, tuple(parts),
+                         np.searchsorted(ranks.node_ids, faces).astype(np.int64),
+                         np.searchsorted(ranks.node_ids, segs).astype(np.int64),
+                         float(imp.mount_tol_mm) or auto_tol(mesh0))
+
+
+def assembly_of(package: PackageSpec, jig: CompressionJig,
+                mesh_of: MeshLoader | None = None) -> tuple[CompressionAssembly, ImportedSolid | None]:
+    """대상 → (조립, 가져온 모델의 국소 고체 또는 None). 압축 시편은 `build_assembly`. 가져온 모델은 원본 메쉬를 읽기 전에 요소 수
+    한도를 본 뒤(`imported_assembly`), `mesh_of`가 있으면 원본 메쉬를 읽어 고체와 가장 짧은 요소 변을 채운다."""
+    if is_compression(package) and package.compression is not None:
+        return build_assembly(package.compression, jig), None
+    if not (is_imported(package) and package.imported is not None):
+        raise invalid(f"{package.package_id}: {_unfit_reason(package) or '압축 시험 대상이 아닙니다'}", "package_id")
+    model = imported_model(package)
+    asm = imported_assembly(model, (float(package.length_mm), float(package.width_mm)),
+                            float(package.imported.height_mm), jig)
+    if mesh_of is None:
+        return asm, None
+    solid = imported_solid(mesh_of(package), package)
+    return replace(asm, imported=replace(model, min_edge_mm=min_edge(solid.nodes, solid.elements))), solid
+
+
+def mesh_of_assembly(asm: CompressionAssembly, solid: ImportedSolid | None) -> MeshResult:
+    """조립 → 메쉬(가져온 모델은 국소 고체가 있어야 한다)."""
+    if asm.imported is None:
+        return mesh_assembly(asm)
+    if solid is None:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "가져온 모델의 원본 메쉬를 읽지 않았습니다")
+    return mesh_imported(asm, solid)
+
+
+def _loader(files: ProjectFiles) -> MeshLoader:
+    from .package_import import package_mesh_loader       # 늦은 import: package_import가 project_service를 import한다
+    return package_mesh_loader(files)
+
+
+def _target_warnings(package: PackageSpec, asm: CompressionAssembly) -> tuple[Issue, ...]:
+    """대상의 경고: 압축 시편이면 치수 경고, 그다음 조립 경고(마찰·요소 수·요소 크기)."""
+    spec = package.compression if is_compression(package) else None
+    return (*(specimen_warnings(spec, "package.compression") if spec is not None else ()), *assembly_warnings(asm))
+
+
 def load_compression_recipe(files: ProjectFiles, recipe_id: str, recipe_hash: str) -> CompressionRecipe:
     """확정본 판독과 검사. 없음 → NOT_FOUND, 내용·식별값 불일치 → HASH_MISMATCH."""
     r = COMPRESSION_FOLDER.read_recipe(files, recipe_id, recipe_hash, CompressionRecipe)
-    _specimen(r)
+    _specimen(r)                    # 압축 시편이나 가져온 모델 정보가 있어야 한다
     again = compression_recipe_hash(r.package_geometry_hash, r.jig)
     if again != recipe_hash or r.recipe_hash != recipe_hash or r.recipe_id != recipe_id:
         raise MatfitError(ErrorCode.HASH_MISMATCH, f"시험 레시피 {recipe_id}가 확정 당시와 다릅니다. 바깥에서 고쳤다면 "
@@ -122,13 +246,17 @@ def load_compression_recipe(files: ProjectFiles, recipe_id: str, recipe_hash: st
     return r
 
 
-def changed_reason(recipe: CompressionRecipe, package: PackageSpec | None, jig: CompressionJig) -> str | None:
-    """확정본이 지금 시편·지그 값과 맞지 않는 사유(맞으면 None): 시편 → 마찰·요소 크기 → 메쉬."""
+def changed_reason(recipe: CompressionRecipe, package: PackageSpec | None, jig: CompressionJig,
+                   mesh_of: MeshLoader | None = None) -> str | None:
+    """확정본이 지금 시편·지그 값과 맞지 않는 사유(맞으면 None): 시편 → 마찰·요소 크기 → 메쉬. 가져온 모델의 메쉬는 원본 메쉬가
+    있어야 견주므로 `mesh_of`가 없으면 보지 않는다(원본 sha는 형상 해시가 본다)."""
     pid = recipe.package.package_id
     if package is None:
         return f"시편 {pid}가 프로젝트에 없습니다"
     now = package_geometry_hash(package)
     if now != recipe.package_geometry_hash:
+        if is_imported(package):
+            return f"가져온 모델 {pid}의 원본·재료 연결·장착면이 확정 때와 다릅니다"
         return f"시편 {pid}의 모양·치수나 재료 이름이 확정 때와 다릅니다"
     try:
         same = compression_recipe_hash(now, jig) == recipe.recipe_hash
@@ -136,7 +264,14 @@ def changed_reason(recipe: CompressionRecipe, package: PackageSpec | None, jig: 
         same = False
     if not same:
         return f"시험 레시피 {recipe.method_id}의 평판 마찰·요소 크기 값이 확정 때와 다릅니다"
-    if _mesh_fingerprint(_specimen(recipe), recipe.jig) != recipe.mesh_fingerprint:
+    spec = _specimen(recipe)
+    if spec is not None:
+        now_print = _mesh_fingerprint(spec, recipe.jig)
+    elif mesh_of is not None:
+        now_print = _imported_fingerprint(recipe.package, recipe.jig, mesh_of)
+    else:
+        return None
+    if now_print != recipe.mesh_fingerprint:
         return "이 프로그램이 만드는 메쉬가 확정 때와 다릅니다"
     return None
 
@@ -146,6 +281,8 @@ def _unfit_reason(package: PackageSpec) -> str | None:
     issue = package_test_issue(package, COMPRESSION_STATIC.test_id)
     if issue is not None:
         return issue.message
+    if is_imported(package):
+        return "가져온 모델 정보가 없습니다 — PKG 쪽에서 다시 가져오세요" if package.imported is None else None
     return "압축 시편의 모양·치수와 재료가 없습니다" if package.compression is None else None
 
 
@@ -206,7 +343,7 @@ class CompressionRecipeLink(RecipeLink):
             jig = COMPRESSION_FOLDER.read_method(env.files, recipe.method_id, CompressionMethod).jig
         except MatfitError:
             jig = recipe.jig
-        return changed_reason(recipe, env.project.package(recipe.package.package_id), jig)
+        return changed_reason(recipe, env.project.package(recipe.package.package_id), jig, _loader(env.files))
 
     def stale(self, env: LinkEnv) -> dict[str, str]:
         out: dict[str, str] = {}
@@ -234,14 +371,14 @@ class CompressionRecipeLink(RecipeLink):
         try:
             r = self.load(scope.env.files, *pair)
             why = self._changed(scope.env, r)
-            asm = build_assembly(_specimen(r), r.jig) if why is None else None
+            asm = assembly_of(r.package, r.jig, _loader(scope.env.files))[0] if why is None else None
         except MatfitError as e:
             scope.bad(rpath, f"케이스 {case.case_id}: 확정한 시험 레시피를 쓸 수 없습니다: {e.message}", e.code)
             return None
         if why is not None or asm is None:
             scope.bad(rpath, f"케이스 {case.case_id}: {why} — 압축 탭에서 [시험 레시피 확정]을 다시 하세요")
             return r
-        for i in (*specimen_warnings(_specimen(r), "package.compression"), *assembly_warnings(asm)):
+        for i in _target_warnings(r.package, asm):
             if i.severity == "warning":
                 scope.warn(f"{rpath}.{i.path}", f"케이스 {case.case_id}: {i.message}")
         self._check_load(scope, case, r, asm)
@@ -280,8 +417,11 @@ class CompressionRecipeLink(RecipeLink):
                             "package": recipe.package})
 
         def make() -> tuple[Geometry, MeshResult, str]:
-            asm = build_assembly(_specimen(recipe), recipe.jig)
-            mesh = mesh_assembly(asm)
+            mesh_of = builder.package_mesh if is_imported(recipe.package) else None
+            if is_imported(recipe.package) and mesh_of is None:
+                raise MatfitError(ErrorCode.INVALID_INPUT, "가져온 모델의 원본 메쉬를 읽을 수 없습니다(로더가 연결되지 않음)")
+            asm, solid = assembly_of(recipe.package, recipe.jig, mesh_of)
+            mesh = mesh_of_assembly(asm, solid)
             if not mesh.ok:
                 raise mesh_invalid(mesh)
             if mesh.fingerprint() != recipe.mesh_fingerprint:
@@ -351,7 +491,8 @@ class CompressionRecipeService(MethodStore[CompressionMethod, CompressionRecipe]
         return jig_errors(method.jig)
 
     def _matcher(self, method: CompressionMethod, package: PackageSpec) -> Callable[[CompressionRecipe], str | None]:
-        return lambda recipe: changed_reason(recipe, package, method.jig)
+        mesh_of = _loader(self._files)
+        return lambda recipe: changed_reason(recipe, package, method.jig, mesh_of)
 
     def method_issues(self, method_id: str) -> tuple[Issue, ...]:
         """방법 검사(쓰기 없음): 마찰·요소 크기 값, 그다음 대상 시편마다 치수와 요소 크기의 관계."""
@@ -362,31 +503,28 @@ class CompressionRecipeService(MethodStore[CompressionMethod, CompressionRecipe]
         """시편 치수와 지그의 관계(요소 수 한도 오류, 시편·조립 경고). 시편과 무관한 지그 값은 방법 검사가 한 번 알린다."""
         p = package.package_id
         unfit = _unfit_reason(package)
-        if unfit is not None or package.compression is None:
+        if unfit is not None:
             return (Issue(ErrorCode.INVALID_INPUT, f"applies_to.{p}", f"{p}: {unfit}"),)
         own = set(jig_issues(method.jig))
         if any(i.severity == "error" for i in own):
             return ()
-        spec = package.compression
         try:
-            found: Sequence[Issue] = (*specimen_warnings(spec, "package.compression"),
-                                      *assembly_warnings(build_assembly(spec, cleaned_jig(method.jig))))
+            found: Sequence[Issue] = _target_warnings(package, assembly_of(package, cleaned_jig(method.jig))[0])
         except MatfitError as e:
             found = e.issues
         return tuple(replace(i, path=f"applies_to.{p}.{i.path}", message=f"시편 {p}: {i.message}")
                      for i in found if i not in own)
 
     def generate(self, method: CompressionMethod, package: PackageSpec) -> CompressionPreview:
-        """저장하지 않은 방법 × 시편의 형상·메쉬·검사(쓰기 없음). 값이 틀렸거나 이 시험에 쓸 수 없는 대상이면 INVALID_INPUT,
-        메쉬 검사 실패는 `ok=False`."""
+        """저장하지 않은 방법 × 시편(또는 가져온 모델)의 형상·메쉬·검사(쓰기 없음). 값이 틀렸거나 이 시험에 쓸 수 없는 대상, 요소
+        수 한도를 넘음(가져온 모델은 원본 메쉬를 읽기 전에 센다)이면 INVALID_INPUT, 메쉬 검사 실패는 `ok=False`."""
         unfit = _unfit_reason(package)
-        if unfit is not None or package.compression is None:
+        if unfit is not None:
             raise invalid(f"{package.package_id}: {unfit}", "package_id")
-        build_assembly(package.compression, method.jig)             # 넣은 값 그대로 검사한 뒤 정리한 값으로 만든다
-        asm = build_assembly(package.compression, cleaned_jig(method.jig))
-        mesh = mesh_assembly(asm)
-        warnings = tuple(i for i in (*specimen_warnings(package.compression, "package.compression"),
-                                     *assembly_warnings(asm)) if i.severity == "warning")
+        assembly_of(package, method.jig)                            # 넣은 값 그대로 검사한 뒤 정리한 값으로 만든다
+        asm, solid = assembly_of(package, cleaned_jig(method.jig), _loader(self._files))
+        mesh = mesh_of_assembly(asm, solid)
+        warnings = tuple(i for i in _target_warnings(package, asm) if i.severity == "warning")
         return CompressionPreview(package, asm, mesh, mesh.checks, warnings, bool(mesh.ok))
 
     def generate_combo(self, method_id: str, package_id: str) -> CompressionPreview:
@@ -430,5 +568,6 @@ class CompressionRecipeService(MethodStore[CompressionMethod, CompressionRecipe]
 
 
 __all__ = ["COMPRESSION_FOLDER", "COMPRESSION_LINK", "CompressionMethod", "CompressionPreview", "CompressionRecipe",
-           "CompressionRecipeLink", "CompressionRecipeService", "case_load", "changed_reason", "cleaned_jig",
-           "compression_geometry", "compression_recipe_hash", "load_compression_recipe", "load_kind", "method_path"]
+           "CompressionRecipeLink", "CompressionRecipeService", "MeshLoader", "assembly_of", "case_load", "changed_reason",
+           "cleaned_jig", "compression_geometry", "compression_recipe_hash", "imported_model", "imported_solid",
+           "load_compression_recipe", "load_kind", "mesh_of_assembly", "method_path"]

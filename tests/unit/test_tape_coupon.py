@@ -146,12 +146,15 @@ def test_arm_defaults_are_the_aluminum_used_by_the_impact_fixture():
 # ---------------------------------------------------------------- 시험과 시편의 짝
 
 def test_which_tests_accept_which_package():
-    """PKG를 쓰는 모든 시험 × 네 종류. 가져온 모델의 문구는 글자까지 그대로다(테이프 시험은 `test_tape_static_kind`)."""
+    """PKG를 쓰는 모든 시험 × 네 종류. 가져온 모델의 문구는 글자까지 그대로다(테이프 시험은 `test_tape_static_kind`).
+    가져온 모델은 CHIT와 압축 두 방식이 받는다(단계 29 C4, 계약 stage29-compression §8)."""
     assert IMPORTED_UNSUPPORTED_MSG == (
-        "가져온 패키지(kind=imported)는 impact.chit@1에서만 지원한다(v1). 굽힘·소형 충격은 지지·압자 접촉면과 스팬 검사가 "
-        "정의되지 않았다 — 적층 패키지를 쓰거나 CHIT 시험으로 비교하라")
-    tests = [t for t in TEST_KINDS.ids() if t not in TAPE_TESTS and t not in COMPRESSION_TESTS]   # 압축은 압축 시편만(C1 짝 표)
-    assert len(tests) >= 4 and IMPORTED_TESTS == ("impact.chit@1",)
+        "가져온 상세 모델은 CHIT 충격과 압축 시험(준정적·충격)에서 씁니다 — 굽힘·소형 충격에는 파라미터 적층 PKG를 "
+        "쓰세요(지지·압자가 닿는 면과 스팬을 정할 수 없습니다)")
+    assert IMPORTED_TESTS == ("impact.chit@1", *COMPRESSION_TESTS)
+    assert [package_test_issue(IMPORTED, t) for t in COMPRESSION_TESTS] == [None, None]
+    tests = [t for t in TEST_KINDS.ids() if t not in TAPE_TESTS and t not in COMPRESSION_TESTS]   # 압축은 적층 PKG를 받지 않는다(C1 짝 표)
+    assert len(tests) >= 4
     tape = tape_package("dcb", DCB)
     for test_id in tests:
         got = {p.package_id: package_test_issue(p, test_id) for p in (LAYERED, BLOCKED, IMPORTED, tape)}

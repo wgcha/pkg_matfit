@@ -1,0 +1,220 @@
+"""가져온 상세 모델(.k)을 압축 시편으로 쓸 때의 배치·평판·접촉 면·Mock 등가(단계 29 C4, 계약 stage29-compression §8·§7 끝·§14).
+
+장착면이 아래 평판 윗면(z = 0)에 닿고, 위 평판은 모델 맨 위(z = 높이)에 간극 0으로 놓인다. 평판 한 변은 국소 바깥 상자 큰 쪽의
+PLATEN_SCALE배, 시편 쪽 접촉 면은 원본 바깥 면 전체다. 원본 요소의 절점 순서·파트 연결은 바꾸지 않는다. Mock은 같은 부피·높이의
+원기둥으로 보고 탄성계수는 부피 가중 평균, 항복 응력·접선계수는 부피가 가장 큰 연결 재료의 값을 쓴다.
+
+모델은 합성 예시(tests/fixtures/package_models.py "a", 가상 치수), 재료 값은 교과서 예시값이다."""
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import math
+
+import numpy as np
+import pytest
+
+from ap_pkg_matfit.application.compression_recipes import assembly_of, imported_model, imported_solid, mesh_of_assembly
+from ap_pkg_matfit.application.package_import import derive_spec
+from ap_pkg_matfit.domain import package_import as pi
+from ap_pkg_matfit.domain.compression_case import check_laws, curve_of, imported_law, law_of, load_of
+from ap_pkg_matfit.domain.compression_mesh import (
+    IMPORTED_CHECK_NAMES, IMPORTED_PART_BASE, PART_IDS, SEG_PLATEN_BOTTOM, SEG_PLATEN_TOP, SEG_SPECIMEN_SKIN, min_edge,
+)
+from ap_pkg_matfit.domain.compression_spec import (
+    MAX_ELEMENTS, PLATEN_SCALE, CompressionAssembly, CompressionJig, CompressionMeshSpec, build_assembly,
+    equivalent_specimen, estimate_elements, imported_assembly, platen_divisions,
+)
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.hashing import to_jsonable
+from ap_pkg_matfit.domain.rig import RigMesh
+from ap_pkg_matfit.infrastructure.solvers.lsdyna.package_reader import read_package
+from tests.fixtures.package_models import synthetic_package_bytes
+
+LINKS = {31: "die", 32: "emc"}                    # 나머지 파트는 원본 재료 카드 그대로(keep)
+# 교과서 예시값(규소·에폭시 몰드). 필드 이름은 재료 카드 필드(`plastic_erosion.resolve`)
+MATERIALS = {"die": {"ro": 2.33e-9, "pr": 0.28, "e": 1.3e5},
+             "emc": {"ro": 2.0e-9, "pr": 0.3, "e": 2.0e4, "sigy": 120.0, "etan": 500.0}}
+JIG = CompressionJig()
+
+
+def _spec(data: bytes, mesh: RigMesh, model, mount: str = "-z"):  # noqa: ANN001, ANN202
+    parts = pi.imported_parts(model, mesh)
+    links = tuple(pi.PartLink(p.pid, "link", LINKS[p.pid]) if p.pid in LINKS else pi.PartLink(p.pid, "keep", "")
+                  for p in parts)
+    imp = pi.ImportedPackage("synthetic_a.k", hashlib.sha256(data).hexdigest(), parts, links, mount, mount)
+    return derive_spec("pkg_imp", imp, mesh)
+
+
+@pytest.fixture(scope="module")
+def src():  # noqa: ANN201
+    data = synthetic_package_bytes("a")
+    read = read_package(data, "synthetic_a.k")
+    return data, read.mesh, read.model
+
+
+@pytest.fixture(scope="module")
+def built(src):  # noqa: ANN001, ANN201
+    data, mesh0, model = src
+    pkg = _spec(data, mesh0, model)
+    asm, solid = assembly_of(pkg, JIG, lambda _p: mesh0)
+    return pkg, mesh0, asm, solid, mesh_of_assembly(asm, solid)
+
+
+def _seg(mesh, set_id: int) -> np.ndarray:  # noqa: ANN001
+    return next(s.segments for s in mesh.segment_sets if s.set_id == set_id)
+
+
+# ---------------------------------------------------------------- 배치
+
+def test_mount_face_sits_on_the_bottom_platen_and_the_top_platen_on_the_model_top(built):
+    pkg, _mesh0, asm, solid, mesh = built
+    n = len(solid.nodes)
+    model_z = mesh.nodes[:n, 2]
+    assert asm.specimen is None and asm.imported is not None
+    assert asm.height_mm == pkg.imported.height_mm
+    assert float(model_z.min()) == 0.0 and float(model_z.max()) == pytest.approx(asm.height_mm, rel=1e-12)
+    mount_z = mesh.nodes[np.asarray(solid.mount).ravel(), 2]
+    assert len(solid.mount) == 9 and np.all(np.abs(mount_z) <= solid.mount_tol_mm)    # 솔더볼 9개의 아랫면
+    assert np.all(mesh.nodes[_seg(mesh, SEG_PLATEN_BOTTOM) - 1, 2] == 0.0)
+    assert np.allclose(mesh.nodes[_seg(mesh, SEG_PLATEN_TOP) - 1, 2], asm.height_mm, rtol=0, atol=1e-12)
+    xy = mesh.nodes[:n, :2]
+    assert np.allclose((xy.min(axis=0) + xy.max(axis=0)) / 2.0, 0.0, atol=1e-12)        # 바깥 상자 가운데 = 평판 가운데
+    assert [c.name for c in mesh.checks] == list(IMPORTED_CHECK_NAMES) and all(c.passed for c in mesh.checks)
+    gap = next(c for c in mesh.checks if c.name == "platen_gap")
+    assert gap.value == pytest.approx(0.0, abs=1e-12)
+
+
+def test_platen_size_comes_from_the_model_outline(built):
+    pkg, _mesh0, asm, solid, mesh = built
+    assert asm.footprint_mm == (pkg.length_mm, pkg.width_mm)
+    assert asm.platen_mm == pytest.approx(PLATEN_SCALE * max(pkg.length_mm, pkg.width_mm), rel=1e-12)
+    assert asm.platen_thickness_mm == max(1.0, 2.0 * JIG.mesh.size_mm)
+    for name in ("platen_bottom", "platen_top"):
+        nodes = np.unique(mesh.elements[mesh.element_part_ids == PART_IDS[name]] - 1)
+        xy = mesh.nodes[nodes, :2]
+        assert np.allclose(xy.min(axis=0), -asm.platen_mm / 2.0) and np.allclose(xy.max(axis=0), asm.platen_mm / 2.0)
+    assert mesh.quality.n_elements == len(solid.elements) + 2 * platen_divisions(asm) ** 2 == estimate_elements(asm)
+
+
+def test_contact_face_is_the_whole_outer_skin_of_the_original(built):
+    _pkg, mesh0, _asm, solid, mesh = built
+    faces, _fpid = pi.boundary_faces(mesh0)
+    ranks = pi.imported_ranks(mesh0)
+    skin = _seg(mesh, SEG_SPECIMEN_SKIN)
+    assert len(skin) == len(faces) > 0
+    assert np.array_equal(ranks.node_ids[skin - 1], faces)                  # 같은 면, 같은 절점 순서(바깥 법선)
+    assert int(skin.max()) <= len(solid.nodes)                              # 평판 절점은 들지 않는다
+
+
+def test_original_elements_and_parts_are_kept_as_they_are(built):
+    _pkg, mesh0, _asm, solid, mesh = built
+    ranks = pi.imported_ranks(mesh0)
+    m = len(solid.elements)
+    sel = np.flatnonzero(pi.solid_mask(mesh0))
+    sel = sel[np.argsort(mesh0.element_ids[sel], kind="stable")]
+    assert np.array_equal(ranks.node_ids[mesh.elements[:m] - 1], mesh0.conn[sel][:, :8])    # 절점 순서 그대로
+    assert np.array_equal(mesh.element_part_ids[:m], IMPORTED_PART_BASE + np.searchsorted(ranks.pids, mesh0.element_part_ids[sel]))
+    parts = {p.part_id: (p.name, p.material) for p in mesh.parts if p.role == "layer"}
+    by_pid = dict(zip(ranks.pids.tolist(), range(len(ranks.pids))))
+    assert parts[IMPORTED_PART_BASE + by_pid[31]] == ("AP_DIE", "die")
+    assert parts[IMPORTED_PART_BASE + by_pid[32]][1] == "emc"
+    assert parts[IMPORTED_PART_BASE + by_pid[61]][1].startswith("keep:")    # 원본 재료 카드
+    assert min_edge(solid.nodes, solid.elements) == pytest.approx(_built_min_edge(built), rel=1e-12)
+
+
+def _built_min_edge(built) -> float:  # noqa: ANN001
+    return float(built[2].imported.min_edge_mm)
+
+
+def test_missing_mount_face_keeps_the_import_message(src):
+    """장착면 쪽 가장 낮은 점이 기울어진 면에만 있으면(평평한 아랫면 없음) 가져오기와 같은 글로 막는다."""
+    data, mesh0, model = src
+    nodes = np.array(mesh0.nodes)
+    low = int(np.argmin(nodes[:, 2]))
+    nodes[low, 2] -= 0.05
+    bent = RigMesh(mesh0.node_ids, nodes, mesh0.element_ids, mesh0.element_part_ids, mesh0.conn, mesh0.kinds)
+    pkg = _spec(data, bent, model)
+    with pytest.raises(MatfitError) as e:
+        imported_solid(bent, pkg)
+    assert e.value.code == ErrorCode.INVALID_INPUT and "장착면 -z에 외부 면 세그먼트가 없다" in e.value.message
+    assert [i.path for i in e.value.issues] == ["package.imported.mount"]
+
+
+# ---------------------------------------------------------------- 요소 수 한도(메쉬를 읽기 전에)
+
+def test_too_many_elements_is_refused_before_reading_the_mesh(built):
+    pkg = built[0]
+    model = imported_model(pkg)
+    big = dataclasses.replace(model, parts=(dataclasses.replace(model.parts[0], n_elements=MAX_ELEMENTS + 1),
+                                            *model.parts[1:]))
+    with pytest.raises(MatfitError) as e:
+        imported_assembly(big, (pkg.length_mm, pkg.width_mm), pkg.imported.height_mm, JIG)
+    assert [i.path for i in e.value.issues] == ["package.imported"]
+    assert "가져온 모델의 요소가 약" in e.value.message and "요소가 더 적은 모델을 가져오세요" in e.value.message
+    rest = model.n_elements - model.parts[0].n_elements
+    near = dataclasses.replace(model, parts=(dataclasses.replace(model.parts[0], n_elements=MAX_ELEMENTS - 100 - rest),
+                                             *model.parts[1:]))
+    with pytest.raises(MatfitError) as e:                                   # 원본은 한도 안, 평판까지 더하면 넘음
+        imported_assembly(near, (pkg.length_mm, pkg.width_mm), pkg.imported.height_mm, JIG)
+    assert [i.path for i in e.value.issues] == ["jig.mesh.size_mm"] and "요소 크기(0.5 mm)를 키우세요" in e.value.message
+    ok = imported_assembly(near, (pkg.length_mm, pkg.width_mm), pkg.imported.height_mm,
+                           CompressionJig(mesh=CompressionMeshSpec(5.0)))
+    assert estimate_elements(ok) <= MAX_ELEMENTS
+
+    def never(_p):  # noqa: ANN001, ANN202
+        raise AssertionError("요소 수 한도를 넘으면 원본 메쉬를 읽지 않는다")
+
+    over = dataclasses.replace(pkg, imported=dataclasses.replace(pkg.imported, parts=(
+        dataclasses.replace(pkg.imported.parts[0], n_elements=MAX_ELEMENTS + 1), *pkg.imported.parts[1:])))
+    with pytest.raises(MatfitError) as e:
+        assembly_of(over, JIG, never)
+    assert [i.path for i in e.value.issues] == ["package.imported"]
+
+
+# ---------------------------------------------------------------- Mock 등가(계약 §7 끝)
+
+def test_mock_sees_a_cylinder_of_the_same_volume_and_height(built):
+    _pkg, _mesh0, asm, _solid, _mesh = built
+    model = asm.imported
+    eq = equivalent_specimen(asm)
+    assert (eq.shape, eq.height_mm, eq.material) == ("cylinder", asm.height_mm, "emc")
+    assert math.pi * eq.diameter_mm ** 2 / 4.0 * eq.height_mm == pytest.approx(model.volume_mm3, rel=1e-12)
+    vols = {}
+    for p in model.parts:
+        vols[p.material] = vols.get(p.material, 0.0) + p.volume_mm3
+    assert model.dominant_material() == "emc" and vols["emc"] > vols["die"]
+
+
+def test_mock_material_is_volume_weighted_e_and_the_largest_link_material(built):
+    _pkg, _mesh0, asm, _solid, _mesh = built
+    model = asm.imported
+    law = imported_law(model, MATERIALS)
+    e = sum(p.volume_mm3 * (MATERIALS[p.material]["e"] if p.material else p.keep_e) for p in model.parts)
+    assert law.e_mpa == pytest.approx(e / model.volume_mm3, rel=1e-12)
+    main = law_of(MATERIALS["emc"])
+    assert dataclasses.replace(law, e_mpa=main.e_mpa) == main               # σy·Et·ρ·ν = 부피가 가장 큰 연결 재료
+    load = load_of(100.0, 0.05 / 100.0)
+    cyl = build_assembly(equivalent_specimen(asm), asm.jig)
+    for got, want in zip(curve_of(asm, law, load), curve_of(cyl, law, load)):
+        assert np.array_equal(got, want)                                    # 같은 부피·높이 원기둥의 곡선 그대로
+
+
+def test_mock_material_errors_name_the_material(built):
+    model = built[2].imported
+    with pytest.raises(MatfitError) as e:
+        imported_law(model, {"die": MATERIALS["die"], "emc": {k: v for k, v in MATERIALS["emc"].items() if k != "sigy"}})
+    assert "가져온 모델에서 부피가 가장 큰 재료 emc" in e.value.message and "항복 응력" in e.value.message
+    with pytest.raises(MatfitError) as e:
+        imported_law(model, {"die": {"ro": 2.33e-9, "pr": 0.28}, "emc": MATERIALS["emc"]})
+    assert "가져온 모델의 재료 die에 탄성계수 값이 없습니다" in e.value.message
+    check_laws(built[2], MATERIALS)                                         # 소성 값이 있는 연결 재료만 본다(die는 탄성)
+
+
+def test_shape_specimen_payload_has_no_imported_key(built):
+    """원기둥·직육면체·원뿔대 조립의 저장·payload 바이트는 C4 전과 같다(새 칸은 기본값이면 빠진다)."""
+    from tests.fixtures.compression import SPECIMENS
+    for spec in SPECIMENS.values():
+        assert "imported" not in to_jsonable(build_assembly(spec, JIG))
+    assert "imported" in to_jsonable(built[2])
+    assert isinstance(built[2], CompressionAssembly)

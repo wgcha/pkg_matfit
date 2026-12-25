@@ -1,5 +1,6 @@
 """압축 시험의 시편(원기둥·직육면체·원뿔대)과 지그(위·아래 평판, 마찰·메쉬), 조립 형상, 검사(계약 stage29-compression §3·§4.1).
-IO 없음. `errors`·`friction`만 쓴다(geometry가 이 모듈을 import하므로 거꾸로는 쓰지 않는다).
+가져온 상세 모델(.k, §8 C4)을 시편으로 쓸 때의 배치 값(`ImportedModel`)도 여기 둔다(원본 메쉬·카드는 PKG 보관 폴더에 있다).
+IO 없음. `errors`·`friction`·`hashing`만 쓴다(geometry가 이 모듈을 import하므로 거꾸로는 쓰지 않는다).
 
 좌표(mm): 시편 아랫면 중심이 원점, z = 0 아랫면(아래 평판 윗면), z = H 윗면(위 평판 아랫면). 위 평판이 −z로 내려온다.
 프로젝트에는 `geometry.PackageSpec.compression`으로 저장한다(만들 때는 `geometry.compression_package`만 쓴다).
@@ -9,11 +10,12 @@ from __future__ import annotations
 import dataclasses
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from .errors import ErrorCode, Issue, MatfitError
 from .friction import friction_issues
+from .hashing import OMIT_DEFAULT
 
 CompressionShape = Literal["cylinder", "box", "frustum"]
 SHAPES: tuple[str, ...] = ("cylinder", "box", "frustum")
@@ -70,14 +72,56 @@ class CompressionJig:
 
 
 @dataclass(frozen=True, slots=True)
+class ModelPart:
+    """가져온 상세 모델의 고체 파트 하나: Mock 등가 원기둥·재료 평균(계약 §7 끝)과 덱의 재료 연결에 쓰는 값만."""
+    pid: int                           # 원본 PID
+    name: str
+    n_elements: int
+    volume_mm3: float
+    material: str = ""                 # 연결(link)한 재료 이름. 빈 글 = 원본 재료 카드를 그대로 씀(keep)
+    keep_e: float = 0.0                # keep 파트의 원본 탄성계수 MPa(원본 카드에 없으면 가져오기의 대리 값)
+    mid: int = 0                       # 원본 MID(keep 파트의 원본 재료 카드를 찾는다)
+
+
+@dataclass(frozen=True, slots=True)
+class ImportedModel:
+    """압축 시편으로 쓰는 가져온 상세 모델(.k, C4). 장착면(`mount`, 원본 좌표의 면)이 아래 평판에 닿고 위 평판은 모델 맨 위에
+    닿은 채 시작한다. 원본 메쉬·카드는 PKG 보관 폴더(`source_sha256`)에서 다시 읽는다."""
+    package_id: str
+    source_name: str
+    source_sha256: str
+    mount: str
+    parts: tuple[ModelPart, ...]       # 원본 PID 오름차순
+    min_edge_mm: float = 0.0           # 원본 메쉬의 가장 짧은 요소 변(계산 단계 수 어림, 0 = 아직 메쉬를 읽지 않음)
+
+    @property
+    def n_elements(self) -> int:
+        return sum(int(p.n_elements) for p in self.parts)
+
+    @property
+    def volume_mm3(self) -> float:
+        return float(sum(abs(float(p.volume_mm3)) for p in self.parts))
+
+    def dominant_material(self) -> str:
+        """연결 재료 중 부피가 가장 큰 재료(같으면 이름 순서 앞). 연결 파트가 없으면 빈 글."""
+        vol: dict[str, float] = {}
+        for p in self.parts:
+            if p.material:
+                vol[p.material] = vol.get(p.material, 0.0) + abs(float(p.volume_mm3))
+        return max(sorted(vol), key=lambda m: vol[m]) if vol else ""
+
+
+@dataclass(frozen=True, slots=True)
 class CompressionAssembly:
-    """검사를 통과한 시편 + 지그 배치. `specimen`이 None이면 가져온 모델(C4)이다."""
+    """검사를 통과한 시편 + 지그 배치. `specimen`이 None이면 가져온 모델(`imported`, C4)이다."""
     specimen: CompressionSpecimen | None
     jig: CompressionJig
     height_mm: float                   # 평판 사이 처음 거리 = 시편 높이
     footprint_mm: tuple[float, float]  # 시편 외곽 x·y(가져온 모델은 국소 좌표 bbox)
     platen_mm: float                   # 평판 한 변 = PLATEN_SCALE × max(footprint)
     platen_thickness_mm: float         # max(1.0, 2 × size_mm)
+    # 가져온 모델(C4). 원기둥·직육면체·원뿔대면 None이고 저장·payload에서 빠진다(C1~C3 바이트 그대로)
+    imported: ImportedModel | None = field(default=None, metadata={OMIT_DEFAULT: True})
 
     @property
     def platen_volume_mm3(self) -> float:
@@ -307,9 +351,12 @@ def platen_divisions(asm: CompressionAssembly) -> int:
 
 
 def estimate_elements(asm: CompressionAssembly) -> int:
-    """만들 메쉬의 요소 수(시편 + 두 평판). `compression_mesh.mesh_assembly`와 같은 분할식이라 정확하다."""
+    """만들 메쉬의 요소 수(시편 + 두 평판). `compression_mesh.mesh_assembly`와 같은 분할식이라 정확하다. 가져온 모델은 원본
+    요소 수(PKG에 적힌 파트별 수)에 평판 둘을 더한다(원본 메쉬를 읽지 않고 센다)."""
+    if asm.imported is not None:
+        return asm.imported.n_elements + 2 * platen_divisions(asm) ** 2
     if asm.specimen is None:
-        raise MatfitError(ErrorCode.INVALID_INPUT, "가져온 모델의 압축 메쉬는 아직 만들 수 없습니다")
+        raise MatfitError(ErrorCode.INVALID_INPUT, "압축 시편 정보가 없습니다")
     d = specimen_divisions(asm.specimen, asm.jig.mesh.size_mm)
     per_layer = d[0] * d[1] if asm.specimen.shape == "box" else d[0] * d[0] + 4 * d[0] * d[1]
     return per_layer * d[2] + 2 * platen_divisions(asm) ** 2
@@ -317,9 +364,18 @@ def estimate_elements(asm: CompressionAssembly) -> int:
 
 # ---------------------------------------------------------------- 조립
 
-def _platen(spec: CompressionSpecimen, jig: CompressionJig) -> tuple[float, float]:
-    fx, fy = footprint(spec)
-    return PLATEN_SCALE * max(fx, fy), max(1.0, 2.0 * float(jig.mesh.size_mm))
+def _platen(size: tuple[float, float], jig: CompressionJig) -> tuple[float, float]:
+    """(평판 한 변, 두께): 시편 외곽 큰 쪽 × PLATEN_SCALE, max(1, 2 × 요소 크기)."""
+    return PLATEN_SCALE * max(size), max(1.0, 2.0 * float(jig.mesh.size_mm))
+
+
+def _too_many(n: int, jig: CompressionJig, own: int = 0) -> Issue:
+    """요소 수 한도 오류. 가져온 모델 자체가 한도를 넘으면(`own`) 그 글, 아니면 평판 요소 크기를 키우라는 글."""
+    if own > MAX_ELEMENTS:
+        return _issue("package.imported", f"가져온 모델의 요소가 약 {own / 1e4:,.0f}만 개로 {MAX_ELEMENTS // 10_000}만 개를 "
+                                          "넘습니다 — 요소가 더 적은 모델을 가져오세요")
+    return _issue("jig.mesh.size_mm", f"요소가 약 {n / 1e4:,.0f}만 개로 {MAX_ELEMENTS // 10_000}만 개를 넘습니다 "
+                                      f"— 요소 크기({_show(jig.mesh.size_mm)} mm)를 키우세요")
 
 
 def build_assembly(spec: CompressionSpecimen, jig: CompressionJig) -> CompressionAssembly:
@@ -329,16 +385,50 @@ def build_assembly(spec: CompressionSpecimen, jig: CompressionJig) -> Compressio
     asm = None
     if not errors:
         spec = cleaned(spec)
-        platen, thick = _platen(spec, jig)
+        platen, thick = _platen(footprint(spec), jig)
         asm = CompressionAssembly(spec, jig, float(spec.height_mm), footprint(spec), platen, thick)
         n = estimate_elements(asm)
         if n > MAX_ELEMENTS:
-            errors.append(_issue("jig.mesh.size_mm", f"요소가 약 {n / 1e4:,.0f}만 개로 {MAX_ELEMENTS // 10_000}만 개를 넘습니다 "
-                                                     f"— 요소 크기({_show(jig.mesh.size_mm)} mm)를 키우세요"))
+            errors.append(_too_many(n, jig))
     if errors or asm is None:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"압축 시편·지그 값을 고쳐야 합니다: {errors[0].message}",
                           issues=tuple(errors))
     return asm
+
+
+def imported_assembly(model: ImportedModel, size: tuple[float, float], height_mm: float,
+                      jig: CompressionJig) -> CompressionAssembly:
+    """가져온 상세 모델의 배치(계약 §8): 장착면 = 아래 평판 위(z = 0), 위 평판 = 모델 맨 위(z = 높이, 간극 0), 평판 한 변 =
+    국소 바깥 상자(`size` = 가로·세로) 큰 쪽 × PLATEN_SCALE. 요소 크기는 평판에만 쓴다(원본 메쉬는 그대로). 지그 오류, 모델
+    값 오류, 요소 수(원본 + 평판) > MAX_ELEMENTS면 INVALID_INPUT(issues) — 원본 메쉬를 읽기 전에 센다."""
+    errors = list(jig_errors(jig))
+    lx, ly, h = (float(v) for v in (*size, height_mm))
+    if not (model.parts and all(_num(v) and v > 0 for v in (lx, ly, h, model.volume_mm3))):
+        errors.append(_issue("package.imported", "가져온 모델의 크기·부피를 읽을 수 없습니다 — PKG 쪽에서 다시 가져오세요"))
+    asm = None
+    if not errors:
+        platen, thick = _platen((lx, ly), jig)
+        asm = CompressionAssembly(None, jig, h, (lx, ly), platen, thick, imported=model)
+        n = estimate_elements(asm)
+        if n > MAX_ELEMENTS:
+            errors.append(_too_many(n, jig, model.n_elements))
+    if errors or asm is None:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"가져온 모델·지그 값을 고쳐야 합니다: {errors[0].message}",
+                          issues=tuple(errors))
+    return asm
+
+
+def equivalent_specimen(asm: CompressionAssembly) -> CompressionSpecimen:
+    """Mock 해석식·하중 검사가 쓰는 시편: 압축 시편은 그대로, 가져온 모델은 같은 부피·높이의 원기둥(계약 §7 끝, 재료 이름 =
+    부피가 가장 큰 연결 재료)."""
+    if asm.specimen is not None:
+        return asm.specimen
+    model = asm.imported
+    if model is None:
+        raise MatfitError(ErrorCode.INVALID_INPUT, "압축 시편 정보가 없습니다")
+    h = float(asm.height_mm)
+    d = math.sqrt(4.0 * model.volume_mm3 / (math.pi * h))
+    return CompressionSpecimen("cylinder", h, d, material=model.dominant_material() or "metal")
 
 
 def assembly_warnings(asm: CompressionAssembly) -> tuple[Issue, ...]:
@@ -359,8 +449,8 @@ def assembly_warnings(asm: CompressionAssembly) -> tuple[Issue, ...]:
 
 __all__ = ["CORE_FRACTION", "FLAT_RATIO", "MAX_ELEMENTS", "MAX_REDUCTION", "MAX_SIZE_MM", "PLATEN_SCALE", "SHAPES",
            "SHAPE_LABELS", "SHAPE_SIZES", "SIZE_RANGE", "SLENDER_RATIO", "SLOW_ELEMENTS", "CompressionAssembly",
-           "CompressionJig", "CompressionMeshSpec", "CompressionShape", "CompressionSpecimen", "area_at",
-           "assembly_warnings", "build_assembly", "cleaned", "default_specimen", "diameter_at", "disk_divisions",
-           "elastic_length", "estimate_elements", "footprint", "jig_errors", "jig_issues", "jig_warnings", "lateral_min",
-           "min_edge_mm", "platen_divisions", "size_label", "specimen_divisions", "specimen_errors", "specimen_warnings",
-           "volume"]
+           "CompressionJig", "CompressionMeshSpec", "CompressionShape", "CompressionSpecimen", "ImportedModel", "ModelPart",
+           "area_at", "assembly_warnings", "build_assembly", "cleaned", "default_specimen", "diameter_at", "disk_divisions",
+           "elastic_length", "equivalent_specimen", "estimate_elements", "footprint", "imported_assembly", "jig_errors",
+           "jig_issues", "jig_warnings", "lateral_min", "min_edge_mm", "platen_divisions", "size_label",
+           "specimen_divisions", "specimen_errors", "specimen_warnings", "volume"]

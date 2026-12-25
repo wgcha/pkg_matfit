@@ -206,7 +206,7 @@ TESTS = {"compression": COMPRESSION_TESTS[0], "bending": "bending.3point@1", "ch
     (PKG, "bending", None),
     (PKG, "chit", None),
     (PKG, "tape", TAPE_ONLY_MSG),
-    (IMPORTED, "compression", IMPORTED_UNSUPPORTED_MSG),                         # C4부터 받는다
+    (IMPORTED, "compression", None),                                             # C4: 가져온 상세 모델도 받는다
     (IMPORTED, "bending", IMPORTED_UNSUPPORTED_MSG),
     (IMPORTED, "chit", None),
     (IMPORTED, "tape", TAPE_ONLY_MSG),

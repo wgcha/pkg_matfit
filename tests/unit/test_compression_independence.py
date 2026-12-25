@@ -37,8 +37,9 @@ def test_domain_modules_do_not_know_other_layers_or_tests():
 
 
 def test_specimen_values_need_only_errors_and_friction():
-    """시편·지그 값은 저장 형식(geometry)이 import하므로 가벼워야 한다."""
-    assert _imported(f"{DOMAIN}.compression_spec") == {f"{DOMAIN}.errors", f"{DOMAIN}.friction"}
+    """시편·지그 값은 저장 형식(geometry)이 import하므로 가벼워야 한다. 조립 형상의 가져온 모델 칸(C4)은 기본값이면 저장·payload에서
+    빠진다(OMIT_DEFAULT, 계약 §3 머리 `errors`·`friction`·`hashing`)."""
+    assert _imported(f"{DOMAIN}.compression_spec") == {f"{DOMAIN}.errors", f"{DOMAIN}.friction", f"{DOMAIN}.hashing"}
     # 메쉬는 CHIT 팁의 O-그리드를 쓴다(T3가 rig_blocks로 옮겨도 chit_mesh에서 다시 내보낸다, §4.2)
     assert _imported(f"{DOMAIN}.compression_mesh") == {f"{DOMAIN}.{m}" for m in (
         "chit_mesh", "compression_spec", "errors", "mesh")}
