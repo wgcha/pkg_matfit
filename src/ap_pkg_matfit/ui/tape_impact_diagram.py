@@ -160,7 +160,7 @@ class TapeImpactDiagram(VariableDiagram):
         p.drawEllipse(target, 1.4, 1.4)
         p.drawText(QRectF(slot.x() - w - 1 if right else slot.x(), slot.y() - 8, w + 2, 16), Qt.AlignCenter, text)
 
-    def _inside(self, p: QPainter, box: QRectF, text: str) -> bool:
+    def name_inside(self, p: QPainter, box: QRectF, text: str) -> bool:
         """상자 가운데 이름. 들어가지 않으면 그리지 않고 False."""
         p.setFont(self._small_font(smaller=1.0))
         m = QFontMetricsF(p.font())
@@ -170,7 +170,7 @@ class TapeImpactDiagram(VariableDiagram):
         p.drawText(box, Qt.AlignCenter, text)
         return True
 
-    def _tag(self, p: QPainter, r: QRectF, center: QPointF, text: str, on: bool = True) -> QRectF:
+    def value_tag(self, p: QPainter, r: QRectF, center: QPointF, text: str, on: bool = True) -> QRectF:
         """흰 바탕의 값 글. 그림 칸 밖으로 나가지 않게 민다. 반환 = 글의 자리."""
         p.setFont(self._small_font(on))
         m = QFontMetricsF(p.font())
@@ -209,7 +209,7 @@ class TapeImpactDiagram(VariableDiagram):
             else:
                 p.drawLine(a, b)
             mid, half = (a + b) / 2, self._half_width(text)
-            self._tag(p, r, QPointF(mid.x(), mid.y() - 17) if flat else QPointF(mid.x() + half + 8, mid.y()), text)
+            self.value_tag(p, r, QPointF(mid.x(), mid.y() - 17) if flat else QPointF(mid.x() + half + 8, mid.y()), text)
             return
         away = self._away(name, a, b, flat)
         for q in (a, b):                                 # 부품에서 치수선까지
@@ -223,21 +223,21 @@ class TapeImpactDiagram(VariableDiagram):
             for q in (a + away, b + away):
                 tick = QPointF(0, 4) if flat else QPointF(4, 0)
                 p.drawLine(q - tick, q + tick)
-        self._place_text(p, r, a + away, b + away, flat, away, text)
+        self.place_text(p, r, a + away, b + away, flat, away, text)
 
-    def _place_text(self, p: QPainter, r: QRectF, a: QPointF, b: QPointF, flat: bool, away: QPointF, text: str) -> None:
+    def place_text(self, p: QPainter, r: QRectF, a: QPointF, b: QPointF, flat: bool, away: QPointF, text: str) -> None:
         mid = (a + b) / 2
         half = self._half_width(text) + 5
         if flat:
             above = away.y() <= 0
             if above and mid.y() - 19 < r.top():                     # 위에 자리가 없으면 치수선 옆에
-                self._tag(p, r, QPointF(max(a.x(), b.x()) + half, mid.y()), text)
+                self.value_tag(p, r, QPointF(max(a.x(), b.x()) + half, mid.y()), text)
             else:
-                self._tag(p, r, QPointF(mid.x(), mid.y() + (-11 if above else 12)), text)
+                self.value_tag(p, r, QPointF(mid.x(), mid.y() + (-11 if above else 12)), text)
             return
         x = mid.x() + (half if away.x() >= 0 else -half)
         outside = x + half > r.right() or x - half < r.left()        # 옆에 자리가 없으면 치수선 위에
-        self._tag(p, r, QPointF(mid.x(), min(a.y(), b.y()) - 13) if outside else QPointF(x, mid.y()), text)
+        self.value_tag(p, r, QPointF(mid.x(), min(a.y(), b.y()) - 13) if outside else QPointF(x, mid.y()), text)
 
     def _half_width(self, text: str) -> float:
         return QFontMetricsF(self._small_font(True)).horizontalAdvance(text) / 2 + 3
@@ -442,11 +442,11 @@ class TapeImpactDiagram(VariableDiagram):
     def _cut_names(self, p: QPainter, r: QRectF, view: _View, supports: list[QRectF], plates: list[QRectF]) -> None:
         """받침·지그 판·팁은 그 안에(지그 판이 얇으면 밖에), 얇은 테이프와 창판은 지그 판 왼쪽 위에 이름을 적는다."""
         at = self.place
-        self._inside(p, supports[1], "받침")
+        self.name_inside(p, supports[1], "받침")
         tip = view.box(at.tip.span_a, (at.tip_low, at.tip_top))
-        self._inside(p, QRectF(tip.left(), tip.top(), tip.width(), min(tip.height(), 26.0)), "팁")
+        self.name_inside(p, QRectF(tip.left(), tip.top(), tip.width(), min(tip.height(), 26.0)), "팁")
         marks = []
-        if plates and not self._inside(p, plates[-1], "지그 판"):
+        if plates and not self.name_inside(p, plates[-1], "지그 판"):
             marks.append(("지그 판", QPointF(plates[0].left() + 5, plates[0].center().y())))
         if at.panel is not None:
             panel, bands = view.box(at.panel.span_a, (at.panel_low, at.panel_top)), at.tape_cut()
@@ -466,11 +466,11 @@ class TapeImpactDiagram(VariableDiagram):
         if inner[1] - inner[0] > 20 and not self._is("supports.thickness_mm"):
             y = ground - 8
             self._dim(p, QPointF(inner[0], y), QPointF(inner[1], y), "", False)
-            self._tag(p, r, QPointF(sum(inner) / 2, y), f"안쪽 간격 {right.span_a[0] - left.span_a[1]:.5g}", False)
+            self.value_tag(p, r, QPointF(sum(inner) / 2, y), f"안쪽 간격 {right.span_a[0] - left.span_a[1]:.5g}", False)
         if not self._is("supports.span_mm", "supports.width_mm"):
             y = ground + 17
             self._dim(p, QPointF(view.at(left.a, 0.0).x(), y), QPointF(view.at(right.a, 0.0).x(), y), "", False)
-            self._tag(p, r, QPointF(view.at(self.place.base[0], 0.0).x(), y), f"중심 간격 {right.a - left.a:.5g}", False)
+            self.value_tag(p, r, QPointF(view.at(self.place.base[0], 0.0).x(), y), f"중심 간격 {right.a - left.a:.5g}", False)
 
 
 def _bounds(spans: Iterable[tuple[float, float]]) -> tuple[float, float]:

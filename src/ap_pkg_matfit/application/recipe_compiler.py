@@ -241,6 +241,11 @@ def _fast_test_lock(stage: StageSpec, source: StageSpec) -> str:
             f"받기' 칸에서 {static}{kind.label} 시험의 저속 단계를 고르세요")
 
 
+def _slow_base(recipe: RecipeSpec, stage: StageSpec) -> bool:
+    """이 단계가 같은 시험의 앞 단계(느린 속도)의 확정값을 받는가."""
+    return any(st.test == stage.test and stage.lock_from == f"{st.id}.{dict(st.outputs).get('lock')}" for st in recipe.stages)
+
+
 def _static_rivals(recipe: RecipeSpec, stage: StageSpec) -> tuple[str, ...]:
     """확정값을 받지 않아 정적 값을 찾는 단계(`TestKind.rate_by_stage`)와 같은 값을 찾는 같은 계열의 정적 시험 단계."""
     kind = TEST_KINDS.get(stage.test)
@@ -805,11 +810,14 @@ class RecipeCompiler:
                     bad(f"{path}.material_keys", f"{k}: {why} — 이 키를 탐색하면 실행에서 실패하거나 효과가 없다")
             if joint and test_kind is not None:
                 self._check_joint(test_kind, st, cases, f"{path}.material_keys", bad, warn)
+            slow_unseen = test_kind.slow_base_unseen if test_kind is not None and _slow_base(recipe, st) else ()
             for k in st.material_keys:
                 mat, _, name = k.partition(".")
                 ref_rates = REFERENCE_RATES.get(name, ())
                 if ref_rates and not any(f"{mat}.{r}" in base_keys for r in ref_rates):
                     bad(f"{path}.material_keys", _no_reference_rate(k, f"{mat}.{ref_rates[0]}"))
+                elif test_kind is not None and name in slow_unseen:
+                    warn(f"{path}.material_keys", f"{k}: {test_kind.slow_base_reason}")
                 elif ref_rates and st.test in FRAME_TESTS and k not in {*base_keys, *project.manual_bounds()}:
                     warn(f"{path}.material_keys", f"{k}의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — 시편 설계 탭의 "
                                                   "[초기값 추정]으로 먼저 넣으세요")

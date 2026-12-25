@@ -232,7 +232,6 @@ def test_compression_added_only_optional_fields_in_0_13_0():
     """0.12.0 → 0.13.0(단계 29 C3b): `package_patch`의 선택 필드 `compression`(압축 시편), `case_add`의 선택 칸 test·
     velocity_mm_s·mass_g, `fit_key_options`의 선택 칸 test와 역할 enum `joint`만 더했다. 도구 수와 필수 묶음은 그대로다."""
     new = _current()
-    assert TOOLSET_VERSION == "0.13.0" and _old()["toolset_version"] == "0.13.0"
     assert not [n for n, t in new["tools"].items() if t["since"] == "0.13.0"]
     old = copy.deepcopy(new)
     new["toolset_version"], old["toolset_version"] = "0.13.0", "0.12.0"
@@ -245,3 +244,16 @@ def test_compression_added_only_optional_fields_in_0_13_0():
     role["enum"] = [v for v in role["enum"] if v != "joint"]
     assert compat_issues(old, new) == [] and version_issues(old, new) == []
     assert version_issues(old, {**new, "toolset_version": "0.12.0"})         # 칸을 더했는데 그대로면 실패
+
+
+def test_shear_added_only_an_optional_field_in_0_14_0():
+    """0.13.0 → 0.14.0(단계 30 B3): `package_patch`의 `frame`에 선택 칸 `panel_shift_b_mm`(고속 전단 시편의 창판 벗어남)만
+    더했다. 시험 종류 `tape_shear`는 글로 받는 `kind`의 새 값이라 입력 모양이 바뀌지 않는다."""
+    new = _current()
+    assert TOOLSET_VERSION == "0.14.0" and _old()["toolset_version"] == "0.14.0"
+    assert not [n for n, t in new["tools"].items() if t["since"] == "0.14.0"]
+    old = copy.deepcopy(new)
+    old["toolset_version"] = "0.13.0"
+    del old["tools"]["package_patch"]["input_schema"]["properties"]["frame"]["properties"]["panel_shift_b_mm"]
+    assert compat_issues(old, new) == [] and version_issues(old, new) == []
+    assert version_issues(old, {**new, "toolset_version": "0.13.0"})         # 칸을 더했는데 그대로면 실패

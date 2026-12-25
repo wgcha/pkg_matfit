@@ -6,8 +6,7 @@
 설계안 비교·프로젝트 서비스·3번 레시피 상태 열·4번 재확정 경고는 시험 ID로 분기하지 않고 이 등록부를 읽는다.
 
 케이스 저장 칸은 연결 종류마다 그대로다(굽힘 `bend_recipe_*`, 시험기·테이프 정적·테이프 고속·고속 전단 `test_recipe_*`): 어댑터가 자기 칸을 읽고 쓴다.
-기본 어댑터는 `bend_recipes.BendRecipeLink`·`rig_recipes.RigRecipeLink`·`tape_recipes.TapeRecipeLink`·
-`tape_impact_recipes.TapeImpactRecipeLink`(처음 조회할 때 등록).
+기본 어댑터는 `_builtin_links`에 있다(처음 조회할 때 등록).
 계약: docs/contracts/test-kind.md §5
 """
 from __future__ import annotations
@@ -287,12 +286,13 @@ def _builtin_links() -> tuple[RecipeLink, ...]:
     from .rig_recipes import RIG_LINK
     from .tape_impact_recipes import TAPE_IMPACT_LINK
     from .tape_recipes import TAPE_LINK
+    from .tape_shear_recipes import TAPE_SHEAR_LINK
 
-    return (BEND_LINK, RIG_LINK, TAPE_LINK, TAPE_IMPACT_LINK, COMPRESSION_LINK)
+    return (BEND_LINK, RIG_LINK, TAPE_LINK, TAPE_IMPACT_LINK, TAPE_SHEAR_LINK, COMPRESSION_LINK)
 
 
 # 프로그램 전체가 읽는 연결 등록부. 기본 연결: "bend"(굽힘 3점·4점), "rig"(CHIT 시험기), "tape"(테이프 정적),
-# "tape_impact"(테이프 고속, 듀폰 지그), "compression"(준정적·충격 압축, 위·아래 평판)
+# "tape_impact"(테이프 고속, 듀폰 지그), "tape_shear"(테이프 고속 전단, 세운 듀폰 지그), "compression"(준정적·충격 압축, 위·아래 평판)
 RECIPE_LINKS = RecipeLinkCatalog(_builtin_links)
 
 

@@ -102,8 +102,8 @@ class TapeShearDiagram(TapeImpactDiagram):
     def _free(self, box: QRectF) -> bool:
         return self._taken is None or not self._taken.intersects(box)
 
-    def _inside(self, p: QPainter, box: QRectF, text: str) -> bool:
-        return self._free(box) and super()._inside(p, box, text)
+    def name_inside(self, p: QPainter, box: QRectF, text: str) -> bool:
+        return self._free(box) and super().name_inside(p, box, text)
 
     def _spread(self, r: QRectF, wanted: Sequence[float]) -> list[float]:
         """옆 여백에 적을 글들의 y: 바라는 자리의 순서대로 `LINE`만큼 떼고 그림 칸 안에 둔다."""
@@ -139,8 +139,8 @@ class TapeShearDiagram(TapeImpactDiagram):
             p.drawLine(q - QPointF(4, 0), q + QPointF(4, 0))
 
     # ---- 누른 칸
-    def _tag(self, p: QPainter, r: QRectF, center: QPointF, text: str, on: bool = True) -> QRectF:
-        self._taken = super()._tag(p, r, center, text, on)
+    def value_tag(self, p: QPainter, r: QRectF, center: QPointF, text: str, on: bool = True) -> QRectF:
+        self._taken = super().value_tag(p, r, center, text, on)
         return self._taken
 
     def _away(self, name: str, a: QPointF, b: QPointF, flat: bool) -> QPointF:
@@ -153,18 +153,18 @@ class TapeShearDiagram(TapeImpactDiagram):
             return QPointF(0, -8)
         return QPointF(-9 if key == "tip.length_mm" else self._left - 9 - a.x(), 0)
 
-    def _place_text(self, p: QPainter, r: QRectF, a: QPointF, b: QPointF, flat: bool, away: QPointF, text: str) -> None:
+    def place_text(self, p: QPainter, r: QRectF, a: QPointF, b: QPointF, flat: bool, away: QPointF, text: str) -> None:
         mid, half = (a + b) / 2, self._half_width(text) + 5
         if self.focus_key in BOTTOM_KEYS:                         # 선 위에, 짧으면 선의 옆에
             beside = min(a.x(), b.x()) - half
             fits = abs(a.x() - b.x()) > 2 * half + 16
             x = mid.x() if fits else beside if beside - half >= r.left() else max(a.x(), b.x()) + half
-            self._tag(p, r, QPointF(x, mid.y()), text)
+            self.value_tag(p, r, QPointF(x, mid.y()), text)
         elif self.focus_key in ("jig_plate.thickness_mm", "tip.initial_gap_mm"):       # 왼쪽의 빈 곳에
             edge = min(a.x(), b.x()) - (0 if flat else self.place.tip.size_a / 2.0 * self._scale)
-            self._tag(p, r, QPointF(edge - half, mid.y()), text)
+            self.value_tag(p, r, QPointF(edge - half, mid.y()), text)
         else:
-            super()._place_text(p, r, a, b, flat, away, text)
+            super().place_text(p, r, a, b, flat, away, text)
 
     # ---------------------------------------------------------------- 앞에서 본 그림
     def _top(self, p: QPainter, r: QRectF) -> None:
@@ -215,7 +215,7 @@ class TapeShearDiagram(TapeImpactDiagram):
     def _front_names(self, p: QPainter, r: QRectF, view: _View) -> None:
         at = self.place
         tip = view.rect(at.tip)
-        self._inside(p, tip, "팁")
+        self.name_inside(p, tip, "팁")
         plate, hole, support = view.rect(at.plate), view.rect(at.hole), view.rect(at.supports[0])
         marks = [("지그 판", QPointF(plate.left() + 6, plate.top() + min(0.3 * plate.height(), 14.0))),
                  ("구멍", QPointF(hole.center().x() - 0.35 * hole.width(), hole.center().y() + 0.35 * hole.height())
@@ -313,9 +313,9 @@ class TapeShearDiagram(TapeImpactDiagram):
                     bands: Sequence[tuple[float, float]]) -> None:
         at = self.place
         if not self._is("mesh.support_size_mm"):                  # 메쉬 선 위에는 적지 않는다
-            self._inside(p, support, "받침")
+            self.name_inside(p, support, "받침")
         tip = view.box((-at.tip.size_a / 2.0, at.tip.size_a / 2.0), at.tip.span_b)
-        self._inside(p, tip, "팁")
+        self.name_inside(p, tip, "팁")
         if plates:
             top = min(plates, key=QRectF.top)
             self._notes(p, r, [("지그 판", QPointF(top.center().x(), top.top() + 3))], right=False)

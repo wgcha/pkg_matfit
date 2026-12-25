@@ -34,6 +34,8 @@ NEED_SPEEDS = "속도가 다른 시험 곡선이 2개 이상 있어야 고를 �
 # 고르기 칸의 설명 한 줄: 한 속도 카드, 속도 항까지(빈칸 = `TestKind.speed_values`), 직접 고름
 ONE_SPEED_NOTE = "이 속도의 곡선만으로 {} 값을 정합니다(속도 항 없음)"
 RATES_NOTE = "앞 단계에서 찾은 값은 그대로 두고 {}만 더 찾습니다"
+# 바탕이 정적 시험이 아니라 이 시험의 느린 단계라서 찾을 수 없는 속도 값이 있을 때(`TestKind.slow_base_unseen`): 뒤에 그 까닭을 붙인다
+SLOW_BASE_NOTE = "가장 느린 곡선에서 찾은 값을 바탕으로 속도에 따른 변화를 찾습니다."
 # 함께 맞춤(`TestKind.rate_base` "joint"): 앞 단계가 없으니 RATES_NOTE를 쓰지 않는다. 빈칸 = (정적 이름 값, 찾는 속도 값), 고정 = 찾지 않는 속도 값
 JOINT = "joint"
 JOINT_NOTE = "속도가 다른 곡선을 한 단계에서 함께 맞춥니다(찾는 값: {}, {})"
@@ -268,7 +270,8 @@ def choice_note(choice: SpeedChoice | None, test: str, rows: Sequence[StageRow] 
         return ONE_SPEED_NOTE.format(one)
     joint = next((r for r in rows if r.test == test and stage_role(r) == "joint"), None)
     if joint is None:
-        return RATES_NOTE.format(more)
+        own = kind.slow_base_reason and any(r.test == test and not r.lock_from for r in rows)
+        return f"{SLOW_BASE_NOTE} {kind.slow_base_reason}" if own else RATES_NOTE.format(more)
     found = {k.partition(".")[2] for k in joint.material_keys}
     names = [label for name, label in zip(kind.rate_params, kind.rate_labels, strict=True) if name in found]
     fixed = _fixed_rates(joint, kind)
@@ -347,7 +350,6 @@ def _without(row: StageRow, names: Iterable[str], new_row: NewRow, manifest: Any
 
 def _with_values(row: StageRow, keys: tuple[str, ...], case_ids: Iterable[str], manifest: Any) -> StageRow:
     """변수와, 그 변수를 정할 수 있는 시편의 케이스. 시도 횟수는 권장값(자동)이던 단계만 새 변수 수의 권장값으로 바꾼다."""
-
     names, want = {k.partition(".")[2] for k in keys}, tuple(case_ids)
     known = {c.case_id: c for c in manifest.cases}
     return replace(row, material_keys=keys, cases=tuple(c for c in want if c not in known or _can_fix(manifest, known[c], names)),
@@ -418,7 +420,13 @@ def _with_rates(rows: Sequence[StageRow], at: int, used: Sequence[SpeedGroup], k
         head = [ready if r is base else r for r in head]
         lock = f"{ready.stage_id}.{ready.lock_output}"
     stage = replace(rows[at], cases=tuple(cid for g in used for cid in g.case_ids), lock_from=lock, parallel=False)
-    return [*head, _with_keys(stage, "dynamic", new_row), *tail], (), note
+    stage = _with_keys(stage, "dynamic", new_row)
+    if base is not None and base.test == kind.test_id:                # 느린 단계를 바탕으로는 찾을 수 없는 속도 값은 고르지 않는다
+        seen = tuple(k for k in stage.material_keys if k.partition(".")[2] not in kind.slow_base_unseen)
+        if seen and seen != stage.material_keys:
+            stage = replace(stage, material_keys=seen, max_evaluations=suggested_evaluations(len(seen)) if stage.auto_evaluations
+                            else stage.max_evaluations)
+    return [*head, stage, *tail], (), note
 
 
 def _base_for(rows: Sequence[StageRow], at: int, used: Sequence[SpeedGroup], kind: TestKind, new_row: NewRow,

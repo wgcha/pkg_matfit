@@ -41,6 +41,7 @@ from .tape_impact_recipes import TAPE_IMPACT_LINK
 from .tape_impact_recipes import method_path as tape_impact_method_path
 from .tape_recipes import TAPE_LINK
 from .tape_recipes import method_path as tape_method_path
+from .tape_shear_recipes import TAPE_SHEAR_FOLDER, TAPE_SHEAR_LINK
 
 SIMILAR_MAX = 5
 CLASH_MAX = 3                         # 안내 한 줄에 이름을 적는 칸 수
@@ -294,6 +295,19 @@ def _tape_impact_rules() -> MethodRules:
         when={f"{_HOLE}.{name}": (f"{_HOLE}.shape", shape) for shape, names in OPENING_SIZES.items() for name, _label in names})
 
 
+def _tape_shear_rules() -> MethodRules:
+    """노멀과 같은 칸에서, 한 가지 값만 받아 화면에 없는 네 칸을 숨긴다. 이름은 화면(`TapeShearEditor`)의 말과 같다."""
+    base = _tape_impact_rules()
+    centered = "앞뒤 자리는 창판 두께의 가운데가 팁의 축에 오게 자동으로 맞춥니다"
+    fixed = {"spec.supports.offset_b_mm": centered, "spec.tip.offset_b_mm": centered,
+             "spec.contacts.board": "전단 시험의 지그 판은 받침 앞면에 붙입니다", "spec.tip.material": "전단 시험의 팁은 강체만 씁니다"}
+    names = {"spec.supports.length_mm": "받침 깊이", "spec.jig_plate.offset_b_mm": "지그 판 높이 위치",
+             f"{_HOLE}.offset_b_mm": "구멍 높이 위치", "spec.specimen_offset_b_mm": "시편 높이 위치"}
+    labels = {path: text for path, text in {**base.labels, **names}.items() if not path.startswith(tuple(fixed))}
+    return replace(base, kind=TAPE_SHEAR_LINK.kind, method_path=TAPE_SHEAR_FOLDER.method_path, labels=labels,
+                   locked={**base.locked, **fixed})
+
+
 def _compression_rules() -> MethodRules:
     """압축(단계 29): 두 평판 ↔ 시편 마찰 하나와 요소 크기. 평판 크기는 시편에서 자동이라 칸이 없다. 값 사이의 관계(요소 수
     한도)는 저장·확정 검사(`CompressionRecipeService`)가 본다. 이름은 화면(`CompressionJigEditor`)의 말과 같다."""
@@ -305,7 +319,8 @@ def _compression_rules() -> MethodRules:
 
 
 METHOD_RULES: Mapping[str, MethodRules] = {r.kind: r for r in (_bend_rules(), _rig_rules(), _tape_rules(),
-                                                               _tape_impact_rules(), _compression_rules())}
+                                                               _tape_impact_rules(), _tape_shear_rules(),
+                                                               _compression_rules())}
 
 
 def rules_for(kind: str) -> MethodRules:

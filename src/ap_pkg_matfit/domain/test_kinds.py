@@ -78,6 +78,9 @@ class TestKind:
     # 뒤 단계가 그 확정값을 받아 속도 항만 찾는다(기준 속도에서 속도 항이 0인 식). "joint" = 한 단계가 모든 속도의 곡선으로 정적 이름
     # 값과 속도 항을 함께 찾는다(어느 속도에서도 강도를 올리는 식이라 가장 느린 곡선에도 속도 효과가 섞인다)
     rate_base: Literal["slowest", "joint"] = "slowest"
+    # rate_by_stage: 바탕이 정적 시험이 아니라 이 시험의 느린 단계일 때 찾을 수 없는 속도 값과 그 까닭(사용자 글)
+    slow_base_unseen: tuple[str, ...] = ()
+    slow_base_reason: str = ""
 
     @property
     def family(self) -> str:
@@ -284,21 +287,22 @@ TAPE_IMPACT = TestKind(
     speed_values=("수직 강도와 파괴 에너지", "속도에 따른 강도·파괴 에너지"), rate_name="테이프 속도",
 )
 
-# 테이프 고속 전단(단계 30, 세운 듀폰 지그). 하중·데이터·속도 고르기의 규칙은 노멀과 같다. 아직 BUILTIN_TEST_KINDS에 없어 화면·도구에는
-# 나오지 않는다(켜는 일은 B3의 마지막 커밋): 시험은 등록·해제 고정 장치로 돌린다.
+# 테이프 고속 전단(단계 30, 세운 듀폰 지그). 하중·데이터·속도 고르기의 규칙은 노멀과 같다.
 TAPE_SHEAR = replace(
     TAPE_IMPACT, test_id="tape.shear@1", label="테이프 고속 전단", model_tab="tape_shear", model_tab_label="테이프 고속 전단",
     jig_kind="tape_shear", default_jig="jig.dupont.shear@1", input_panel="tape_shear", recipe_link="tape_shear",
-    load_defaults=(("end_time", 1.0e-3), ("mass", 2.0e-4), ("velocity", 2000.0)),
+    load_defaults=(("end_time", 1.0e-3), ("mass", 2.0e-4), ("velocity", 2000.0)), curve_label="테이프 전단 F–t",
     fit_keys=(("coh_s0", "coh_g2c", "coh_s1", "coh_g2c_inf"), ()),
     objective="tape_shear_v1", gate_profile="tape_shear_qualification_v1",
     unseen_keys=("coh_t0", "coh_g1c", "coh_t1", "coh_g1c_inf"),
     unseen_reason="테이프를 옆으로 미는 시험이라 수직 값은 찾을 수 없습니다 — 후보에서 빼세요",
     speed_values=("전단 강도와 파괴 에너지 II", "속도에 따른 전단 강도·파괴 에너지 II"),
+    slow_base_unseen=("coh_s1",),                     # 느린 곡선도 테이프 속도가 빨라 두 단계의 강도 차이가 곡선에 나타나지 않는다
+    slow_base_reason="속도에 따른 전단 강도는 고속 전단 곡선끼리 견주어서는 찾기 어렵습니다. 필요하면 ENF 정적 시험을 더하세요",
 )
 
 BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT, TAPE_STATIC, TAPE_IMPACT,
-                                            COMPRESSION_STATIC, COMPRESSION_IMPACT)
+                                            TAPE_SHEAR, COMPRESSION_STATIC, COMPRESSION_IMPACT)
 
 # 프로그램 전체가 읽는 카탈로그(순서 = 화면 목록 순서). 첫 설명서가 기본 시험이다.
 TEST_KINDS = TestKindCatalog(BUILTIN_TEST_KINDS)

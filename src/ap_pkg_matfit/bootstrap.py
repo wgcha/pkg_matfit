@@ -180,7 +180,7 @@ def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, c
     for t in (ThreePointBending(), FourPointBending(), CompactImpact(), ChitImpact(), TapeStatic()):
         _register_test(reg, t)
     for tape in (TapeImpact(), TapeShear()):
-        if TEST_KINDS.get(tape.test_ref) is not None:         # 설명서가 켜졌을 때만(단계 28 B5, 단계 30 B3이 내장 목록에 넣는다)
+        if TEST_KINDS.get(tape.test_ref) is not None:         # 설명서가 켜졌을 때만
             _register_test(reg, tape)
     reg.register("material", PlasticErosion.model_ref, PlasticErosion())
     for t in (CompressionStatic(), CompressionImpact()):     # 준정적·충격 압축: 설명서가 켜졌을 때만(단계 29 C3가 내장 목록에 넣음)

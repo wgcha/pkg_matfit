@@ -164,7 +164,7 @@ FRAME_TESTS: tuple[str, ...] = (FRAME_TEST, SHEAR_TEST)      # 듀폰 프레임 
 TAPE_TESTS: tuple[str, ...] = ("tape.static@1", *FRAME_TESTS)    # 테이프 시편을 쓰는 시험
 TAPE_UNSUPPORTED_MSG = "테이프 시편은 이 시험에 쓸 수 없습니다 — PKG를 고르세요"
 TAPE_ONLY_MSG = "PKG는 이 시험에 쓸 수 없습니다 — 테이프 시편(DCB·ENF)을 고르세요"
-FRAME_UNSUPPORTED_MSG = "듀폰 프레임 시편은 '테이프 고속'에서 씁니다 — DCB·ENF 시편을 고르세요"
+FRAME_UNSUPPORTED_MSG = "듀폰 프레임 시편은 '테이프 고속'과 '테이프 고속 전단'에서 씁니다 — DCB·ENF 시편을 고르세요"
 FRAME_ONLY_MSG = "이 시험에는 듀폰 프레임 시편을 고르세요"
 MIXED_PLAN_MSG = ("PKG 시험과 테이프 시험은 한 계획에 함께 넣을 수 없습니다(계획 하나는 PKG나 시편 하나만 해석합니다) — "
                   "테이프 시험은 계획 파일을 따로 만드세요")
