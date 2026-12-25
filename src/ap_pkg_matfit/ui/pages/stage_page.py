@@ -85,6 +85,11 @@ def same_kind(pkg: Any, test: str) -> bool:
     return is_tape(pkg) == (test in TAPE_TESTS) and is_compression(pkg) == (test in COMPRESSION_TESTS)
 
 
+def kind_labels() -> dict[str, str]:
+    """시험 ID → 표시 이름(설명서 `TestKind.label`). 등록이 바뀔 수 있어 부를 때마다 만든다."""
+    return {k.test_id: k.label for k in TEST_KINDS.all()}
+
+
 def mixed_text(tests: list[str]) -> str:
     """한 계획에 섞을 수 없는 시험(PKG·테이프, 압축·나머지)이 있으면 안내 글, 아니면 빈 글."""
     if mixed := mixed_plan_text(tests):
@@ -1007,6 +1012,11 @@ class StagePage(QWidget):
     def rebuild_table(self) -> None:
         self._loading = True
         t = self.table
+        for i in range(t.rowCount()):            # 바꿔 끼울 칸 위젯은 바로 숨긴다(지우기는 이벤트 루프가 해서 그 전에 겹쳐 보였다)
+            for c in range(t.columnCount()):
+                if (old := t.cellWidget(i, c)) is not None:
+                    old.hide()
+                    t.removeCellWidget(i, c)
         t.setRowCount(len(self.model.rows))
         for i, r in enumerate(self.model.rows):
             for c, v in ((C_ID, r.stage_id), (C_CASES, ", ".join(r.cases)), (C_KEYS, ", ".join(r.material_keys)),
@@ -1016,8 +1026,8 @@ class StagePage(QWidget):
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                     it.setToolTip("두 번 누르면 체크로 고릅니다.")
                 t.setItem(i, c, it)
-            test = self._combo(TEST_KINDS.ids(), r.test)       # 시험 목록 = 등록된 시험 종류
-            test.setToolTip(f"목적함수 {r.objective} · 합격 기준 세트 {r.gate_profile} · 탐색 방법 {r.optimizer}")
+            test = self._combo(TEST_KINDS.ids(), r.test, kind_labels())       # 시험 목록 = 등록된 시험 종류(보이는 글은 표시 이름)
+            test.setToolTip(f"{r.test} · 목적함수 {r.objective} · 합격 기준 세트 {r.gate_profile} · 탐색 방법 {r.optimizer}")
             t.setCellWidget(i, C_TEST, test)
             spin = QSpinBox()
             spin.setRange(1, 100000)

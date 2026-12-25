@@ -82,6 +82,7 @@ class TestKind:
     # 6번 결과 탭 지표 카드(시험 플러그인이 재는 지표 가운데). 빈 튜플 = 곡선 x 축으로 정한다(`run_data.card_metrics`): 시간이면
     # 최대 충격력·충격량·접촉 시간, 변위면 5대 지표. 파괴 지표 대신 흡수 에너지를 재는 시험(테이프 정적·준정적 압축)이 채운다
     kpi_metrics: tuple[str, ...] = ()
+    start_estimate: bool = False                      # 시편 설계 탭의 [초기값 추정]으로 곡선에서 시작값을 어림한다(테이프 정적·고속)
 
     @property
     def family(self) -> str:
@@ -263,7 +264,7 @@ TAPE_STATIC = TestKind(
     load_defaults=(("end_time", 0.03), ("velocity", 100.0)), end_time=end_time_by_displacement,
     curve_label="테이프 F–δ", fit_keys=(("coh_t0", "coh_g1c", "coh_s0", "coh_g2c"), ()),
     objective="tape_static_v1", gate_profile="tape_static_qualification_v1", role_metric="max_load",
-    input_panel="tape", recipe_link="tape", mass_scaling=True, kpi_metrics=_ENERGY_CARDS,
+    input_panel="tape", recipe_link="tape", mass_scaling=True, kpi_metrics=_ENERGY_CARDS, start_estimate=True,
     data_note="하중은 시편 전체 폭 값, 변위는 하중점 사이가 벌어진 거리(DCB)·누른 거리(ENF)입니다. 장비가 휜 양이 섞이면 처음 기울기가 "
               "낮게 나옵니다",
 )
@@ -276,7 +277,7 @@ TAPE_IMPACT = TestKind(
     load_defaults=(("end_time", 1.0e-3), ("mass", 5.0e-5), ("velocity", 2000.0)), end_time=end_time_by_duration,
     curve_label="테이프 F–t", fit_keys=(("coh_t0", "coh_g1c", "coh_t1", "coh_g1c_inf"), ()),
     objective="tape_impact_v1", gate_profile="tape_impact_qualification_v1", role_metric="peak_force",
-    input_panel="tape_impact", recipe_link="tape_impact", mass_scaling=True, rate_by_stage=True,
+    input_panel="tape_impact", recipe_link="tape_impact", mass_scaling=True, rate_by_stage=True, start_estimate=True,
     data_note="첫 충격이 끝난 곳까지만 자른 하중–시간 곡선을 넣으세요. 때리기 전 하중은 0이 되게 맞추고, 점 간격은 5 µs 이하(권장 1 µs)로 "
               "하세요.",
     impact_record=True,
