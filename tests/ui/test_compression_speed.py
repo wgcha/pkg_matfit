@@ -167,6 +167,7 @@ def test_a_quasi_static_curve_becomes_the_base(make_window, copy):
     base, hit = page.model.rows
     assert (base.test, base.cases, base.lock_from) == (COMPRESSION_STATIC.test_id, ("cyl_1",), "")
     assert set(STATIC_KEYS) <= set(base.material_keys) and not {"al.cs_c", "al.cs_p"} & set(base.material_keys)
+    assert "al.static_e" not in base.material_keys            # 충격 압축이 정하지 않고 크로스헤드 변위로는 작게 나온다(재료 값을 씀)
     assert hit.test == COMPRESSION_IMPACT.test_id and hit.lock_from == f"{base.stage_id}.{base.lock_output}"
     assert set(hit.cases) == {"hit_25", "hit_5"} and hit.material_keys == ("al.cs_c", "al.cs_p")
     assert page.speed_note.text() == RATES_NOTE.format("속도 항 C·p") and page.key_problems() == {}
