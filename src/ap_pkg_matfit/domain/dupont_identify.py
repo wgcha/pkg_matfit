@@ -2,7 +2,7 @@
 
 계수 이름은 `ModeLaw`의 것이다(재료 파라미터로 옮기는 것은 부르는 쪽): 속도 항을 켜면 `RATED`(고속 강도 기울기·고속 파괴
 에너지), 끄면 `STATIC`(정적 단계의 강도·파괴 에너지)만 본다. 빠른 계산기만 쓰는 순수 계산이고 난수가 없다. 판정은 수십 ms, 추정은
-1초 안팎 걸린다. 처음 값은 두께 방향 시험이고, 전단 방향은 `Reading`(계산기, 거르는 주파수, 글)만 바꿔 쓴다.
+1초 안팎(떨어지지 않은 전단 곡선은 2초쯤) 걸린다. 처음 값은 두께 방향 시험이고, 전단 방향은 `Reading`(계산기, 거르는 주파수, 글)만 바꿔 쓴다.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from .tape_identify import CORR_MAX, REFERENCE_ONLY, RMS_MIN, ParamSense
 
 RATED: tuple[str, ...] = ("strength_rate", "energy_inf")
 STATIC: tuple[str, ...] = ("strength", "energy")
+_ENERGIES = ("energy", "energy_inf")
 _LABELS = {"strength_rate": "고속 강도 기울기", "energy_inf": "고속 파괴 에너지", "strength": "최대 응력",
            "energy": "파괴 에너지"}
 Level = Literal["yes", "caution", "no"]
@@ -34,6 +35,7 @@ FIRST_LOAD = 0.15                  # 첫 봉우리는 하중의 크기가 가장
 MIN_POINTS = 10
 SCAN = 8                           # 출발값을 고를 때 계수 하나에 넣어 보는 값의 수
 TRY_BEST = 3                       # 끝까지 맞춰 보는 출발값 수(둘이면 드물게 다른 골에 빠진다)
+FINE_SCAN, FINE_BEST = 16, 5       # 다시 찾을 때(`Reading.many_valleys`) 계수 하나에 넣어 보는 값의 수와 끝까지 맞춰 보는 골의 수
 LOG_STEP, LOG_LIMIT = 0.03, 0.7    # 로그 공간의 차분 간격, 한 걸음 한도
 MAX_ROUNDS, MAX_DAMPING_TRIES = 12, 5
 STOP = 1e-4                        # 오차 제곱이 한 걸음에 이 비율보다 적게 줄면 멈춘다
@@ -49,6 +51,7 @@ class Reading:
     mixed_advice: str = "지그 판을 두껍게 하거나 받침 간격을 줄이세요"     # 두 값이 하중을 같은 모양으로 바꿀 때
     strength_caution: float = 0.0  # 강도 쪽 민감도가 이보다 작으면 "caution"
     moved: tuple[str, str] = ("벌어짐", "벌어져")
+    many_valleys: bool = False     # 떨어지지 않은 곡선에서는 틀린 값에서도 오차가 작은 골이 여럿이라 출발값을 촘촘히 놓고 다시 찾는다
 
     def seen(self, time: np.ndarray, force: np.ndarray) -> np.ndarray:
         """견줄 때 쓰는 하중."""
@@ -128,7 +131,7 @@ def _level(case: ImpactCase, law: ModeLaw, curve: ImpactCurve, sense: ParamSense
            ) -> tuple[Level, str]:
     """(판정, 까닭과 고칠 것)."""
     name = _LABELS[sense.name]
-    toughness, (moved, moving) = sense.name in ("energy", "energy_inf"), how.moved
+    toughness, (moved, moving) = sense.name in _ENERGIES, how.moved
     if curve.rate is None:
         return "no", f"{name}: 테이프가 최대 응력에 닿지 않아 정할 수 없습니다. 팁의 속도나 질량을 올리세요"
     if toughness and curve.break_time is None and curve.opening_ratio < BARELY_OPEN:
@@ -200,14 +203,24 @@ def _onset(time: np.ndarray, force: np.ndarray, level: float) -> float | None:
     return float(time[i - 1] + (level - force[i - 1]) / (force[i] - force[i - 1]) * (time[i] - time[i - 1]))
 
 
-def _starts(case: ImpactCase, law: ModeLaw, peak: float, keys: Sequence[str]) -> list[np.ndarray]:
-    """넣어 볼 출발값(로그). 지금 넣어 둔 값이 아니라 정적 값과 측정값에서 정해 다시 눌러도 같은 답이 나온다. 속도가 오르면 파괴
-    에너지는 커지기도 줄기도 하고(정적의 0.05배까지 본다), 강도는 정적의 몇 배까지 커진다."""
+def _starts(case: ImpactCase, law: ModeLaw, peak: float, keys: Sequence[str], fine: bool = False) -> list[np.ndarray]:
+    """계수마다 넣어 볼 출발값(로그). 지금 넣어 둔 값이 아니라 정적 값과 측정값에서 정해 다시 눌러도 같은 답이 나온다. 속도가 오르면
+    파괴 에너지는 커지기도 줄기도 하고(정적의 0.05배까지 본다), 강도는 정적의 몇 배까지 커진다. `fine` = 떨어지지 않은 곡선에서 다시
+    찾을 때: 테이프를 다 떼는 에너지는 충격 에너지보다 훨씬 클 수 있다."""
     pull, supply = peak / case.area_mm2, case.energy_mj / case.area_mm2      # 테이프 넓이로 나눈 센서 힘과 충격 에너지
-    ends = {"strength": (0.25 * pull, 1.5 * pull), "energy": (0.02 * supply, supply),
+    ends = {"strength": (0.25 * pull, 1.5 * pull), "energy": (0.3 * supply, 10.0 * supply) if fine else (0.02 * supply, supply),
             "strength_rate": (0.02 * law.strength, 1.5 * law.strength),
             "energy_inf": (0.05 * law.energy, 8.0 * law.energy)}
-    return [np.log(p) for p in product(*(np.geomspace(*ends[k], SCAN) for k in keys))]
+    return [np.log(np.geomspace(*ends[k], FINE_SCAN if fine else SCAN)) for k in keys]
+
+
+def _valleys(residual: Callable[[np.ndarray], np.ndarray | None], starts: Sequence[np.ndarray]) -> list[np.ndarray]:
+    """촘촘한 출발값 가운데 옆의 출발값들보다 오차가 작은 것(오차가 작은 순서로 `FINE_BEST`개까지)."""
+    errors = np.array([math.inf if (r := residual(np.array(x))) is None else float((r ** 2).mean()) for x in product(*starts)])
+    grid = np.pad(errors.reshape([len(s) for s in starts]), 1, constant_values=math.inf)
+    low = sorted((float(grid[at]), at) for at in product(*(range(1, len(s) + 1) for s in starts))
+                 if math.isfinite(grid[at]) and grid[at] <= grid[tuple(slice(i - 1, i + 2) for i in at)].min())
+    return [np.array([s[i - 1] for s, i in zip(starts, at)]) for _error, at in low[:FINE_BEST]]
 
 
 def _least_squares(residual: Callable[[np.ndarray], np.ndarray | None], x: np.ndarray) -> tuple[np.ndarray, float]:
@@ -262,7 +275,7 @@ def estimate(case: ImpactCase, law: ModeLaw, time: np.ndarray, force: np.ndarray
 
     # 테이프가 항복하지 않는 출발값은 모두 곡선이 같아 더 고칠 방향이 없다: 오차가 같은 것은 하나만 둔다
     scanned: dict[float, np.ndarray] = {}
-    for x in _starts(case, law, peak, keys):
+    for x in map(np.array, product(*_starts(case, law, peak, keys))):
         if (r := residual(x)) is not None:
             scanned.setdefault(round(float((r ** 2).mean()), 12), x)
     if not scanned:
@@ -270,6 +283,9 @@ def estimate(case: ImpactCase, law: ModeLaw, time: np.ndarray, force: np.ndarray
                                                        "팁의 속도와 질량, 테이프의 강성 계수가 맞는지 확인하세요")
     x, error = min((_least_squares(residual, scanned[e]) for e in sorted(scanned)[:TRY_BEST]),
                    key=lambda found: found[1])
+    if how.many_valleys and (math.sqrt(error) > REFERENCE_ONLY or how.simulate(case, fitted(x), rated=rated).break_time is None):
+        again = [_least_squares(residual, start) for start in _valleys(residual, _starts(case, law, peak, keys, fine=True))]
+        x, error = min([(x, error), *again], key=lambda found: found[1])
     best = fitted(x)
     return ImpactEstimate(tuple((k, getattr(best, k)) for k in keys), math.sqrt(error),
                           judge(case, best, rated=rated, how=how))

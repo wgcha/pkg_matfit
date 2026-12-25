@@ -30,6 +30,7 @@ StageRow = Any                         # `plan_builder.StageRow`(그 모듈이 �
 SAME_SPEED = 1.15                      # 묶음에서 가장 느린 것의 이 배까지는 같은 속도로 본다
 RATES = "rates"                        # `SpeedChoice.key`: 속도 항까지
 BASE_LOCK = "static_properties"        # 바탕 단계에 넘길 값 이름이 없을 때 채우는 이름
+_AFTER = "speed_plan.after"            # 시험이 둘인 계획에서 빼 둔 정적 단계의 `raw`에만 적는 칸: 빼기 전에 그 뒤에 있던 단계 ID들(되돌릴 때 지운다)
 NEED_SPEEDS = "속도가 다른 시험 곡선이 2개 이상 있어야 고를 수 있습니다"
 # 고르기 칸의 설명 한 줄: 한 속도 카드, 속도 항까지(빈칸 = `TestKind.speed_values`), 직접 고름
 ONE_SPEED_NOTE = "이 속도의 곡선만으로 {} 값을 정합니다(속도 항 없음)"
@@ -293,20 +294,111 @@ def choose_speed(rows: Sequence[StageRow], choice: SpeedChoice, manifest: Any, t
     removed = [replace(r, cases=left) for r in removed if (left := tuple(c for c in r.cases if c in known))]
     others = {k for r in rows if r.test != test and (k := TEST_KINDS.get(r.test)) is not None
               and k.rate_by_stage and k.family == kind.family}
-    kept: list[StageRow] = []
-    if others:                         # 다른 시험을 고를 때 빼 둔 단계는 그대로 들고 있는다
-        kept = [r for r in removed if r.test != test and not (_is_static_kin(r.test, kind) and _finds(r, kind))]
-        removed = [r for r in removed if not any(r is k for k in kept)]
-    if choice.group is not None:
+    static = None if choice.group is not None else _static_cases(manifest, kind, source_of)
+    if others:
+        out, held, note = _beside(rows, at, choice.group, kind, others, new_row, removed, used, static, manifest)
+    elif choice.group is not None:
         out, held, note = _one_speed(rows, at, choice.group, kind, new_row, removed, used, manifest)
     else:
-        static = _static_cases(manifest, kind, source_of)
-        shared = _with_shared_base(rows, kind, new_row, manifest, static) if others and static is not None else rows
-        out, held, note = _with_rates(shared, at, used, kind, new_row, removed, static)
-        out = _without_rivals(out, others, kind, new_row, manifest)
-    held = [*kept, *held]
+        out, held, note = _with_rates(rows, at, used, kind, new_row, removed, static)
     return (replace(out[0], parallel=False), *out[1:]), tuple(held), note           # 첫 단계는 앞 단계와 동시에 돌 수 없다
 
+
+# ---------------------------------------------------------------- 속도 고르기 시험이 둘인 계획
+
+def _beside(rows: Sequence[StageRow], at: int, group: SpeedGroup | None, kind: TestKind, others: Iterable[TestKind], new_row: NewRow,
+            removed: Sequence[StageRow], used: Sequence[SpeedGroup], static: tuple[str, tuple[str, ...]] | None, manifest: Any) -> Changed:
+    """다른 시험이 함께 있는 계획에서 이 시험만 바꾼다(`group` = 한 속도 카드, None = 속도 항까지). 정적 단계는 두 시험이 나눠 쓸 수
+    있으므로 빼거나 줄이기 전의 모양과 자리를 들고 있다가, 어느 쪽부터 되돌려도 처음 계획이 되게 한다."""
+    names = {k: _static_names(k) for k in (kind, *others)}
+    held_static = {r.stage_id: r for r in removed if _is_static_kin(r.test, kind)}
+    kept = [r for r in removed if r.test != kind.test_id and r.stage_id not in held_static]      # 다른 시험을 고를 때 빼 둔 단계
+    own = [r for r in removed if r.test == kind.test_id]
+    order = _order(rows, removed)
+
+    def joined(row: StageRow, kinds: Iterable[TestKind]) -> StageRow:
+        """줄이기 전의 모양에서, 지금 이 단계가 찾지 않는 시험(`kinds`)의 값과 케이스를 되찾은 단계."""
+        full = held_static.get(row.stage_id)
+        lost = {n for k in kinds if full is not None and row.material_keys and not _finds(row, k) for n in names[k]}
+        more = [k for k in full.material_keys if k.partition(".")[2] in lost] if full is not None else []
+        if full is None or not more:
+            return row
+        keys = _in_order((*row.material_keys, *more), full.material_keys)
+        wide = _with_values(row, keys, _in_order((*row.cases, *full.cases), full.cases), manifest)
+        return replace(wide, max_evaluations=full.max_evaluations) if row.auto_evaluations and set(keys) == set(full.material_keys) else wide
+
+    before = {r.stage_id: joined(r, names) for r in rows if _is_static_kin(r.test, kind)}
+    before = {k: replace(r, parallel=r.parallel or k in held_static and held_static[k].parallel) for k, r in before.items()}
+    before = {**{k: r for k, r in held_static.items() if k not in before}, **before}             # 정적 단계마다 가장 넓은 모양
+    if group is not None:
+        out, held, note = _one_speed(rows, at, group, kind, new_row, own, used, manifest)
+        done: set[str] = set()
+    else:
+        rows, others_names = [joined(r, (kind,)) for r in rows], {n for k in others for n in names[k]}
+        back = [r for k, h in held_static.items() if not any(r.stage_id == k for r in rows) and _finds(h, kind)
+                and (r := _without(h, others_names, new_row, manifest)) is not None]
+        if static is not None and not back:
+            rows = _with_shared_base(rows, kind, new_row, manifest, static)
+        out, held, note = _with_rates(rows, at, used, kind, new_row, [*own, *back], static)
+        out = _to_places(_without_rivals(out, others, kind, new_row, manifest), kind)
+        done = names[kind]
+    # 앞 단계가 빠져 첫 단계가 되면 동시에 풀 수 없다: 앞 단계가 돌아오면 다시 동시에 푼다
+    out = [replace(r, parallel=i > 0 and before[r.stage_id].parallel) if r.stage_id in before else r for i, r in enumerate(out)]
+    if group is None:
+        out = _beside_as_before(out, rows[at], kind)
+    now = {r.stage_id: r for r in out}
+    for stage_id, r in before.items():
+        left = r if stage_id in now else _without(r, done, new_row, manifest)
+        if left is not None and not (stage_id in now and set(r.material_keys) <= set(now[stage_id].material_keys)
+                                     and r.parallel == now[stage_id].parallel):
+            kept.append(replace(left, raw={**left.raw, _AFTER: order[order.index(stage_id) + 1:] if stage_id in order else []}))
+    return out, [*kept, *(r for r in held if not _is_static_kin(r.test, kind))], note
+
+
+def _in_order(items: Iterable[str], like: Sequence[str]) -> tuple[str, ...]:
+    """겹치는 것을 빼고 `like`에 있는 것은 그 순서로 앞에, 나머지는 받은 순서로 뒤에."""
+    items = tuple(dict.fromkeys(items))
+    return (*(x for x in dict.fromkeys(like) if x in items), *(x for x in items if x not in like))
+
+
+def _place(ids: Sequence[str], row: StageRow) -> int | None:
+    """빼 둔 단계가 되돌아올 자리: 빼기 전에 뒤에 있던 단계 가운데 맨 앞의 것 앞. 모르면 None."""
+    return next((i for i, stage_id in enumerate(ids) if stage_id in row.raw.get(_AFTER, ())), None)
+
+
+def _order(rows: Sequence[StageRow], removed: Sequence[StageRow]) -> list[str]:
+    """계획의 단계와, 자리를 아는 빼 둔 단계의 ID를 빼기 전의 순서로."""
+    ids = [r.stage_id for r in rows]
+    for r in removed:
+        if r.stage_id not in ids and (i := _place(ids, r)) is not None:
+            ids.insert(i, r.stage_id)
+    return ids
+
+
+def _to_places(rows: Sequence[StageRow], kind: TestKind) -> list[StageRow]:
+    """되돌린 정적 단계를 빼기 전의 자리로(이 시험의 단계보다는 앞)."""
+    out = list(rows)
+    for r in [r for r in rows if _AFTER in r.raw]:
+        i = next(i for i, x in enumerate(out) if x is r)
+        del out[i]
+        place = _place([x.stage_id for x in out], r)
+        first = next(i for i, x in enumerate(out) if x.test == kind.test_id)
+        out.insert(i if place is None else min(place, first), replace(r, raw={k: v for k, v in r.raw.items() if k != _AFTER}))
+    return out
+
+
+def _beside_as_before(rows: Sequence[StageRow], old: StageRow, kind: TestKind) -> list[StageRow]:
+    """앞의 다른 시험 단계와 동시에 풀던 단계(`old`)는 바탕이 그보다 앞 차례에 끝나면 그대로 동시에 푼다."""
+    out = list(rows)
+    at = max(i for i, r in enumerate(out) if r.test == kind.test_id)
+    base = next((i for i, r in enumerate(out) if out[at].lock_from == f"{r.stage_id}.{r.lock_output}"), at)
+    start = max((i for i in range(at) if i == 0 or not out[i].parallel), default=0)              # 바로 앞 차례의 첫 단계
+    if old.parallel and base < start and not {k for r in out[start:at] for k in r.material_keys} & set(out[at].material_keys):
+        out[at] = replace(out[at], parallel=True)
+    return out
+
+
+# ---------------------------------------------------------------- 단계 바꾸기
 
 def _one_speed(rows: Sequence[StageRow], at: int, group: SpeedGroup, kind: TestKind, new_row: NewRow,
                removed: Sequence[StageRow], used: Sequence[SpeedGroup], manifest: Any) -> Changed:
@@ -365,7 +457,8 @@ def _with_shared_base(rows: Sequence[StageRow], kind: TestKind, new_row: NewRow,
     if base is None or any(_finds(r, kind) for r in kin):
         return rows
     more = [k for k in new_row(*static, "static").material_keys if k.partition(".")[2] in _static_names(kind)]
-    wide = _with_values(base, (*base.material_keys, *more), dict.fromkeys((*base.cases, *static[1])), manifest)
+    keys = _in_order((*base.material_keys, *more), new_row(*static, "static").material_keys)        # 어느 시험을 먼저 골랐든 같은 단계
+    wide = _with_values(base, keys, _in_order((*base.cases, *static[1]), static[1]), manifest)
     return [wide if r is base else r for r in rows]
 
 

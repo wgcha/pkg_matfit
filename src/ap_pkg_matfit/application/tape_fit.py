@@ -355,12 +355,12 @@ class TapeFit:
         return tuple(self._fit_case(env, c, values) for c in ready_cases(env, TAPE_LINK, package, "테이프 정적", "하중–변위"))
 
     def fit_cases(self, case_ids: Sequence[str]) -> tuple[FitCase, ...]:
-        """저장된 재료 값으로 추정에 넣을 케이스(에이전트). 확정·데이터가 없는 케이스는 뺀다."""
+        """저장된 재료 값으로 추정에 넣을 케이스(에이전트). 창처럼 피팅 역할만 쓰고, 확정·데이터가 없는 케이스는 뺀다."""
         env = self._links.env()
         base, out = env.project.baseline.as_dict(), []
         for cid in dict.fromkeys(case_ids):
             case = env.project.case(cid)
-            if case is None or case.test_id != TAPE_STATIC.test_id:
+            if case is None or case.test_id != TAPE_STATIC.test_id or case.role != "fit":
                 continue
             try:
                 out.append(self._fit_case(env, case, base))

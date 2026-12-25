@@ -25,7 +25,7 @@ STRENGTH_CAUTION = 0.1             # 강도 쪽 민감도가 이보다 작으면
 PEEL_LIMIT = 0.05                  # 벌리는 일 ÷ 미끄러뜨리는 일이 이보다 크면 알린다
 SIDE_STRIPS = 4                    # 옆 띠를 높이로 나누는 수
 
-SHEAR_READING = Reading(simulate, LOWPASS_HZ, "속도나 질량을 올리세요", STRENGTH_CAUTION, ("미끄러짐", "미끄러져"))
+SHEAR_READING = Reading(simulate, LOWPASS_HZ, "속도나 질량을 올리세요", STRENGTH_CAUTION, ("미끄러짐", "미끄러져"), many_valleys=True)
 
 
 def _strips(frame: TapeFrame) -> tuple[tuple[float, float], ...]:
