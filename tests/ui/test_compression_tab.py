@@ -6,9 +6,10 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import QEvent
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QFocusEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLineEdit
 
 from ap_pkg_matfit.domain.compression_spec import SHAPE_SIZES, SHAPES, CompressionSpecimen, default_specimen
 from ap_pkg_matfit.domain.geometry import compression_package, is_compression
@@ -18,6 +19,7 @@ from ap_pkg_matfit.ui.compression_diagram import DESCRIPTIONS
 from ap_pkg_matfit.ui.pages.combo_tabs import package_makeup
 from ap_pkg_matfit.ui.pages.compression_editor import KFILE_NOTE, METAL_DEFAULTS
 from ap_pkg_matfit.ui.pages.coupon_editor import CHECK_MS
+from ap_pkg_matfit.ui.pages.material_propose import C_EVIDENCE, C_LAYERS, SPECIMEN_HEAD_TEXT
 from ap_pkg_matfit.ui.pages.material_table import HARDENING, PARAMS
 from ap_pkg_matfit.ui.variable_diagram import ACCENT
 from tests.fixtures.compression import attach_compression, compression_unregistered
@@ -183,6 +185,35 @@ def test_a_specimen_in_use_is_refused_before_any_question(comp):
     assert ce.note.text().startswith("입력 오류: 시편 cyl를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: comp_std. 압축 탭")
     assert ce.height_spin.value() == 16.0 and mp.unsaved_package() and "cyl" in _specimens(app)
     assert mp.save_package()
+
+
+def test_propose_reads_typed_values_before_saving_and_speaks_of_the_specimen(comp):
+    """[재료 추천]: 보인 처음 값과 같은 값을 쳐 넣어도 입력한 값이라 저장 전에도 값 근거다. 창 글은 시편 말(층·적층 없음)이고
+    층 이름 칸은 숨긴다. 읽기만 한다 — [닫기]면 저장 파일·표가 그대로."""
+    app, mp, _ce, mt = _cylinder(comp)
+    r, c = mt._rows.index(("metal", "plastic")), 2 + PARAMS.index("rho")
+    it = mt.table.item(r, c)
+    assert mt.is_default("metal", "rho") and "metal.rho" not in mt.entered_values()
+    mt.table.setCurrentItem(it)
+    mt.table.editItem(it)
+    editor = mt.table.indexWidget(mt.table.indexFromItem(it))
+    assert isinstance(editor, QLineEdit)
+    editor.setText(it.text())                                                      # 보인 처음 값 그대로 친다
+    QTest.keyClick(editor, Qt.Key_Return)
+    QApplication.processEvents()                                                   # 표 대리자는 커밋을 이벤트로 미룬다
+    assert not mt.is_default("metal", "rho") and "metal.rho" in mt.entered_values()
+    disk, table = app.project_service.manifest_hash(), mt.values()
+    seen = []
+
+    def run(dlg) -> None:
+        seen.append((dlg.head.text(), dlg.table.isColumnHidden(C_LAYERS), dlg.table.item(0, C_EVIDENCE).text()))
+    mp.run_propose = run
+    mt.propose_btn.click()
+    head, layers_hidden, evidence = seen[0]
+    assert head == SPECIMEN_HEAD_TEXT.replace("PKG 저장", "시편 저장")
+    assert "층" not in head and "적층" not in head and layers_hidden
+    assert "값 1/1" in evidence                                                    # 저장 전 입력 값이 근거다
+    assert app.project_service.manifest_hash() == disk and mt.values() == table     # 닫으면 아무것도 안 바뀐다
 
 
 def test_project_with_only_compression_specimens_opens_their_side(make_window, project, compression):

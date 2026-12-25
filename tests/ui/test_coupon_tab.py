@@ -539,6 +539,7 @@ def test_propose_window_uses_coupon_materials(tape):
     mp.run_propose = run
     mt.propose_btn.click()
     assert seen[0][0] == "polymer.psa" and "[시편 저장]" in seen[0][1] and "PKG 저장" not in seen[0][1]
+    assert "적층" not in seen[0][1] and "층 이름" not in seen[0][1]                 # 시편 문장(층·적층 위치 없음)
     assert mt.families()["tape"] == "polymer.psa" and "[시편 저장]을 누르면" in mp.pkg_message.text()
     assert mp.save_package(), mp.pkg_message.text()
     assert {f.material: f.family_id for f in app.project_service.load().material_families}["tape"] == "polymer.psa"

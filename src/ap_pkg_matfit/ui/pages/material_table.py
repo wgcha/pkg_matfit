@@ -395,6 +395,7 @@ class MaterialTable(QWidget):
         self._remember: dict[str, str] = {}
         self._renamed: dict[str, str] = {}                     # 저장 전에 이름을 바꾼 재료: 지금 이름 → 저장된 이름
         self.table.itemChanged.connect(self._edited)
+        self.table.itemDelegate().commitData.connect(self._committed)    # 보인 처음 값과 같은 값을 넣어도 입력한 값이다
         self.table.cellClicked.connect(lambda r, c: self._card_cell_clicked(r) if c == C_CARD else None)
         self.bounds.itemChanged.connect(self._bound_edited)
         self.set_view("pkg")
@@ -639,7 +640,8 @@ class MaterialTable(QWidget):
             text, tip = self._fam_labels.get(fid, fid), f"{fid} · 두 번 눌러 바꿉니다."
         elif sug:
             text = f"제안: {self._fam_labels.get(sug, sug)} — 확인 필요"
-            tip = ("[재료 추천] 창과 같은 기준(재료 이름·층 이름·입력한 값·적층 위치)로 일치 정도 높음·보통인 재료 종류입니다. "
+            basis = "재료 이름·층 이름·입력한 값·적층 위치)로" if self.view == "pkg" else "재료 이름·입력한 값)으로"   # 시편엔 층이 없다
+            tip = (f"[재료 추천] 창과 같은 기준({basis} 일치 정도 높음·보통인 재료 종류입니다. "
                    "두 번 눌러 고르면 확정됩니다(저장 전엔 검사하지 않음).")
         else:
             text, tip = UNCLASSIFIED_TEXT, "종류를 지정하지 않으면 물리 타당성 검사를 하지 않습니다. 두 번 눌러 고릅니다."
@@ -1117,6 +1119,13 @@ class MaterialTable(QWidget):
         self.refresh_bounds()                           # 초기값을 고치면 자동 범위가 따라 바뀐다(다른 표라 바로 갱신)
         self._update_card_marks()                       # 값 카드 행: 카드 값과 다르면 "수정됨"
         self._user_edit()
+
+    def _committed(self, editor: QWidget) -> None:
+        """값 칸 편집을 마쳤다(`itemChanged` 뒤). 기울임 처음 값과 같은 글을 넣으면 칸이 바뀌지 않아 `itemChanged`가 없으므로
+        여기서 입력한 값으로 바꾼다 — 그래야 [재료 추천]이 저장 전에도 값 근거로 쓴다(`entered_values`)."""
+        it = self.table.itemFromIndex(self.table.indexAt(editor.geometry().center())) or self.table.currentItem()
+        if it is not None and 2 <= it.column() < C_CARD and it.data(Qt.UserRole) == "default" and it.text().strip():
+            self._edited(it)
 
     def _user_exact(self) -> dict[tuple[str, str], tuple[str, float]]:
         """사용자 칸 중 정확한 값을 가진 칸(제안 적용 값) {(재료, 파라미터): (보인 글, 값)}."""
