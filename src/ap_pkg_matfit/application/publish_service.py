@@ -88,6 +88,7 @@ class StageReport:
     search: SearchSpace | None = None                     # 탐색 범위(초기값·하한·상한·출처, 동결 계획에서)
     search_notes: tuple[str, ...] = ()                    # 탐색 범위 이동 기록(SEARCH_SHIFTED, stage15)
     unscored: tuple[str, ...] = ()                        # 평가하지만 점수에 넣지 않은(가중치 0) 지표
+    lowpass_hz: float = 0.0                               # 지표를 재기 전에 곡선을 거른 주파수(0 = 거르지 않음)
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +98,7 @@ class ValidationCase:
     overlay: CurveOverlay
     evaluation: Evaluation | None                        # 해석이 끝나지 않았거나 같은 시험의 피팅 단계가 없으면 None
     unscored: tuple[str, ...] = ()                       # 같은 시험의 피팅 단계가 점수에 넣지 않은 지표
+    lowpass_hz: float = 0.0                              # 그 단계가 지표를 재기 전에 곡선을 거른 주파수
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,7 +238,7 @@ class PublishService:
                     frac = st.objective.stiffness_fraction if st.objective else 0.2
                     summaries.append((f"{case.case_id}:{label}", metric_summary(c, flexure, rule, frac)))
         return StageReport(st.stage_id, gate, best, candidates, tuple(summaries), tuple(overlays), st.search,
-                           unscored=_unscored(st.objective))
+                           unscored=_unscored(st.objective), lowpass_hz=st.objective.lowpass_hz if st.objective else 0.0)
 
     def _validation(self, run_id: str, plan: RunPlan, jobs: dict[str, object]) -> tuple[ValidationCase, ...]:
         """검증 단계의 케이스마다 시험·해석 곡선과 지표. 지표·정렬은 같은 시험의 피팅 단계(여럿이면 마지막)의 목적함수로 잰다."""
@@ -251,7 +253,8 @@ class PublishService:
                 if sim is not None and spec is not None:
                     sim, _ = align_simulated(obs.target, sim, spec)
                     ev = evaluate(obs, res, spec, self._flexure(plan, case))  # type: ignore[arg-type]
-                out.append(ValidationCase(CurveOverlay(case.case_id, obs.target, sim, obs.band), ev, _unscored(spec)))
+                out.append(ValidationCase(CurveOverlay(case.case_id, obs.target, sim, obs.band), ev, _unscored(spec),
+                                          spec.lowpass_hz if spec is not None else 0.0))
         return tuple(out)
 
     # -------------------------------------------------------------- 공개

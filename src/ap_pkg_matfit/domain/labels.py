@@ -89,6 +89,12 @@ def label(mapping: Mapping[str, str], code: object) -> str:
     return mapping.get(str(code), str(code))
 
 
+def filtered_name(metric: str, lowpass_hz: float) -> str:
+    """거른 곡선에서 잰 최대 충격력의 이름. 거르지 않았거나 다른 지표면 ""(원래 이름을 쓴다). 그래프는 거르지 않은 곡선이라 값이
+    그래프의 최대와 다르다."""
+    return f"최대 충격력({lowpass_hz / 1000:g} kHz로 거른 값)" if lowpass_hz and metric == "peak_force" else ""
+
+
 def error_text(code: object, message: str) -> str:
     """`표시명: 메시지 (CODE)`. 표시명이 코드와 같으면 `CODE: 메시지`. 메시지가 이미 표시명으로 시작하면(`internal_error`
     문구) 머리말을 다시 붙이지 않는다."""

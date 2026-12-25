@@ -17,7 +17,7 @@ from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.specimens import ObservationSet
 
 from ._snapshot import run_dir
-from .dupont_fit import DupontFit, frame_case, is_rated
+from .dupont_fit import NORMAL, SHEAR, DupontFit, frame_case, is_rated, solver_values
 from .ports import ProjectFiles
 from .recipe_compiler import RunPlan, StagePlan
 from .tape_fit import LABELS, StartValue, TapeEstimate, TapeFit, fit_case, is_fit_param
@@ -42,11 +42,12 @@ def _estimate(st: StagePlan, geometries: Mapping[str, Geometry], observations: M
         x, y = np.asarray(target.x, dtype=np.float64), np.asarray(target.y, dtype=np.float64)
         if geo.tape is not None:
             static.append(fit_case(case.case_id, geo.tape, values, x, y))
-        elif geo.dupont is not None:
-            tape = geo.dupont.frame.tape_material
-            # 정적 값을 찾는 저속 단계: 그 둘을 비워야 어림이 그 둘을 찾는다
-            known = values if rated else {k: v for k, v in values.items() if k not in (f"{tape}.coh_t0", f"{tape}.coh_g1c")}
-            fast.append(frame_case(case, geo.dupont.frame, geo.dupont.spec, known, x, y))
+        elif (asm := geo.dupont or geo.dupont_shear) is not None:
+            side, tape = SHEAR if geo.dupont is None else NORMAL, asm.frame.tape_material
+            known = solver_values(values, asm.frame, side)             # 단계가 실제로 쓴 기준 속도
+            for name in () if rated else ("strength", "energy"):       # 정적 값을 찾는 저속 단계: 그 둘을 비워야 어림이 찾는다
+                known.pop(f"{tape}.{side.params[name]}", None)
+            fast.append(frame_case(case, asm.frame, asm.spec, known, x, y, side))
     return TapeFit.estimate(static, stopped) if static else DupontFit.estimate(fast, stopped)
 
 
@@ -72,9 +73,12 @@ def check_stage(st: StagePlan, geometries: Mapping[str, Geometry], observations:
     assert st.search is not None
     final = values.as_dict()
     rated = any(map(is_rated, st.search.keys))
+    is_shear = any(geometries[c.case_id].dupont_shear is not None for c in st.cases)
     seen = [v for v in _estimate(st, geometries, observations, final, rated, stopped).values
             if v.key in st.search.keys and is_fit_param(v.key) and v.can_fit]
-    far = [v for v in seen if _ratio(final[v.key], v.value) > FAR]
+    # 전단의 어림한 강도는 빠른 속도에서 실제보다 크게 나온다: 판정이 "주의"면 다르다고 해서 찾은 값을 의심하지 않는다
+    unsure = {v.key for v in seen if v.caution and v.key.endswith((".coh_s0", ".coh_s1")) and is_shear}
+    far = [v for v in seen if v.key not in unsure and _ratio(final[v.key], v.value) > FAR]
     advice = _ADVICE["rated" if rated else "static"] + (_SLOW_CASE if any(v.key.endswith(".coh_t0") for v in far) else "")
     note = _note(st.stage_id, [(v, final[v.key]) for v in far], units, "확정값" if locked else "찾은 값", advice)
     return {"stage_id": st.stage_id, "notes": [note] if far else [], "differs": [v.key for v in far],

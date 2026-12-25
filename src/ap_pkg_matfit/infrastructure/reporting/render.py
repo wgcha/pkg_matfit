@@ -340,13 +340,18 @@ def _kpis(st: StageReport) -> str:
     return ""
 
 
-def _error_table(evaluations: Sequence[tuple[Evaluation, tuple[str, ...]]]) -> str:
+def _metric_ko(name: str, lowpass_hz: float) -> str:
+    return KO.filtered_name(name, lowpass_hz) or _METRIC_KO.get(name, name)
+
+
+def _error_table(evaluations: Sequence[tuple[Evaluation, tuple[str, ...], float]]) -> str:
     """케이스마다 평가한 지표의 시험값·해석값·오차. 5대 지표 요약이 없는 하중–시간 단계와 검증 케이스가 쓴다. 평가와 함께 점수에
-    넣지 않은 지표 이름을 받아, 그 줄은 판정 대신 "참고"로 적는다(합격한 단계에 "기준 초과"가 보이지 않게)."""
-    rows = [(ev.case_id, _METRIC_KO.get(m.name, m.name), m.unit, _cell(m.observed), _cell(m.simulated),
+    넣지 않은 지표 이름을 받아, 그 줄은 판정 대신 "참고"로 적는다(합격한 단계에 "기준 초과"가 보이지 않게). 마지막 값은 지표를 재기 전에
+    곡선을 거른 주파수다: 거른 최대 힘은 그래프의 최대와 다르므로 이름에 적는다."""
+    rows = [(ev.case_id, _metric_ko(m.name, hz), m.unit, _cell(m.observed), _cell(m.simulated),
              "-" if m.rel_error_pct is None else f"{m.rel_error_pct:.1f}%",
              "참고(점수에 안 들어감)" if m.name in unscored else _VERDICT_KO.get(m.verdict, m.verdict))
-            for ev, unscored in evaluations for m in ev.metrics]
+            for ev, unscored, hz in evaluations for m in ev.metrics]
     return _table(("케이스", "지표", "단위", "시험", "해석", "오차", "판정"), rows, left=3) if rows else ""
 
 
@@ -369,7 +374,7 @@ def _validation_section(data: ReportData) -> str:
     if data.validation:
         h.append('<h3>최종 값으로 푼 검증 케이스</h3><p class="meta">피팅에 넣지 않은 시험입니다. 오차가 크면 재료 값이 이 조건에서는 '
                  "맞지 않는 것입니다. 합격 판정에는 쓰지 않습니다.</p>")
-        h.append(_error_table([(v.evaluation, v.unscored) for v in data.validation if v.evaluation is not None]))
+        h.append(_error_table([(v.evaluation, v.unscored, v.lowpass_hz) for v in data.validation if v.evaluation is not None]))
         missing = [v.overlay.case_id for v in data.validation if v.overlay.simulated is None]
         if missing:
             h.append(f'<p class="meta">해석 결과가 없어 견주지 못한 케이스: {_esc(", ".join(missing))}</p>')
@@ -512,7 +517,7 @@ def _report_html(data: ReportData) -> str:
         if rows:
             h.append(f"<h3>{_metrics_title(max(len(v) for _k, v in shown))}</h3>"
                      + _table(("케이스·출처", "지표", "단위", "값"), rows, left=3))
-        elif st.best is not None and (errors := _error_table([(ev, st.unscored) for ev in st.best.evaluations])):      # 하중–시간 단계
+        elif st.best is not None and (errors := _error_table([(ev, st.unscored, st.lowpass_hz) for ev in st.best.evaluations])):      # 하중–시간 단계
             h.append("<h3>지표</h3>" + errors)
         if st.overlays:
             h.append("<h3>시험·해석 곡선 겹쳐 보기</h3>" + _overlay_figs(st.overlays))
@@ -525,11 +530,11 @@ def _report_html(data: ReportData) -> str:
     if data.ranks or data.validation:
         h.append(_validation_section(data))
     if data.lsdyna_checks:
-        rows = []
+        rows, hz = [], {st.stage_id: st.lowpass_hz for st in data.stages}
         for chk in data.lsdyna_checks:
             for c in chk.cases:
                 d = c.diff
-                verdicts = ", ".join(f"{_METRIC_KO.get(m.name, m.name)} {_VERDICT_KO.get(m.gpu_verdict, m.gpu_verdict)}→"
+                verdicts = ", ".join(f"{_metric_ko(m.name, hz.get(chk.stage_id, 0.0))} {_VERDICT_KO.get(m.gpu_verdict, m.gpu_verdict)}→"
                                      f"{_VERDICT_KO.get(m.lsdyna_verdict, m.lsdyna_verdict)}"
                                      for m in c.metrics)
                 rows.append((chk.stage_id, chk.candidate_id, c.case_id, _CHECK_STATUS_KO.get(c.status, c.status),
