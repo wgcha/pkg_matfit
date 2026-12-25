@@ -239,6 +239,19 @@ def _gap_and_margin(xyz: np.ndarray, model: np.ndarray, bottom: np.ndarray, top:
     return out
 
 
+def _node_rows(node_ids: np.ndarray, ids: np.ndarray) -> np.ndarray:
+    """절점 ID → 절점 배열 행. ID가 1부터 차례(`mesh_imported`가 늘 그렇게 만든다)면 ID − 1, 아니면 ID 표로 찾는다(없는 ID는
+    KeyError — 메쉬가 잘못 만들어졌다)."""
+    ids = np.asarray(ids, dtype=np.int64)
+    n = len(node_ids)
+    if n and int(node_ids[0]) == 1 and int(node_ids[-1]) == n and np.array_equal(node_ids, np.arange(1, n + 1)):
+        if ids.size and not (1 <= int(ids.min()) and int(ids.max()) <= n):
+            raise KeyError(int(ids.min()) if int(ids.min()) < 1 else int(ids.max()))
+        return ids - 1
+    index = {int(v): i for i, v in enumerate(node_ids.tolist())}
+    return np.array([index[int(v)] for v in ids.ravel().tolist()], dtype=np.int64).reshape(ids.shape)
+
+
 def check_imported_mesh(mesh: MeshResult, asm: CompressionAssembly, mount: np.ndarray,
                         mount_tol_mm: float) -> tuple[CheckResult, ...]:
     """가져온 모델 메쉬 검사(`IMPORTED_CHECK_NAMES`): 원본 요소 부피 > 0(퇴화 포함), 평판 요소 야코비안 > 0, 장착면 세그먼트가
@@ -258,8 +271,7 @@ def check_imported_mesh(mesh: MeshResult, asm: CompressionAssembly, mount: np.nd
     sj = scaled_jacobians(xyz, conn[~own])
     out.append(_res("jacobian_positive", bool(np.all(sj > 0)), float(sj.min()), "> 0",
                     f"뒤집히거나 찌그러진 평판 요소 {int(np.count_nonzero(~(sj > 0)))}개"))
-    index = {int(n): i for i, n in enumerate(mesh.node_ids.tolist())}
-    rows = np.array([[index[int(n)] for n in seg] for seg in np.asarray(mount).tolist()], dtype=np.int64).reshape(-1, 4)
+    rows = _node_rows(mesh.node_ids, np.asarray(mount, dtype=np.int64).reshape(-1, 4))
     dz = float(np.abs(xyz[rows, 2]).max()) if len(rows) else math.inf
     tol = max(float(mount_tol_mm), GAP_TOL_MM)
     ok = len(rows) > 0 and dz <= tol

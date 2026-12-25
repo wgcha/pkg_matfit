@@ -21,7 +21,8 @@ from ap_pkg_matfit.domain.compression_case import (
     NO_LINK_MSG, NO_PLASTIC_MSG, check_laws, curve_of, imported_law, law_of, load_issues, load_of,
 )
 from ap_pkg_matfit.domain.compression_mesh import (
-    IMPORTED_CHECK_NAMES, IMPORTED_PART_BASE, PART_IDS, SEG_PLATEN_BOTTOM, SEG_PLATEN_TOP, SEG_SPECIMEN_SKIN, min_edge,
+    IMPORTED_CHECK_NAMES, IMPORTED_PART_BASE, PART_IDS, SEG_PLATEN_BOTTOM, SEG_PLATEN_TOP, SEG_SPECIMEN_SKIN,
+    check_imported_mesh, min_edge,
 )
 from ap_pkg_matfit.domain.compression_spec import (
     MAX_ELEMENTS, PLATEN_SCALE, CompressionAssembly, CompressionJig, CompressionMeshSpec, build_assembly,
@@ -141,6 +142,24 @@ def test_missing_mount_face_keeps_the_import_message(src):
         imported_solid(bent, pkg)
     assert e.value.code == ErrorCode.INVALID_INPUT and "장착면 -z에 외부 면 세그먼트가 없다" in e.value.message
     assert [i.path for i in e.value.issues] == ["package.imported.mount"]
+
+
+def test_shortcuts_give_the_same_bytes(built):
+    """지문 계산을 줄인 두 길이 예전 길과 바이트까지 같다: 바깥 면을 한 번 구해 장착면 찾기에 넘김(`boundary=`), 절점 ID가 1부터
+    차례면 ID 표 대신 ID − 1(차례가 아닌 같은 메쉬와 검사 결과가 같다)."""
+    pkg, mesh0, asm, solid, mesh = built
+    imp = pkg.imported
+    alone, area = pi.mount_segments(mesh0, imp.mount, imp.mount_tol_mm)
+    shared, area2 = pi.mount_segments(mesh0, imp.mount, imp.mount_tol_mm, boundary=pi.boundary_faces(mesh0))
+    assert np.array_equal(alone, shared) and area == area2
+    ranks = pi.imported_ranks(mesh0)
+    assert np.array_equal(solid.mount, np.searchsorted(ranks.node_ids, alone))
+    mount = np.asarray(solid.mount, dtype=np.int64) + 1
+    shifted = dataclasses.replace(mesh, node_ids=mesh.node_ids * 3 + 7, elements=mesh.elements * 3 + 7)
+    want = check_imported_mesh(shifted, asm, mount * 3 + 7, solid.mount_tol_mm)          # ID 표로 찾는 길
+    assert check_imported_mesh(mesh, asm, mount, solid.mount_tol_mm) == want == mesh.checks
+    with pytest.raises(KeyError):
+        check_imported_mesh(mesh, asm, np.full((1, 4), len(mesh.nodes) + 1), solid.mount_tol_mm)
 
 
 # ---------------------------------------------------------------- 요소 수 한도(메쉬를 읽기 전에)

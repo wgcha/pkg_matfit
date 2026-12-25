@@ -189,8 +189,9 @@ def imported_solid(mesh0: RigMesh, package: PackageSpec) -> ImportedSolid:
         lk = links.get(int(pid))
         mat = lk.material if lk is not None and lk.mode == "link" else f"keep:{mids.get(int(pid), 0)}"
         parts.append((names.get(int(pid)) or f"part_{pid}", mat))
-    faces, _fpid = boundary_faces(mesh0)
-    segs, _area = mount_segments(mesh0, imp.mount, imp.mount_tol_mm)
+    boundary = boundary_faces(mesh0)                       # 바깥 면은 한 번만 구해 장착면 찾기에도 쓴다
+    faces = boundary[0]
+    segs, _area = mount_segments(mesh0, imp.mount, imp.mount_tol_mm, boundary=boundary)
     return ImportedSolid(local, elements, part_index, tuple(parts),
                          np.searchsorted(ranks.node_ids, faces).astype(np.int64),
                          np.searchsorted(ranks.node_ids, segs).astype(np.int64),
