@@ -9,7 +9,7 @@ plugins·ui·bootstrap을 import하지 않는다(App은 진입점이 조립해 �
 """
 from __future__ import annotations
 
-TOOLSET_VERSION = "0.13.0"    # semver: 도구·선택 필드·enum 추가 = 마이너(A3 §10 하위 호환; 0.4.0 = §10.4, 0.5.0 = A2 §9,
+TOOLSET_VERSION = "0.14.0"    # semver: 도구·선택 필드·enum 추가 = 마이너(A3 §10 하위 호환; 0.4.0 = §10.4, 0.5.0 = A2 §9,
 #                               0.6.0 = 단계 22 K5 재료 지식 도구 4개, 0.7.0 = 단계 25 시험 레시피 라이브러리 도구 2개,
 #                               0.8.0 = 단계 27 T2-1 package_patch의 선택 필드 `tape`,
 #                               0.9.0 = 단계 27 T2-2 시험 레시피 값·하중 케이스 도구 3개,
@@ -17,4 +17,5 @@ TOOLSET_VERSION = "0.13.0"    # semver: 도구·선택 필드·enum 추가 = 마
 #                               0.11.0 = material_knowledge 상세 params의 선택 칸 `estimate`(추정 항목, 단계 22 §3.10),
 #                               0.12.0 = 단계 28 테이프 고속: package_get·package_patch의 선택 칸 `frame`(듀폰 프레임), 종류 tape_impact,
 #                               0.13.0 = 단계 29 압축: package_get·package_patch의 선택 칸 `compression`(압축 시편),
-#                               case_add의 선택 칸 test·velocity_mm_s·mass_g, fit_key_options의 선택 칸 test와 역할 joint)
+#                               case_add의 선택 칸 test·velocity_mm_s·mass_g, fit_key_options의 선택 칸 test와 역할 joint,
+#                               0.14.0 = 단계 30 테이프 고속 전단: 종류 tape_shear, `frame`의 선택 칸 panel_shift_b_mm(창판 벗어남))

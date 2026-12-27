@@ -12,7 +12,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
 from ap_pkg_matfit.domain.refs import ArtifactRef
 
-from .replacing import attempts
+from .replacing import attempts, is_file, read_bytes
 
 
 # Windows 재분석 태그: 연결 지점(junction)·심볼릭 링크(stat 모듈의 IO_REPARSE_TAG_* 상수는 Windows에만 있다)
@@ -113,9 +113,9 @@ class LocalProjectFiles:  # ProjectFiles
 
     def read_bytes(self, rel: str, expect_sha256: str | None = None) -> bytes:
         p = self._abs(rel)
-        if not p.is_file():
+        if not is_file(p):
             raise MatfitError(ErrorCode.NOT_FOUND, f"파일 없음: {rel}")
-        data = p.read_bytes()
+        data = read_bytes(p)
         if expect_sha256 is not None and sha256_bytes(data) != expect_sha256:
             raise MatfitError(ErrorCode.HASH_MISMATCH, f"파일이 확정 당시와 다릅니다: {rel}",
                               detail=(("path", rel), ("expected", expect_sha256)))
@@ -128,7 +128,7 @@ class LocalProjectFiles:  # ProjectFiles
             raise MatfitError(ErrorCode.INVALID_INPUT, f"JSON 형식 오류: {rel}: {e}") from e
 
     def exists(self, rel: str) -> bool:
-        return self._abs(rel).is_file()
+        return is_file(self._abs(rel))
 
     def remove_dir(self, rel_dir: str, within: str) -> bool:
         """폴더 `rel_dir`과 그 안의 파일을 지운다. `rel_dir`이 프로젝트 폴더 `within` 바로 아래의 일반 폴더가 아니면

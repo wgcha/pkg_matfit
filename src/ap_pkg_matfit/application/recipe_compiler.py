@@ -21,6 +21,7 @@ from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade, check
 from ap_pkg_matfit.domain.cohesive import uses_param
+from ap_pkg_matfit.domain.dupont_identify import STATIC
 from ap_pkg_matfit.domain.hardening import RATE_EXAMPLE, RATE_KEYS, RATE_PAIR_MSG, RATE_WHERE, RateStart
 from ap_pkg_matfit.domain.material_cards import effective_material_modes
 from ap_pkg_matfit.domain.materials import (
@@ -50,6 +51,7 @@ from .recipe_links import (
 from .registry import Registry
 from .speed_plan import JOINT, joint_rate_count, not_faster, speed_groups, speeds_text
 from .speed_scope import REFERENCE_RATES, FitStage, borrowed_rates, one_speed_kinds, unused_rates, used_speeds
+from .tape_fit import KIND_TEXT, LABELS, is_fit_param, missing_coupon
 from .tape_recipes import TapeRecipe
 from .compression_recipes import CompressionRecipe
 
@@ -245,6 +247,38 @@ def _fast_test_lock(stage: StageSpec, source: StageSpec) -> str:
             f"받기' 칸에서 {static}{kind.label} 시험의 저속 단계를 고르세요")
 
 
+def _slow_base(recipe: RecipeSpec, stage: StageSpec) -> bool:
+    """이 단계가 같은 시험의 앞 단계(느린 속도)의 확정값을 받는가."""
+    return any(st.test == stage.test and stage.lock_from == f"{st.id}.{dict(st.outputs).get('lock')}" for st in recipe.stages)
+
+
+def _table_rates(recipe: RecipeSpec) -> dict[str, str]:
+    """이 시험의 느린 단계를 바탕으로 속도 항을 찾는 계획에서, 찾을 수 없어(`TestKind.slow_base_unseen`) 어느 단계도 찾지 않는 속도 값과 그
+    까닭. 재료 표에 값이 있으면 확인되지 않은 채 카드에 들어간다."""
+    searched, out = {k for st in recipe.stages for k in st.material_keys}, {}
+    for st in recipe.stages:
+        kind = TEST_KINDS.get(st.test)
+        if kind is not None and kind.slow_base_unseen and _slow_base(recipe, st):
+            own = {f"{m}.{name}" for m in dict.fromkeys(k.partition(".")[0] for k in st.material_keys) for name in kind.slow_base_unseen}
+            out.update({k: kind.slow_base_reason for k in sorted(own - searched)})
+    return out
+
+
+def _unlocked_static(stage: StageSpec, lock_keys: Sequence[str], baseline: ParameterSet) -> str:
+    """듀폰 지그의 속도 단계가 받는 확정값에 이 시험의 정적 값(노멀 T0·G1C, 전단 S0·G2C)이 빠져 있으면 알리는 글, 다 있으면 "".
+    빠진 값은 맞추지 않은 재료 표의 값으로 굳어, 찾는 고속 값이 그 차이를 메운다(DCB만 맞춘 정적 단계를 전단이 받을 때 등)."""
+    side = next(s for s in dupont_fit.SIDES.values() if s.test.test_id == stage.test)
+    tapes = dict.fromkeys(k.partition(".")[0] for k in stage.material_keys if is_fit_param(k))
+    lost = [k for m in tapes for k in (f"{m}.{side.params[name]}" for name in STATIC) if k not in {*lock_keys, *stage.material_keys}]
+    if not lost:
+        return ""
+    table = baseline.as_dict()
+    values = ", ".join(f"{label} {table[k]:g}" if k in table else label for k in lost for label in (LABELS[k.partition(".")[2]],))
+    coupon = KIND_TEXT[next(kind for kind in ("dcb", "enf") if not missing_coupon(lost[0], (kind,)))]
+    return (f"앞 단계의 확정값에 이 시험이 쓰는 값이 없어 맞추지 않은 재료 표의 값({values})으로 고정합니다. 이 값이 틀리면 여기서 찾는 고속 "
+            f"값도 틀리니, 앞 단계에 {coupon} 시편 케이스와 이 값을 넣어 함께 찾으세요")
+
+
 def _static_rivals(recipe: RecipeSpec, stage: StageSpec) -> tuple[str, ...]:
     """확정값을 받지 않아 정적 값을 찾는 단계(`TestKind.rate_by_stage`)와 같은 값을 찾는 같은 계열의 정적 시험 단계."""
     kind = TEST_KINDS.get(stage.test)
@@ -393,6 +427,10 @@ class RecipeCompiler:
                 why = f"{', '.join(k.label for k in one)} 시험은 속도 항 없이 맞추므로" if len(one) < len(kinds) else "한 속도 카드라서"
                 warn("baseline", f"{why} 재료 표의 속도 값({', '.join(given)})은 쓰지 않습니다")
             base = ParameterSet(tuple((k, v) for k, v in base.values if k not in gone))
+        for key, why in _table_rates(recipe).items():
+            if value := base.as_dict().get(key):
+                warn("baseline", f"{key}는 찾지 않고 재료 표의 값 {value:g}로 고정되어 카드에 남습니다 — {why}. 이 값을 확인하지 않았으면 재료 "
+                                 "표에서 지우세요")
         if fixed := self._fixed_rate_pairs(recipe, set(base.as_dict())):
             for key, (value, label) in fixed.items():
                 warn("baseline", f"{key}는 찾지 않고 참고값표 {label}의 추정값 {value:g}로 고정합니다(재료 값이 없어서) — {RATE_WHERE}에 "
@@ -718,6 +756,7 @@ class RecipeCompiler:
             # Lock 원천
             lock_source: LockSource | None = None
             lock_keys: tuple[str, ...] = ()
+            mixed_rate = ""
             if st.lock_from is not None:
                 if st.lock_from.startswith("project:"):
                     body = st.lock_from[len("project:"):]
@@ -825,16 +864,22 @@ class RecipeCompiler:
                     bad(f"{path}.material_keys", f"{k}: {why} — 이 키를 탐색하면 실행에서 실패하거나 효과가 없다")
             if joint and test_kind is not None:
                 self._check_joint(test_kind, st, cases, f"{path}.material_keys", bad, warn)
+            slow_unseen = test_kind.slow_base_unseen if test_kind is not None and _slow_base(recipe, st) else ()
             for k in st.material_keys:
                 mat, _, name = k.partition(".")
                 ref_rates = REFERENCE_RATES.get(name, ())
                 if ref_rates and not any(f"{mat}.{r}" in base_keys for r in ref_rates):
                     bad(f"{path}.material_keys", _no_reference_rate(k, f"{mat}.{ref_rates[0]}"))
+                elif test_kind is not None and name in slow_unseen:
+                    warn(f"{path}.material_keys", f"{k}: {test_kind.slow_base_reason}")
                 elif ref_rates and st.test in FRAME_TESTS and k not in {*base_keys, *project.manual_bounds()}:
                     warn(f"{path}.material_keys", f"{k}의 시작값이 비어 있어 모델 범위 전체에서 찾습니다 — 시편 설계 탭의 "
                                                   "[초기값 추정]으로 먼저 넣으세요")
                 if test_kind is not None and name in test_kind.unseen_keys:
                     bad(f"{path}.material_keys", f"{k}: {test_kind.unseen_reason}")
+            if lock_keys and not mixed_rate and st.test in FRAME_TESTS and (
+                    lacking := _unlocked_static(st, lock_keys, project.baseline)):
+                warn(f"{path}.lock_from", lacking)
             search = SearchSpace(tuple(st.material_keys), tuple(lower), tuple(upper), tuple(kunits),
                                  tuple(hard_lo), tuple(hard_hi), tuple(initial), tuple(logs), tuple(sources),
                                  tuple(kinds) if any(kinds) else (), tuple(limited) if any(limited) else (),

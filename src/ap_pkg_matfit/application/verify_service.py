@@ -202,6 +202,16 @@ class VerifyService:
         return VerifyStudy(variants=(VerifyVariant("base", "기본", pkg),), case_ids=cases)
 
     def check(self, study: VerifyStudy) -> tuple[Issue, ...]:
+        """실행할 수 있는가: `_known_issues` + 시편 케이스. 시편 케이스는 칸마다 NOT_FOUND로 실패하므로 실행하기 전에 막는다."""
+        project = self._projects.load()
+        coupons = [cid for cid in study.case_ids if (c := project.case(cid)) is not None
+                   and c.test_id in (*TAPE_TESTS, *COMPRESSION_TESTS)]
+        told = Issue(ErrorCode.INVALID_INPUT, "case_ids",
+                     f"가상검증은 PKG 설계안을 견주는 곳이라 테이프·압축 시편의 케이스({', '.join(coupons)})는 쓸 수 없습니다 — "
+                     "굽힘·충격 케이스를 고르세요")
+        return (*self._known_issues(study), *((told,) if coupons else ()))
+
+    def _known_issues(self, study: VerifyStudy) -> tuple[Issue, ...]:
         """구조 검사 + 프로젝트 대조(알 수 없는 PKG·케이스·재료 모델·메쉬·프로필·솔버, PKG에 없는 덮어쓰기 재료 키)."""
         out = list(study_issues(study))
         project = self._projects.load()
@@ -248,7 +258,7 @@ class VerifyService:
 
     def save_study(self, study: VerifyStudy) -> VerifyStudy:
         study = normalized(study)
-        errors = tuple(i for i in self.check(study) if i.severity == "error")
+        errors = tuple(i for i in self._known_issues(study) if i.severity == "error")     # 시편 케이스는 탭이 열 때 알리고 뺀다
         if errors:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"가상검증 설정 오류 {len(errors)}건: {errors[0].message}",
                               issues=errors)

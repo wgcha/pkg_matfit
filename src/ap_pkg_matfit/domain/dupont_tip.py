@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-import dataclasses
 import math
 from collections.abc import Callable
 from functools import lru_cache
@@ -17,7 +16,7 @@ from .dupont_spec import DupontMeshSpec
 from .mesh import _EDGES, scaled_jacobians
 from .rig_blocks import _disk, tip_mesh_plan
 
-_SIZE_END_MM, _CAP_END_MM, _MESH_END_MM = 500.0, 1.0e4, 0.05        # 고칠 값을 찾는 끝: 치수와 요소 크기 칸의 범위
+_SIZE_END_MM, _CAP_END_MM = 500.0, 1.0e4        # 고칠 값을 찾는 끝: 화면 칸의 범위
 _REL_TOL = 1e-8                    # 메쉬 검사는 전역 좌표로 계산해 끝자리가 다르다
 
 
@@ -53,22 +52,20 @@ def tip_shape(diameter: float, length: float, cap_radius: float | None, mesh: Du
 
 
 def _first_fit(ok: Callable[[float], bool], start: float, step: float, end: float) -> float | None:
-    """`start`에서 `end` 쪽으로 점점 크게 옮겨 처음 `ok`인 값(세 자리로, 되는 쪽으로 자른다). 없으면 None."""
-    up = step > 1.0
-    near = min if up else max                                   # 끝을 넘지 않게
-    bad, good = start, near(start * step, end)
+    """`start`에서 `end`까지 점점 크게 키워 처음 `ok`인 값(세 자리로 올림). 없으면 None."""
+    bad, good = start, min(start * step, end)
     while not ok(good):
         if good == end:
             return None
         step **= 1.5
-        bad, good = good, near(good * step, end)
+        bad, good = good, min(good * step, end)
     for _ in range(12):
         middle = math.sqrt(bad * good)
         bad, good = (bad, middle) if ok(middle) else (middle, good)
     digit = 10.0 ** (math.floor(math.log10(good)) - 2)
-    count = (math.ceil if up else math.floor)(good / digit)
-    for k in range(20):                                         # 층 수가 바뀌는 자리에서는 잘라 낸 값이 다시 안 될 수 있다
-        value = float(f"{(count + k if up else count - k) * digit:.3g}")
+    count = math.ceil(good / digit)
+    for k in range(20):                                         # 층 수가 바뀌는 자리에서는 올린 값이 다시 안 될 수 있다
+        value = float(f"{(count + k) * digit:.3g}")
         if ok(value):
             return value
     return None
@@ -76,7 +73,7 @@ def _first_fit(ok: Callable[[float], bool], start: float, step: float, end: floa
 
 def tip_faults(tip: TipSpec, mesh: DupontMeshSpec) -> list[tuple[str, str]]:
     """(칸, 글). 값은 모두 범위 안이고 끝 R이 반지름 이상이어야 한다. 글이 말한 값을 넣으면 팁의 메쉬가 된다. 모양이 아니라 메쉬 설정
-    때문에 안 되는 것(자코비안 하한을 높인 경우 등)은 메쉬 검사에 맡긴다."""
+    때문에 안 되는 것(자코비안 하한을 높인 경우 등)은 메쉬 검사에 맡긴다. 화면에 칸이 있는 지름·길이·끝 R만 권한다(팁의 메쉬는 자동)"""
     diameter, length = float(tip.diameter_mm), float(tip.length_mm)
     cap = None if tip.cap_radius_mm is None else float(tip.cap_radius_mm)
     limit = float(mesh.max_aspect_ratio)
@@ -91,8 +88,8 @@ def tip_faults(tip: TipSpec, mesh: DupontMeshSpec) -> list[tuple[str, str]]:
         sj, flat, _thin = tip_shape(diameter, long, radius, mesh)
         return square(sj) and short(flat)
 
-    def fits(d: float, radius: float | None, by: DupontMeshSpec = mesh) -> bool:
-        sj, flat, thin = tip_shape(d, length, radius, by)
+    def fits(d: float, radius: float | None) -> bool:
+        sj, flat, thin = tip_shape(d, length, radius, mesh)
         return square(sj) and short(flat) and short(thin)
 
     if fits(diameter, cap):
@@ -105,7 +102,7 @@ def tip_faults(tip: TipSpec, mesh: DupontMeshSpec) -> list[tuple[str, str]]:
     if not deep(length, cap):
         wide = None if cap is None else _first_fit(lambda v: deep(length, v), cap, 1.05, _CAP_END_MM)
         rounder = None if wide is None else f"R을 {wide:g} mm 이상으로 키우"
-        level = "평평하게(비움) 하" if cap is not None and deep(length, None) else None
+        level = "0(평평)으로 하" if cap is not None and deep(length, None) else None
         # 가장자리의 기울기는 길이와 무관하다. 둥근 끝의 높이는 반지름을 넘지 않으므로 지름만큼 긴 팁으로 본다
         if cap is not None and not square(tip_shape(diameter, max(length, diameter), cap, mesh)[0]):
             if level is None:
@@ -130,19 +127,15 @@ def tip_faults(tip: TipSpec, mesh: DupontMeshSpec) -> list[tuple[str, str]]:
     ratio = tip_shape(diameter, length, cap, mesh)[2]
     if short(ratio):
         return out
-    size = _first_fit(lambda v: fits(diameter, cap, dataclasses.replace(mesh, tip_axial_size_mm=v)),
-                      float(mesh.tip_axial_size_mm), 0.9, _MESH_END_MM)
-    finer = None if size is None else f"팁 축 방향 요소 크기를 {size:g} mm 이하로 줄이"
     many = f"팁의 요소가 가늘고 길어집니다(종횡비 {ratio:.3g}, 한도 {limit:g})"
     if cap is None:
         big = _first_fit(lambda v: fits(v, None), diameter, 1.1, _SIZE_END_MM)
         add("tip.diameter_mm", f"팁 지름이 {diameter:.6g} mm로 작아 {many}",
-            "지름을 키우" if big is None else f"지름을 {big:g} mm 이상으로 키우", finer)
+            "지름을 키우" if big is None else f"지름을 {big:g} mm 이상으로 키우")
     else:
         big = _first_fit(lambda v: fits(diameter, v), cap, 1.1, _CAP_END_MM)
-        thick = None if big or finer else "팁 지름과 R을 함께 키우"
         add("tip.cap_radius_mm", f"팁 끝 R이 {cap:.6g} mm면 팁의 단면을 잘게 나눠 {many}",
-            None if big is None else f"R을 {big:g} mm 이상으로 키우", finer, thick)
+            "팁 지름과 R을 함께 키우" if big is None else f"R을 {big:g} mm 이상으로 키우")
     return out
 
 

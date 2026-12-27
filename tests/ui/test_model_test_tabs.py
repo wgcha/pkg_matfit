@@ -28,13 +28,14 @@ def test_infer_tests_from_cases_and_recipes(tmp_path):
     empty = type(m).__new__(type(m))
     object.__setattr__(empty, "cases", ())
     object.__setattr__(empty, "enabled_tests", ())
-    assert infer_tests(empty) == ("bending", "impact", "tape", "tape_impact", "compression")   # 알 수 없는(빈) 프로젝트는 전부 보인다
+    assert infer_tests(empty) == ("bending", "impact", "tape", "tape_impact", "tape_shear", "compression")   # 알 수 없는(빈) 프로젝트는 전부 보인다
 
 
 def test_template_decides_visible_tabs(tmp_path):
     expect = {"standard_2stage": ("bending", "impact"), "bending_3point": ("bending",),
               "chit_impact": ("impact",), "tape_static": ("tape",), "tape_static_fast": ("tape", "tape_impact"),
-              "tape_fast": ("tape_impact",), "compression_static": ("compression",)}
+              "tape_fast": ("tape_impact",), "tape_fast_shear": ("tape_shear",),
+              "compression_static": ("compression",)}
     assert set(expect) == set(pt.TEMPLATE_IDS)
     for tid, tests in expect.items():
         assert _app(tmp_path, tid).project_service.project_tests() == tests, tid
@@ -45,7 +46,8 @@ def test_bending_project_hides_impact_and_plus_enables_it(tmp_path, make_window)
     page = make_window(app).pages["model"]
     assert _visible(page) == ["시편 설계", "3점굽힘"]
     assert page.test_tabs.button.isVisibleTo(page)
-    assert [a.text() for a in page.test_tabs.menu.actions()] == ["소형충격", "테이프 정적", "테이프 고속", "압축"]
+    assert [a.text() for a in page.test_tabs.menu.actions()] == ["소형충격", "테이프 정적", "테이프 고속",
+                                                                  "테이프 고속 전단", "압축"]
     page.test_tabs.menu.actions()[0].trigger()
     assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격"]
     assert page.sub_tabs.currentIndex() == page.impact_tab_index
@@ -55,9 +57,10 @@ def test_bending_project_hides_impact_and_plus_enables_it(tmp_path, make_window)
     page.test_tabs.menu.actions()[0].trigger()
     page.test_tabs.menu.actions()[0].trigger()
     assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격", "테이프 정적", "테이프 고속"]
-    assert [a.text() for a in page.test_tabs.menu.actions()] == ["압축"]
+    assert [a.text() for a in page.test_tabs.menu.actions()] == ["테이프 고속 전단", "압축"]
     page.test_tabs.menu.actions()[0].trigger()
-    assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격", "테이프 정적", "테이프 고속", "압축"]
+    page.test_tabs.menu.actions()[0].trigger()
+    assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격", "테이프 정적", "테이프 고속", "테이프 고속 전단", "압축"]
     assert not page.test_tabs.button.isVisibleTo(page)       # 더 켤 시험이 없으면 버튼도 숨김
 
 
@@ -68,6 +71,19 @@ def test_tape_template_opens_with_its_own_tab(tmp_path, make_window):
     page.sub_tabs.setCurrentIndex(next(i for i in range(page.sub_tabs.count()) if page.sub_tabs.tabText(i) == "테이프 정적"))
     for key in win.pages:                                    # 모든 화면이 테이프뿐인 프로젝트를 읽는다
         getattr(win.pages[key], "reload_project", lambda: None)()
+
+
+def test_shear_template_opens_with_its_own_tab(tmp_path, make_window, pump):
+    """전단만 든 프로젝트에는 전단 탭만, 노멀만 든 프로젝트에는 노멀 탭만 보인다. 3번 표에서 시험 이름이 잘리지 않는다."""
+    win = make_window(_app(tmp_path, "tape_fast_shear"))
+    assert _visible(win.pages["model"]) == ["시편 설계", "테이프 고속 전단"]
+    data = win.pages["data"]
+    win.tabs.setCurrentWidget(data)
+    win.resize(1280, 720)
+    item, table = data.case_table.item(0, 1), data.case_table
+    assert item.text() == "테이프 고속 전단"
+    assert pump(lambda: table.columnWidth(1) >= table.fontMetrics().horizontalAdvance(item.text()) + 16, 10)
+    assert _visible(make_window(_app(tmp_path, "tape_fast")).pages["model"]) == ["시편 설계", "테이프 고속"]
 
 
 def test_old_project_without_field_keeps_its_tests(tmp_path, make_window, project):

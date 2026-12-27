@@ -1409,7 +1409,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = leaf(group("recipe-combo", "시험 레시피(방법) × PKG별 확정"), "confirm", _cmd_recipe_combo_confirm,
               "PKG별 확정(→ 조건별 케이스에 확정 모델 반영)")
     sp.add_argument("--kind", required=True, choices=RECIPE_LINKS.kinds(),
-                    help="시험 종류(bend = 굽힘, rig = CHIT, tape = 테이프 정적, tape_impact = 테이프 고속)")
+                    help="시험 종류(bend = 굽힘, rig = CHIT, tape = 테이프 정적, tape_impact = 테이프 고속, tape_shear = 테이프 고속 전단,"
+                         " compression = 압축)")
     sp.add_argument("method", metavar="METHOD", help="시험 레시피(방법) ID")
     sp.add_argument("--package", action="append", default=None, metavar="P",
                     help="PKG 또는 테이프 시편 ID(여러 번). 없으면 대상 중 확정이 안 된 것")

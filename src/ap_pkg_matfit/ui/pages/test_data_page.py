@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
 
 from ap_pkg_matfit.application.curve_table import TableMapping, monotonic_end_index
 from ap_pkg_matfit.domain.geometry import COMPRESSION_TESTS, TAPE_TESTS, is_specimen
-from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import TAPE_SHEAR, TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.combo_tabs import package_makeup
@@ -129,6 +129,7 @@ C_CASE, C_TEST, C_ROLE, C_DATA, C_END, C_RECIPE = range(len(CASE_COLUMNS))
 # 1280 창에서 가로 스크롤 없음(긴 상태 글은 툴팁과 표 아래 상태 줄). 산포 분석 탭(넓은 오른쪽)에서도 상태 열이 남는다.
 CASE_CAPS = {C_CASE: 110, C_TEST: 82, C_ROLE: 56, C_DATA: 80, C_END: 70}
 TAPE_CAPS = {**CASE_CAPS, C_TEST: 98, C_DATA: 92, C_END: 84}     # 테이프·압축 시편의 케이스가 있을 때(시험 이름·종료 시간이 길다)
+SHEAR_CAPS = {**TAPE_CAPS, C_TEST: 126}         # "테이프 고속 전단"이 잘려 "테이프 고속"과 헷갈리지 않게
 ROLES = (("fit", "피팅"), ("validation", "검증"))
 ROLE_TIP = ("피팅 = 4. 해석 계획 › 최적화의 단계가 맞추는 케이스, 검증 = 맞춘 물성을 확인만 하는 케이스(가상검증은 역할과 "
             "관계없이 케이스를 고릅니다). 칸을 더블클릭하거나 F2로 고르면 바로 저장합니다.")
@@ -386,6 +387,8 @@ class TestDataPage(QWidget):
             cases = ()
         t = self.case_table
         caps = TAPE_CAPS if any(c.test_id in (*TAPE_TESTS, *COMPRESSION_TESTS) for c in cases) else CASE_CAPS
+        if any(c.test_id == TAPE_SHEAR.test_id for c in cases):
+            caps = SHEAR_CAPS
         grow = C_CASE if any(_impact_record(c.test_id) for c in cases) else None
         if (caps, grow) != (t.caps, t.grow):
             t.set_caps(caps, grow)

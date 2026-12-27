@@ -18,7 +18,7 @@ def test_template_ids_and_listing():
     assert tuple(t.template_id for t in tpls) == pt.TEMPLATE_IDS
     assert all(t.recipe_yaml and t.package.layers for t in tpls)
     assert [t.template_id for t in tpls if t.packages or t.curves or t.profile] == [
-        "tape_static", "tape_static_fast", "tape_fast", "compression_static"]
+        "tape_static", "tape_static_fast", "tape_fast", "tape_fast_shear", "compression_static"]
     # CHIT 템플릿만 예시 케이스가 없다(사용자가 만든 조건만 케이스)
     assert [t.template_id for t in tpls if not t.cases] == ["chit_impact"]
 

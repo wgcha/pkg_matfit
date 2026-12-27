@@ -8,24 +8,30 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
+
 from .cohesive import CohesiveLaw, ModeLaw
 from .dupont_calc import ENERGY_MARGIN
 from .dupont_identify import Reading
-from .dupont_shear_calc import ShearCase, simulate
+from .dupont_shear_calc import ShearCase, rough_solver, simulate
 from .dupont_shear_geometry import travel_room
 from .dupont_shear_spec import ShearAssembly
 from .dupont_spec import DupontSpec
 from .errors import ErrorCode, Issue
+from .lowpass import lowpass, window_s
 from .opening import Opening
 from .tape_frame import TapeFrame
 from .tape_plan import ArmElastic, _round
 
 LOWPASS_HZ = 5000.0                # 지그의 울림(24 ~ 30 kHz)을 지우고 견준다. 목적함수 `tape_shear_v1`과 같은 값
 STRENGTH_CAUTION = 0.1             # 강도 쪽 민감도가 이보다 작으면 추정한 강도가 부정확하다
+PULSE_SENSE = 0.6                  # `judge`의 강도 민감도 ÷ `reads_both`의 사각 펄스 식(예시 조건 3,000개에서 문턱 근처의 가운데 값 0.57)
+LEFT_LOAD = 0.1                    # 거른 하중이 끝에 이 몫보다 많이 남으면 떨어지지 않은 것으로 본다
 PEEL_LIMIT = 0.05                  # 벌리는 일 ÷ 미끄러뜨리는 일이 이보다 크면 알린다
 SIDE_STRIPS = 4                    # 옆 띠를 높이로 나누는 수
 
-SHEAR_READING = Reading(simulate, LOWPASS_HZ, "속도나 질량을 올리세요", STRENGTH_CAUTION, ("미끄러짐", "미끄러져"))
+SHEAR_READING = Reading(simulate, LOWPASS_HZ, "속도나 질량을 올리세요", STRENGTH_CAUTION, ("미끄러짐", "미끄러져"), many_valleys=True,
+                        rough=rough_solver)
 
 
 def _strips(frame: TapeFrame) -> tuple[tuple[float, float], ...]:
@@ -67,6 +73,25 @@ def case_of(frame: TapeFrame, spec: DupontSpec, panel: ArmElastic, mode1: ModeLa
         jig_stiffness=s.material.e_mpa * foot / s.thickness_mm, strips=_strips(frame),
         lever_mm=(thick + frame.tape_thickness_mm) / 2.0, tape_mm=frame.tape_thickness_mm, mode1=mode1,
         velocity_mm_s=velocity, end_time_s=end_time_s)
+
+
+def reads_both(time: np.ndarray, force: np.ndarray, velocity: float, mass_t: float, end_time_s: float) -> bool:
+    """이 곡선 하나로 전단 강도와 파괴 에너지를 모두 "주의" 없이 추정할 수 있는가. 처음 속도를 고를 때 쓰는 싼 어림이라 계산기로 풀지
+    않고 거른 곡선의 모양만 본다(계약 §6.3).
+
+    - 에너지: 테이프가 떨어지고(끝에 하중이 남지 않음) 충격량이 테이프를 다 떼는 에너지의 `ENERGY_MARGIN`배를 가진 팁이 잃는 양을 넘지 않는다.
+    - 강도: 충격량이 같을 때 강도가 바꾸는 것은 하중이 걸린 시간뿐이라, 그 시간이 거르는 창보다 짧으면 거른 곡선에 남지 않는다. 같은
+      충격량의 사각 펄스를 거른 것으로 보고 민감도(`judge`와 같은 뜻)를 어림한다."""
+    seen = lowpass(time, force, LOWPASS_HZ)
+    top, window = float(seen.max()), window_s(LOWPASS_HZ)
+    impulse = float(((force[1:] + force[:-1]) / 2.0 * np.diff(time)).sum())
+    if not (top > 0.0 and impulse > window * top) or seen[-1] > LEFT_LOAD * top:
+        return False
+    if impulse > (1.0 - math.sqrt(1.0 - 1.0 / ENERGY_MARGIN)) * mass_t * velocity:
+        return False
+    lasted = impulse / top                                                  # 거른 하중이 걸린 시간
+    beyond = 1.0 - (window / lasted) ** 2                                   # 그 가운데 거르는 창이 만들지 않은 몫
+    return PULSE_SENSE * math.sqrt(lasted / end_time_s * beyond * (2.0 + beyond)) >= STRENGTH_CAUTION
 
 
 def offset_note(spec: DupontSpec) -> str:
@@ -116,4 +141,4 @@ def load_issues(asm: ShearAssembly, panel: ArmElastic, law: CohesiveLaw, *, velo
     return tuple(out)
 
 
-__all__ = ["LOWPASS_HZ", "SHEAR_READING", "case_of", "load_issues", "offset_note"]
+__all__ = ["LOWPASS_HZ", "SHEAR_READING", "case_of", "load_issues", "offset_note", "reads_both"]

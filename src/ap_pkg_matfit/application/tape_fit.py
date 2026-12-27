@@ -39,22 +39,25 @@ if TYPE_CHECKING:
     from .project_service import ProjectService
     from .recipe_links import RecipeLink, RecipeLinkService
 
-KIND_TEXT = {"dcb": "DCB", "enf": "ENF", "frame": "듀폰 프레임"}
+KIND_TEXT = {"dcb": "DCB", "enf": "ENF", "frame": "듀폰 프레임", "shear": "듀폰 프레임(전단)"}
 # 시편 종류 → 계산기의 계수 이름(`ModeLaw`) → 재료 파라미터
 PARAM_OF: Mapping[str, Mapping[str, str]] = {
     "dcb": {"modulus": "coh_e", "strength": "coh_t0", "energy": "coh_g1c", "fg": "coh_fg1"},
     "enf": {"modulus": "coh_g", "strength": "coh_s0", "energy": "coh_g2c", "fg": "coh_fg2"},
-    "frame": {"strength": "coh_t0", "energy": "coh_g1c", "strength_rate": "coh_t1", "energy_inf": "coh_g1c_inf"}}
+    "frame": {"strength": "coh_t0", "energy": "coh_g1c", "strength_rate": "coh_t1", "energy_inf": "coh_g1c_inf"},
+    "shear": {"strength": "coh_s0", "energy": "coh_g2c", "strength_rate": "coh_s1", "energy_inf": "coh_g2c_inf"}}
 # 재료 표 머리글과 같은 이름(시험이 확인한다)
 LABELS: Mapping[str, str] = {
     "coh_e": "수직 강성", "coh_t0": "수직 강도", "coh_g1c": "파괴에너지 I", "coh_fg1": "평탄 비율 I",
     "coh_g": "전단 강성", "coh_s0": "전단 강도", "coh_g2c": "파괴에너지 II", "coh_fg2": "평탄 비율 II",
     "coh_t1": "고속 강도 기울기", "coh_edot_t": "강도 기준 속도", "coh_g1c_inf": "고속 파괴에너지 I",
-    "coh_edot_g1": "파괴에너지 기준 속도"}
+    "coh_edot_g1": "파괴에너지 기준 속도", "coh_s1": "고속 전단 강도 기울기", "coh_edot_s": "전단 강도 기준 속도",
+    "coh_g2c_inf": "고속 파괴에너지 II", "coh_edot_g2": "파괴에너지 II 기준 속도"}
 _DOMAIN_WORDS = {"modulus": "강성 계수", "strength": "최대 응력", "energy": "파괴 에너지", "fg": "평탄 구간 비율 fg"}
 # 피팅 변수 → 그 값을 정하는 시편 종류
-_KINDS_OF_KEY: Mapping[str, tuple[str, ...]] = {"coh_t0": ("dcb", "frame"), "coh_g1c": ("dcb", "frame"), "coh_s0": ("enf",),
-                                                "coh_g2c": ("enf",), "coh_t1": ("frame",), "coh_g1c_inf": ("frame",)}
+_KINDS_OF_KEY: Mapping[str, tuple[str, ...]] = {
+    "coh_t0": ("dcb", "frame"), "coh_g1c": ("dcb", "frame"), "coh_s0": ("enf", "shear"), "coh_g2c": ("enf", "shear"),
+    "coh_t1": ("frame",), "coh_g1c_inf": ("frame",), "coh_s1": ("shear",), "coh_g2c_inf": ("shear",)}
 _ONE_AT_A_TIME = Lock()                # 닫았다 바로 다시 연 창이 앞 창이 하던 계산을 기다려 그 결과를 쓴다
 SPREAD = 1.5                           # 케이스별 추정값이 이 비를 넘게 다르면 알린다
 TOO_FAR = 4.0                          # 이 비를 넘으면 평균의 자동 탐색 범위(1/2~2배)가 모든 케이스의 값을 담지 못한다
@@ -230,7 +233,7 @@ def _suggested(estimated: BeamEstimate, drift: ParamDrift) -> bool:
 
 
 def suggested_params(kinds: Iterable[str]) -> frozenset[str]:
-    """이 종류의 시편들이 있으면 기본으로 고를 변수 이름(DCB·듀폰 프레임 = 수직 방향, ENF = 전단 방향)."""
+    """이 종류의 시편들이 있으면 기본으로 고를 변수 이름(DCB·듀폰 프레임 = 수직 방향, ENF·전단 프레임 = 전단 방향)."""
     return frozenset(PARAM_OF[k][n] for k in kinds if k in PARAM_OF for n in ("strength", "energy"))
 
 
@@ -238,6 +241,11 @@ def missing_coupon(key: str, kinds: Iterable[str]) -> str:
     """그 변수를 정하는 시편이 없으면 이유, 있거나 접착 변수가 아니면 ""."""
     need = _KINDS_OF_KEY.get(key.partition(".")[2], ())
     return "" if not need or not set(need).isdisjoint(kinds) else f"{KIND_TEXT[need[0]]} 시편 케이스가 있어야 정할 수 있음"
+
+
+def determines(kind: str, names: Iterable[str]) -> bool:
+    """이 종류의 시편으로 이 재료 값들 가운데 하나라도 정할 수 있는가."""
+    return any(kind in _KINDS_OF_KEY.get(n, ()) for n in names)
 
 
 def is_fit_param(key: str) -> bool:
@@ -346,18 +354,20 @@ class TapeFit:
         env = self._links.env()
         return tuple(self._fit_case(env, c, values) for c in ready_cases(env, TAPE_LINK, package, "테이프 정적", "하중–변위"))
 
-    def fit_cases(self, case_ids: Sequence[str]) -> tuple[FitCase, ...]:
-        """저장된 재료 값으로 추정에 넣을 케이스(에이전트). 확정·데이터가 없는 케이스는 뺀다."""
+    def fit_cases(self, case_ids: Sequence[str], lost: dict[str, str] | None = None) -> tuple[FitCase, ...]:
+        """저장된 재료 값으로 추정에 넣을 케이스(에이전트). 창처럼 피팅 역할만 쓰고, 확정·데이터가 없는 케이스는 뺀다(`lost`를 주면 뺀
+        케이스와 까닭을 넣는다)."""
         env = self._links.env()
         base, out = env.project.baseline.as_dict(), []
         for cid in dict.fromkeys(case_ids):
             case = env.project.case(cid)
-            if case is None or case.test_id != TAPE_STATIC.test_id:
+            if case is None or case.test_id != TAPE_STATIC.test_id or case.role != "fit":
                 continue
             try:
                 out.append(self._fit_case(env, case, base))
-            except MatfitError:
-                continue
+            except MatfitError as e:
+                if lost is not None:
+                    lost[cid] = e.message
         return tuple(out)
 
     def _fit_case(self, env: Any, case: CaseSpec, values: Mapping[str, float]) -> FitCase:
@@ -452,5 +462,5 @@ def tape_fit_for(app: Any) -> TapeFit | None:
 
 
 __all__ = ["KIND_TEXT", "LABELS", "PARAM_OF", "SPREAD", "TOO_FAR", "CaseSenses", "FitCase", "KeyNote", "StartValue",
-           "TapeEstimate", "TapeFit", "case_curve", "combine_senses", "fit_case", "is_fit_param", "missing_coupon", "mode_law",
+           "TapeEstimate", "TapeFit", "case_curve", "combine_senses", "determines", "fit_case", "is_fit_param", "missing_coupon", "mode_law",
            "ready_cases", "suggested_params", "tape_fit_for"]

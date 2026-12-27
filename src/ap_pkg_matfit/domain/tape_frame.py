@@ -91,8 +91,10 @@ def validate_frame(f: TapeFrame, base: str = "frame") -> tuple[Issue, ...]:
                       "테이프를 줄이거나 창판을 키우세요")
     room = (f.panel_b_mm - f.tape_b_mm) / 2.0                   # 창판이 테이프 가운데에서 벗어날 수 있는 거리
     if room > -_TOL and abs(f.panel_shift_b_mm) - room > _TOL:
+        fits = f.panel_b_mm - 2.0 * abs(f.panel_shift_b_mm)     # 이만큼 벗어나도 창판 안에 드는 테이프 세로
+        shorter = f", 또는 테이프 세로를 {fits:.4g} mm 이하로" if fits > 2.0 * w else ""
         bad("panel_shift_b_mm", f"창판이 테이프 가운데에서 {abs(f.panel_shift_b_mm):.6g} mm 벗어나 테이프가 창판 밖으로 "
-                                f"{abs(f.panel_shift_b_mm) - room:.4g} mm 나갑니다 — 벗어난 거리를 {room:.4g} mm 이하로 줄이거나 "
+                                f"{abs(f.panel_shift_b_mm) - room:.4g} mm 나갑니다 — 벗어난 거리를 {room:.4g} mm 이하로{shorter} 줄이거나 "
                                 "창판 세로를 키우세요")
     return tuple(out)
 

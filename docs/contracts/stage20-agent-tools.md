@@ -329,6 +329,8 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 - `data_import`: 테이프 고속은 점을 줄이지 않고 첫 충격이 끝난 곳까지만 쓴다. 영점·점 간격·때리기 전 구간의 문제는 `warnings`의 `data_check: …`로 온다.
 - `project_create`: 템플릿 `tape_static_fast`(테이프 정적 → 고속, 예시 데이터와 확정까지).
 
+**0.14.0(단계 30, `stage30-tape-shear.md` §8)**: 새 도구는 없다. 테이프 고속 전단(연결 종류 `tape_shear`, 시험 `tape.shear@1`)이 등록되어 `kind`를 받는 도구가 모두 이 종류를 받고, `package_get`·`package_patch`의 `frame`에 창판 벗어남 `panel_shift_b_mm`이 늘었다(0과 음수도 받는다). `method_get`은 전단 화면에 없는 칸(지그 판의 연결, 팁의 재질, 받침과 팁의 위치 b)을 보이지 않고, `fit_advise`의 시작값은 전단 시험이면 전단 강도와 파괴에너지 II를 찾는다. 0.13.0(압축)은 `stage29-compression.md` §11에 있다.
+
 #### 9.3.2 R0 도구 입출력
 입력 표기: `이름: 타입`(필수는 **굵게**), `=값`은 스키마 `default`, 범위는 서버 검증(`minimum`·`maximum`·`maxItems`·`maxLength`로도 적음). 기본값이 없는 선택 필드는 "안 줌 = 바꾸지 않음/전체". 출력은 `data` 키만 적는다(봉투는 §3). 목록은 상한을 넘으면 `<키>_more`(§8.1).
 

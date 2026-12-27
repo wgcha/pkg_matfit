@@ -1,5 +1,6 @@
 """시편 설계 탭 테이프 쪽의 [초기값 추정](계약 stage27c-tape-tab §6.3): 등록한 시험 데이터로 테이프 재료의 시작값을 찾아 재료 표에
-저장 전 값으로 넣는다. DCB·ENF는 하중–변위 곡선(`tape_fit`), 듀폰 프레임은 하중–시간 곡선(`dupont_fit`)이고 창은 글만 다르다.
+저장 전 값으로 넣는다. DCB·ENF는 하중–변위 곡선(`tape_fit`), 듀폰 프레임은 하중–시간 곡선(`dupont_fit`)이고 창은 글만 다르다. 듀폰
+프레임의 노멀과 전단은 같은 창이고 찾는 값의 이름만 다르다(`dupont_fit.frame_side`).
 
 - 단추는 재료 표(`MaterialTable`)가 갖는다. 추정할 수 없으면 꺼 두고 이유를 말풍선에 보인다.
 - 창은 바로 열리고 계산은 배경에서 한다(케이스마다 2~8초). 도중에 닫으면 결과를 버린다. 다시 열면 끝난 케이스는 바로 나온다.
@@ -20,12 +21,12 @@ from PySide6.QtGui import QBrush, QColor, QPaintEvent
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
                                QScrollArea, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ap_pkg_matfit.application.dupont_fit import ROUGH, DupontFit, FrameCase, dupont_fit_for
+from ap_pkg_matfit.application.dupont_fit import ROUGH, SHEAR, DupontFit, FrameCase, dupont_fit_for, frame_side
 from ap_pkg_matfit.application.speed_plan import SpeedChoice
-from ap_pkg_matfit.application.tape_fit import LABELS, FitCase, StartValue, TapeEstimate, TapeFit, mode_law, tape_fit_for
+from ap_pkg_matfit.application.tape_fit import FitCase, StartValue, TapeEstimate, TapeFit, mode_law, tape_fit_for
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.tape_coupon import TapeCoupon
-from ap_pkg_matfit.domain.test_kinds import TAPE_IMPACT
+from ap_pkg_matfit.domain.test_kinds import TAPE_SHEAR
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._tasks import start_task
 from ap_pkg_matfit.ui.pages.coupon_editor import CouponEditor
@@ -58,7 +59,7 @@ COUPON_TEXTS = Texts(
     "고쳐지지 않으므로 처음에는 체크를 꺼 둡니다.", MEASURE_TEXT)
 FRAME_TEXTS = Texts("하중–시간", "1~3초", "충격 에너지가 모자라거나 계산 곡선이 잘 맞지 않아 부정확할 수 있는 값입니다. 해석으로 "
                     "확인하세요.", f"{ROUGH}. 속도가 오를 때 파괴에너지는 커질 수도 줄 수도 있습니다.", True)
-DEFAULTS_TEXT = "{} 칸이 아직 기본값입니다. 테이프 정적 시험의 DCB로 먼저 정하거나, 칸을 비우고 느린 케이스로 찾으세요."
+DEFAULTS_TEXT = "{} 칸이 아직 기본값입니다. 테이프 정적 시험의 {}로 먼저 정하거나, 칸을 비우고 느린 케이스로 찾으세요."
 FIT_TEXT = {"yes": "예", "caution": "주의", "no": "어려움"}
 WAITING = "계산이 끝나면 추정값이 나옵니다."
 CHANGED = "그사이 시편이나 데이터가 바뀌어 이 추정값을 넣지 않았습니다. 창을 닫고 [초기값 추정]을 다시 누르세요."
@@ -276,9 +277,9 @@ class TapeEstimateDialog(QDialog):
 class TapeEstimator(QObject):
     """재료 표의 [초기값 추정] 단추를 테이프 시편 편집기의 화면 값과 `TapeFit`(듀폰 프레임은 `DupontFit`)에 잇는다."""
 
-    def __init__(self, fit: TapeFit, dupont: DupontFit, editor: CouponEditor, table: MaterialTable) -> None:
+    def __init__(self, fit: TapeFit, dupont: DupontFit, shear: DupontFit, editor: CouponEditor, table: MaterialTable) -> None:
         super().__init__(table)
-        self._tape, self._dupont, self._editor, self._table = fit, dupont, editor, table
+        self._tape, self._dupont, self._shear, self._editor, self._table = fit, dupont, shear, editor, table
         self._dialog: TapeEstimateDialog | None = None
         self._token = 0                        # 연 창의 번호: 닫은 창의 늦은 결과를 가려낸다
         self.run_dialog: Callable[[TapeEstimateDialog], Any] = lambda dlg: dlg.exec()      # 시험에서 바꿔 끼운다
@@ -290,13 +291,18 @@ class TapeEstimator(QObject):
         editor, at = None, table.parentWidget()
         while editor is None and at is not None:
             editor, at = at.findChild(CouponEditor), at.parentWidget()
-        fit, dupont = (make(editor.app) if editor is not None else None for make in (tape_fit_for, dupont_fit_for))
-        return None if fit is None or dupont is None or editor is None else TapeEstimator(fit, dupont, editor, table)
+        if editor is None:
+            return None
+        fit, dupont, shear = tape_fit_for(editor.app), dupont_fit_for(editor.app), dupont_fit_for(editor.app, TAPE_SHEAR.test_id)
+        return None if fit is None or dupont is None or shear is None else TapeEstimator(fit, dupont, shear, editor, table)
 
     @property
     def _fit(self) -> TapeFit | DupontFit:
         """지금 보는 시편 종류의 서비스."""
-        return self._dupont if self._editor.is_frame else self._tape
+        package = self._editor.package() if self._editor.is_frame else None
+        if package is None:
+            return self._dupont if self._editor.is_frame else self._tape
+        return self._shear if frame_side(self._editor.app.project_service.load(), package) is SHEAR else self._dupont
 
     def _cases(self) -> tuple[FitCase, ...] | tuple[FrameCase, ...]:
         package = self._editor.package()
@@ -320,14 +326,15 @@ class TapeEstimator(QObject):
             self._table.refresh_estimate()
             return None
         values, coupon, frame = self._table.values()[0], self._editor.coupon(), self._editor.is_frame
-        choices, chosen = self._dupont.speed_choices(cases) if frame else ((), None)
+        fit = self._fit
+        choices, chosen = fit.speed_choices(cases) if frame else ((), None)
 
         def issue(new: Mapping[str, float]) -> str:
             if not frame:
                 return _law_issue({**values, **new}, coupon)
-            unused = TAPE_IMPACT.rate_params if chosen.group is not None else ()    # 한 속도 카드는 재료 표의 속도 값을 쓰지 않는다
+            unused = fit.side.test.rate_params if chosen.group is not None else ()    # 한 속도 카드는 재료 표의 속도 값을 쓰지 않는다
             known = {k: v for k, v in {**values, **new}.items() if k.partition(".")[2] not in unused}
-            return self._dupont.law_issue(self._used(cases, chosen), known, coupon)
+            return fit.law_issue(self._used(cases, chosen), known, coupon)
         dlg = TapeEstimateDialog([c.case_id for c in self._used(cases, chosen)], values, self._table.start_value_problem, issue,
                                  lambda: self._same(cases), self._table, FRAME_TEXTS if frame else COUPON_TEXTS)
         self._dialog = dlg
@@ -340,7 +347,7 @@ class TapeEstimator(QObject):
                 def left() -> bool:
                     return self._left(token)
                 try:
-                    return token, self._dupont.estimate_for(choice, cases, left) if frame else self._tape.estimate(cases, left), ""
+                    return token, fit.estimate_for(choice, cases, left) if frame else fit.estimate(cases, left), ""
                 except Exception as e:  # noqa: BLE001 - 이유를 창에 보인다
                     return token, None, _plain(e)
             start_task(work, self._table, self._finished, self._crashed)
@@ -349,11 +356,11 @@ class TapeEstimator(QObject):
             nonlocal chosen
             chosen = choice
             dlg.begin([c.case_id for c in self._used(cases, choice)])
-            dlg.measure.setText(self._frame_measure(choice, coupon.tape_material))
+            dlg.measure.setText(self._frame_measure(fit, choice, coupon.tape_material))
             compute()
         if frame:
             dlg.set_speeds(choices, chosen)
-            dlg.measure.setText(self._frame_measure(chosen, coupon.tape_material))
+            dlg.measure.setText(self._frame_measure(fit, chosen, coupon.tape_material))
             dlg.speed_picked.connect(pick)
         dlg.first_painted.connect(compute)
         try:
@@ -371,12 +378,12 @@ class TapeEstimator(QObject):
         """고른 것이 쓰는 케이스."""
         return [c for c in cases if choice is None or choice.group is None or c.case_id in choice.group.case_ids]
 
-    def _frame_measure(self, choice: SpeedChoice, tape: str) -> str:
+    def _frame_measure(self, fit: DupontFit, choice: SpeedChoice, tape: str) -> str:
         """듀폰 프레임 창에 늘 보이는 줄. 재료 표의 정적 값에 고정하는데 그 값이 아직 기본값이면 알린다."""
-        names = [LABELS[p] for p in ("coh_t0", "coh_g1c") if self._table.is_default(tape, p)]
-        if not names or choice.group is not None or not self._dupont.has_static():
+        names = [fit.side.label(n) for n in ("strength", "energy") if self._table.is_default(tape, fit.side.params[n])]
+        if not names or choice.group is not None or not fit.has_static():
             return FRAME_TEXTS.measure
-        return f"⚠ {DEFAULTS_TEXT.format('·'.join(names))}\n{FRAME_TEXTS.measure}"
+        return f"⚠ {DEFAULTS_TEXT.format('·'.join(names), 'ENF' if fit.side is SHEAR else 'DCB')}\n{FRAME_TEXTS.measure}"
 
     def _left(self, token: int) -> bool:
         """그 번호의 창을 닫았는가. 배경 스레드도 이것을 보고 멈춘다: 값은 화면 스레드만 바꾸고 여기서는 읽기만 한다."""

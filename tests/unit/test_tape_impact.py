@@ -16,13 +16,13 @@ from ap_pkg_matfit.domain.objectives import evaluate
 from ap_pkg_matfit.domain.results import SimulationResult
 from ap_pkg_matfit.domain.run_view import Observation, align_for_display
 from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec, ObservationSet
-from ap_pkg_matfit.domain.test_kinds import BUILTIN_TEST_KINDS, TAPE_IMPACT, TAPE_STATIC, TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import BUILTIN_TEST_KINDS, TAPE_IMPACT, TAPE_SHEAR, TAPE_STATIC, TEST_KINDS
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
 from ap_pkg_matfit.plugins.test_types.tape_impact import TapeImpact
 from tests.fixtures.tape_impact import FRAME_A, measured, tape_impact_registered
 
 OTHERS = tuple(k for k in BUILTIN_TEST_KINDS if k is not TAPE_IMPACT)
-BEFORE = BUILTIN_TEST_KINDS[:BUILTIN_TEST_KINDS.index(TAPE_IMPACT)]       # 테이프 고속 앞의 시험(뒤는 압축 둘, 단계 29 C3)
+BEFORE = BUILTIN_TEST_KINDS[:BUILTIN_TEST_KINDS.index(TAPE_IMPACT)]       # 테이프 고속 앞의 시험(뒤는 고속 전단과 압축 둘)
 LINKED = CaseSpec("imp_1", "spec_a", TAPE_IMPACT.test_id, TAPE_IMPACT.default_jig, "front", None, "fit",
                   TAPE_IMPACT.load_defaults, test_recipe_id="dupont--frame", test_recipe_hash="a" * 64)
 
@@ -30,20 +30,21 @@ LINKED = CaseSpec("imp_1", "spec_a", TAPE_IMPACT.test_id, TAPE_IMPACT.default_ji
 def test_the_kind_is_registered_after_the_tape_static_test():
     k = TAPE_IMPACT
     assert BUILTIN_TEST_KINDS[:len(BEFORE) + 1] == (*BEFORE, k) and BEFORE[-1] is TAPE_STATIC and TEST_KINDS.get(k.test_id) is k
-    assert {b.family for b in BUILTIN_TEST_KINDS[len(BEFORE) + 1:]} == {"compression"}
+    assert BUILTIN_TEST_KINDS[len(BEFORE) + 1] is TAPE_SHEAR
+    assert {b.family for b in BUILTIN_TEST_KINDS[len(BEFORE) + 2:]} == {"compression"}
     assert (k.x_axis, k.rate, k.rate_by_stage, k.mass_scaling) == ("time", "dynamic", True, True)
     assert k.recipe_link == TAPE_IMPACT_LINK.kind and TAPE_IMPACT_LINK.builds_model
     assert dict(k.load_defaults) == {"velocity": 2000.0, "mass": 5.0e-5, "end_time": 1.0e-3}
     assert not set(k.unseen_keys) & set(k.fit_keys[0]) and "ENF" in k.unseen_reason
-    assert not any(b.unseen_keys for b in OTHERS)                 # 다른 시험의 계획은 그대로다
+    assert not any(b.unseen_keys for b in OTHERS if b is not TAPE_SHEAR)     # 다른 시험의 계획은 그대로다
 
 
 def test_only_the_tape_impact_turns_the_rate_off_without_a_lock():
-    """테이프 고속과 충격 압축(단계 29 C3b, 같은 속도 고르기)만 확정값 없는 단계에서 속도 항을 끈다."""
+    """테이프 고속(노멀·전단)과 충격 압축(같은 속도 고르기)만 확정값 없는 단계에서 속도 항을 끈다."""
     with tape_impact_registered():
         assert [stage_rate(TAPE_IMPACT.test_id, lock) for lock in (None, "low.low")] == ["static", "dynamic"]
         assert material_rate(TAPE_IMPACT.test_id) == "dynamic"                  # 검증·발행은 단계가 없다
-    assert [k.family for k in OTHERS if k.rate_by_stage] == ["compression"]
+    assert [k.family for k in OTHERS if k.rate_by_stage] == ["tape", "compression"]
     for k in OTHERS:
         if not k.rate_by_stage:
             assert {stage_rate(k.test_id, lock) for lock in (None, "low.low")} == {material_rate(k.test_id)}
@@ -118,4 +119,6 @@ def test_data_that_ends_with_load_left_is_compared_up_to_its_end(cut, tmp_path):
 def test_the_other_objectives_still_compare_the_whole_curve(tmp_path):
     catalog = FileProfileCatalog(tmp_path)
     for k in OTHERS:
+        if k is TAPE_SHEAR:              # 같은 충격 기록이라 비교 범위도 테이프 고속과 같다
+            continue
         assert "compare_range" not in to_jsonable(catalog.objective(k.objective)) and not k.impact_record

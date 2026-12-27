@@ -443,6 +443,10 @@ class ComboLinkState:
             out.append(p.package_id)
         return tuple(out)
 
+    def fits(self, package: Any) -> bool:
+        """이 탭의 새 시험 레시피가 처음에 켤 만한 대상인가. 치수로도 가리는 시험만 바꾼다."""
+        return self.takes(package)  # type: ignore[attr-defined]
+
     def aim(self, package: Any) -> tuple[list[str], list[Exception]]:
         """새로 저장한 PKG·시편을, 대상이 하나도 없는 이 탭의 시험 레시피에 켠다(시험 레시피를 먼저 만들었을 때). 대상이 이미
         있으면 건드리지 않는다. 반환 = (켠 시험 레시피, 켜지 못한 까닭). 하나가 실패해도 나머지는 계속한다."""

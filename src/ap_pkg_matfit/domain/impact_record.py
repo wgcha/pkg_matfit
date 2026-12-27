@@ -12,6 +12,7 @@ from dataclasses import replace
 import numpy as np
 
 from .curves import CurveSeries, _trapz
+from .lowpass import window_s
 
 FIRST_LOAD = 0.15          # 시작점 = 하중의 크기가 가장 큰 값의 이 몫을 처음 넘는 점. 더 낮으면 잡음에 걸린다
 LEAD_S = 3.0e-5            # 시작점 앞에 남기는 시간(충돌부터 시작점까지는 약 17 µs). 정리한 기록에서는 이 시각이 시작점이다
@@ -21,6 +22,7 @@ MIN_QUIET_POINTS = 20      # 영점을 보는 데 필요한 때리기 전의 점
 IMPULSE_ERROR = 0.01       # 영점 때문에 충격량이 이보다 많이 틀리면 알린다
 REST_S = 2.0e-4            # 하중이 이만큼 쉬면 첫 충격이 끝난 것이다(지그 판의 울림 주기 약 70 µs의 3배)
 LONG_TAIL_S = 1.0e-3       # 첫 충격 뒤의 기록이 이보다 짧으면 자르지 않는다
+FINE_STEP_S = 5.0e-6       # 거른 뒤 견주는 시험은 점 간격이 이 이하면 거른 최대 하중이 1 % 안에서 맞는다
 
 
 def first_load(force: np.ndarray) -> int:
@@ -86,8 +88,9 @@ def first_impact(curve: CurveSeries) -> CurveSeries:
                    history=(*curve.history, f"trim:0..{end}/{curve.x.size}"))
 
 
-def record_notes(x: np.ndarray, y: np.ndarray) -> tuple[str, ...]:
-    """등록하기 전에 사용자가 고쳐야 할 것(없으면 빈 튜플). 끝점 번호는 `x`의 번호다."""
+def record_notes(x: np.ndarray, y: np.ndarray, lowpass_hz: float = 0.0) -> tuple[str, ...]:
+    """등록하기 전에 사용자가 고쳐야 할 것(없으면 빈 튜플). 끝점 번호는 `x`의 번호다. `lowpass_hz` = 데이터를 거른 뒤 견주는 시험이면
+    그 주파수(`TestKind.lowpass_hz`)."""
     i, top = first_load(y), float(np.abs(y).max())
     if top == 0:
         return ("하중이 모두 0입니다 — 하중 열을 확인하세요",)
@@ -98,7 +101,11 @@ def record_notes(x: np.ndarray, y: np.ndarray) -> tuple[str, ...]:
     if took > 0 and not RISE_S[0] <= took <= RISE_S[1]:
         return (f"하중이 오르는 데 {took:.2g}초가 걸려 고속 충격 기록으로는 너무 {'길' if took > RISE_S[1] else '짧'}습니다(보통 "
                 "0.00002 ~ 0.00004초) — 시간 단위를 확인하세요",)
-    if rise < MIN_RISE_POINTS:
+    lasts = float(x[-1]) - _start_time(x, y, i)
+    if lowpass_hz and lasts < (window := window_s(lowpass_hz)):
+        return (f"하중이 걸린 뒤의 기록이 {1e6 * lasts:.3g} µs뿐이라, {lowpass_hz / 1000:g} kHz로 거른 뒤 견주는 이 시험에는 너무 "
+                f"짧습니다(적어도 {1e6 * window:.0f} µs) — 테이프가 떨어질 때까지 담긴 기록을 넣으세요",)
+    if rise < MIN_RISE_POINTS and not (lowpass_hz and float(np.median(np.diff(x))) <= FINE_STEP_S * (1.0 + 1e-6)):
         return (f"점 간격이 {1e6 * float(np.median(np.diff(x))):.3g} µs라 하중이 오르는 동안의 점이 {rise}개뿐이어서 최대 하중이 낮게 남을 "
                 "수 있습니다 — 점 간격이 5 µs 이하(권장 1 µs)인 기록을 넣으세요",)
     out: list[str] = []

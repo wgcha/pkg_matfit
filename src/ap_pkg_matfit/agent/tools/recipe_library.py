@@ -106,7 +106,7 @@ def _list(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 RECIPE_LIBRARY_LIST = ToolSpec(
     name="recipe_library_list", title="시험 레시피 라이브러리 목록", tier=Tier.R0, since=SINCE, handler=_list,
     input_schema=object_schema({"kind": {"type": "string", "maxLength": 20,
-                                         "description": "연결 종류(combo_status의 kind: bend 굽힘, rig 시험기, tape 테이프 정적, tape_impact 테이프 고속, compression 압축). 안 주면 전부"}}),
+                                         "description": "연결 종류(combo_status의 kind: bend 굽힘, rig 시험기, tape 테이프 정적, tape_impact 테이프 고속, tape_shear 테이프 고속 전단, compression 압축). 안 주면 전부"}}),
     hints={"INVALID_INPUT": ("combo_status",)},
     description=(
         "단계: 2. 모델(시험 레시피 라이브러리). 표준으로 저장해 둔 시험기·지그 조건 목록을 본다(읽기만). data: recipes[{kind, "

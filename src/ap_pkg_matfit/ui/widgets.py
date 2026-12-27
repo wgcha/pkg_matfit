@@ -14,9 +14,10 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen, QPolygon
 from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QToolTip,
                                QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.domain.labels import RAW_CURVE, filtered_curve
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.run_data import (AWAITING, BLOCKED, CANCELLED, DEMO_TEXT, DONE, FAILED, METRIC_KO, PENDING, RUNNING,
-                                       Candidate, Kpi, Node, Observation, ParamRow, best_so_far)
+                                       Candidate, FilteredCurves, Kpi, Node, Observation, ParamRow, best_so_far)
 
 # 노드 상태 → (테두리, 배경, 글자, 아이콘)
 _NODE_STYLE = {
@@ -214,6 +215,8 @@ class OverlayChart(QWidget):
         self.case_combo = QComboBox()
         self.case_combo.setMinimumWidth(120)
         self.canvas, self.figure = make_canvas()
+        self._above: list[tuple] = []                             # 그림 위에 둔 범례의 (선, 이름)
+        self.canvas.mpl_connect("resize_event", lambda _e: self._fit_legend())
         head = QHBoxLayout()
         self.head = head
         t = QLabel(title)
@@ -247,18 +250,36 @@ class OverlayChart(QWidget):
 
     def draw(self, obs: Observation | None, curves: Mapping[str, tuple[np.ndarray, np.ndarray]],
              best_id: str | None, selected_id: str | None, empty: str = "곡선 데이터가 아직 없습니다.",
-             running: Sequence[str] = (), note: str = "") -> None:
+             running: Sequence[str] = (), note: str = "", filtered: FilteredCurves | None = None, scored: bool = True) -> None:
         """`running`: 아직 loss가 없는(다른 케이스 해석 중인) 후보 id. 끝난 케이스 곡선을 보라 점선으로 먼저 그린다.
-        `note`: 그림 왼쪽 위 안내 글(예: F–t 시작점 정렬 이동량·종료 시간 부족 경고)."""
+        `note`: 그림 왼쪽 위 안내 글(예: F–t 시작점 정렬 이동량·종료 시간 부족 경고).
+        `filtered`: 떨림을 거른 뒤 견주는 단계의 곡선. 있으면 이것을 굵게 그리고 거르지 않은 시험·최적·선택 곡선은 옅고 가늘게 깐다. 곡선이
+        많고 꼭대기가 시작에 몰려 있으므로 범례와 안내 글은 그림 위에 둔다.
+        `scored`: 합격 판정에 쓰는 케이스인가(범례의 말)."""
         fig = self.figure
         fig.clear()
+        self._above = []
+        self.canvas.setToolTip("")
         ax = fig.add_subplot(111)
         if obs is None and not curves:
             empty_axes(ax, empty)
             self.canvas.draw_idle()
             return
         theme.style_axes(ax, grid_axis="both")
-        if obs is not None:
+        used, thin = "", []                                       # 거른 곡선의 범례에 덧붙이는 말, 거르지 않은 곡선의 선
+        if filtered is not None and obs is not None:
+            used = "(판정)" if scored else "(지표)"
+            curves = filtered.simulated
+            self.canvas.setToolTip(f"굵은 선은 {filtered_curve(filtered.lowpass_hz, scored)}, 옅은 선은 {RAW_CURVE}입니다.")
+            if np.any(obs.hi > obs.lo):
+                ax.fill_between(obs.x, obs.lo, obs.hi, color="#9CA3AF", alpha=0.2, linewidth=0, label="시험 범위")
+            faint = {"linewidth": 0.8, "alpha": 0.75}
+            thin += ax.plot(*filtered.raw_test, color="#9CA3AF", **faint)
+            for cid, color in ((selected_id, "#FCD34D"), (best_id, "#93C5FD")):
+                if cid in filtered.raw_simulated and not (color == "#FCD34D" and cid == best_id):
+                    thin += ax.plot(*filtered.raw_simulated[cid], color=color, **faint)
+            ax.plot(*filtered.test, color="#4B5563", linestyle=(0, (4, 3)), linewidth=2.2, label=f"시험{used}", zorder=4)
+        elif obs is not None:
             ax.fill_between(obs.x, obs.lo, obs.hi, color="#9CA3AF", alpha=0.28, linewidth=0, label="시험 범위(최소–최대)")
             ax.plot(obs.x, obs.mean, color="#4B5563", linestyle=(0, (4, 3)), linewidth=1.6, label="시험 평균")
         first = first_run = True
@@ -274,19 +295,44 @@ class OverlayChart(QWidget):
             first = False
         if selected_id and selected_id in curves and selected_id != best_id:
             x, y = curves[selected_id]
-            ax.plot(x, y, color="#F59E0B", linewidth=2.2, label=f"선택 {selected_id}")
+            ax.plot(x, y, color="#F59E0B", linewidth=2.2, label=f"선택 {selected_id}{used}")
         if best_id and best_id in curves:
             x, y = curves[best_id]
-            ax.plot(x, y, color=theme.ACCENT, linewidth=2.4, label=f"최적 {best_id}")
+            ax.plot(x, y, color=theme.ACCENT, linewidth=2.4, label=f"최적 {best_id}{used}")
         if obs is not None:
             ax.set_xlabel(f"{_X_LABEL.get(obs.x_kind, obs.x_kind)} [{obs.x_unit}]")
             ax.set_ylabel(f"하중 [{obs.y_unit}]")
+        if thin:
+            self._legend_above(ax, tuple(thin), used, note)
+            self.canvas.draw_idle()
+            return
         ax.legend(loc="best")
         if note:              # 왼쪽 위: 충격 펄스는 초반 하중이 낮아 비어 있는 자리
             ax.text(0.01, 0.98, note, transform=ax.transAxes, ha="left", va="top", fontsize=8,
                     color=theme.DANGER if "⚠" in note else "#4B5563",
                     bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.8, "pad": 2})
         self.canvas.draw_idle()
+
+    def _legend_above(self, ax, thin: tuple, used: str, note: str) -> None:
+        """그림 위에 범례와 그 아래 안내 글. 굵은 선부터 적고 거르지 않은 곡선은 하나로 묶는다."""
+        items = sorted(zip(*ax.get_legend_handles_labels()), key=lambda it: (not it[1].startswith("시험("), used not in it[1]))
+        self._above = [*items, (thin, "거르지 않음")]
+        self._fit_legend()
+        if note:
+            ax.set_title(note, fontsize=8, fontweight="normal", color=theme.DANGER if "⚠" in note else "#4B5563", wrap=True)
+
+    def _fit_legend(self) -> None:
+        """그림 위의 범례를 폭에 드는 만큼 한 줄에 놓는다(창의 크기가 바뀌어도 다시)."""
+        from matplotlib.legend_handler import HandlerTuple
+        fig = self.figure
+        for columns in range(len(self._above), 0, -1):
+            for old in list(fig.legends):
+                old.remove()
+            legend = fig.legend(*zip(*self._above), loc="outside upper left", ncols=columns, handlelength=2.0, handletextpad=0.5,
+                                columnspacing=1.0, borderaxespad=0.2, borderpad=0.2,
+                                handler_map={tuple: HandlerTuple(ndivide=None, pad=0.2)})
+            if legend.get_window_extent().width <= fig.bbox.width:
+                break
 
 
 class ConvergenceChart(QWidget):
@@ -659,6 +705,7 @@ class KpiCard(QFrame):
 
     def set_kpi(self, k: Kpi | None) -> None:
         self.setToolTip(k.detail if k is not None else "")
+        self.name.setText(k.label if k is not None and k.label else METRIC_KO.get(self.metric_key, self.metric_key))
         if k is None or not math.isfinite(k.simulated):
             self.value.setText("-")
             self._set_sub("데이터 없음")

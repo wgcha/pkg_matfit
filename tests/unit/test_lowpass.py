@@ -10,7 +10,7 @@ from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
 from ap_pkg_matfit.domain.lowpass import lowpass
-from ap_pkg_matfit.domain.objectives import ObjectiveSpec, evaluate
+from ap_pkg_matfit.domain.objectives import align_simulated, evaluate, judged_curves
 from ap_pkg_matfit.domain.results import SimulationResult
 from ap_pkg_matfit.domain.specimens import ObservationSet
 from ap_pkg_matfit.infrastructure.files.profiles import BUILTIN_PROFILES, FileProfileCatalog
@@ -97,3 +97,19 @@ def test_bad_filters_are_refused(change):
     with pytest.raises(MatfitError) as e:
         replace(NORMAL, **change)
     assert e.value.code is ErrorCode.INVALID_INPUT and "lowpass_hz" in e.value.message
+
+
+def test_the_drawn_curves_have_the_judged_peaks():
+    """화면과 리포트가 그리는 거른 곡선의 꼭대기가 지표와 같고, 거르지 않는 시험의 곡선은 자르기만 한다."""
+    t, after = np.linspace(-1e-4, 9e-4, 1001), np.linspace(0.0, 1.2e-3, 2401)
+    data, analysis = curve(t, ringing(t, 900.0)), curve(after, ringing(after, 300.0))
+    ev = run(data, analysis, SHEAR)
+    test, sim = judged_curves(data, align_simulated(data, analysis, SHEAR)[0], SHEAR.lowpass_hz)
+    assert (test.y.max(), sim.y.max()) == (ev.metrics[0].observed, ev.metrics[0].simulated)
+    assert test.y.max() < 0.8 * data.y.max() and sim.x[-1] <= data.x[-1]
+    assert judged_curves(data, analysis, 0.0)[0] is data
+
+
+def test_a_filter_needs_the_measured_range():
+    with pytest.raises(MatfitError):
+        replace(SHEAR, compare_range="full")

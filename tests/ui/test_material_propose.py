@@ -421,7 +421,7 @@ def test_alias_write_failure_warns_keeps_file_and_still_notifies_panels(make_win
     assert page.material_table.remember_pairs()
     assert page.save_package()
     assert sorted(called["reload_project"]) == sorted(page.test_panels) == [
-        "bending", "compression", "impact", "tape", "tape_impact"]                       # 모두 다시 읽는다
+        "bending", "compression", "impact", "tape", "tape_impact", "tape_shear"]         # 모두 다시 읽는다
     assert sorted(called["package_saved"]) == ["bending", "impact"]                    # PKG를 쓰는 시험에 늘 알린다
     msg = page.pkg_message.text()
     assert msg.startswith("PKG 저장됨") and "이름 기억(다른 이름 파일 쓰기) 실패" in msg and "그대로 둡니다" in msg

@@ -27,7 +27,7 @@ from ap_pkg_matfit.domain.hashing import canonical_json
 from ap_pkg_matfit.domain.refs import ArtifactRef
 
 from .project_files import LocalProjectFiles
-from .replacing import attempts
+from .replacing import attempts, read_bytes
 
 PROJECT_STAMP = "config/app_version.json"
 SETTINGS_STAMP = "app_version.json"
@@ -66,7 +66,7 @@ class NewerProject:
 def _read_object(path: Path) -> dict:
     """JSON 객체(없거나 깨졌으면 빈 객체: 버전 기록이 깨져도 프로젝트를 못 열게 하지 않는다)."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_bytes(path).decode("utf-8"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}

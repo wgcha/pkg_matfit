@@ -69,6 +69,7 @@ class TestKind:
     data_note: str = ""                               # 3번 데이터 등록 자리의 한 줄 안내(빈 글 = 안내 없음)
     rate_by_stage: bool = False                       # 앞 단계 확정값이 없는 피팅 단계는 "static"으로 푼다(stage_rate)
     impact_record: bool = False                       # 데이터를 등록할 때 충격 기록으로 정리하고 검사한다(`domain/impact_record`), 점은 줄이지 않는다
+    lowpass_hz: float = 0.0                           # 목적함수가 데이터를 거르는 주파수(0 = 거르지 않음). 충격 기록을 검사할 때 쓴다
     unseen_keys: tuple[str, ...] = ()                 # 이 시험의 곡선에 나타나지 않아 찾을 수 없는 재료 값(후보로 고르면 컴파일 오류)
     unseen_reason: str = ""                           # 그 까닭과 고치는 방법(사용자 글)
     rate_params: tuple[str, ...] = ()                 # rate_by_stage: 속도에 따른 변화를 적는 재료 값. 한 속도 카드는 이 값을 쓰지 않는다
@@ -79,10 +80,13 @@ class TestKind:
     # 뒤 단계가 그 확정값을 받아 속도 항만 찾는다(기준 속도에서 속도 항이 0인 식). "joint" = 한 단계가 모든 속도의 곡선으로 정적 이름
     # 값과 속도 항을 함께 찾는다(어느 속도에서도 강도를 올리는 식이라 가장 느린 곡선에도 속도 효과가 섞인다)
     rate_base: Literal["slowest", "joint"] = "slowest"
+    # rate_by_stage: 바탕이 정적 시험이 아니라 이 시험의 느린 단계일 때 찾을 수 없는 속도 값과 그 까닭(사용자 글)
+    slow_base_unseen: tuple[str, ...] = ()
+    slow_base_reason: str = ""
     # 6번 결과 탭 지표 카드(시험 플러그인이 재는 지표 가운데). 빈 튜플 = 곡선 x 축으로 정한다(`run_data.card_metrics`): 시간이면
     # 최대 충격력·충격량·접촉 시간, 변위면 5대 지표. 파괴 지표 대신 흡수 에너지를 재는 시험(테이프 정적·준정적 압축)이 채운다
     kpi_metrics: tuple[str, ...] = ()
-    start_estimate: bool = False                      # 시편 설계 탭의 [초기값 추정]으로 곡선에서 시작값을 어림한다(테이프 정적·고속)
+    start_estimate: bool = False                      # 시편 설계 탭의 [초기값 추정]으로 곡선에서 시작값을 어림한다(테이프 정적·고속·고속 전단)
     # 방법 화면 [하중 추가]가 짓는 새 케이스 ID의 방식 기호(연결의 `new_case_id == "target_tag"`일 때: `<시편>_<기호><번호>`, 예: 압축
     # 준정적 cyl_s1·충격 cyl_i1). 빈 글 = 기호 없이 `<시편>_<번호>`
     case_tag: str = ""
@@ -298,21 +302,22 @@ TAPE_IMPACT = TestKind(
     speed_values=("수직 강도와 파괴 에너지", "속도에 따른 강도·파괴 에너지"), rate_name="테이프 속도",
 )
 
-# 테이프 고속 전단(단계 30, 세운 듀폰 지그). 하중·데이터·속도 고르기의 규칙은 노멀과 같다. 아직 BUILTIN_TEST_KINDS에 없어 화면·도구에는
-# 나오지 않는다(켜는 일은 B3의 마지막 커밋): 시험은 등록·해제 고정 장치로 돌린다.
+# 테이프 고속 전단(단계 30, 세운 듀폰 지그). 하중·데이터·속도 고르기의 규칙과 결과 카드(하중–시간 지표)·[초기값 추정]은 노멀과 같다.
 TAPE_SHEAR = replace(
     TAPE_IMPACT, test_id="tape.shear@1", label="테이프 고속 전단", model_tab="tape_shear", model_tab_label="테이프 고속 전단",
     jig_kind="tape_shear", default_jig="jig.dupont.shear@1", input_panel="tape_shear", recipe_link="tape_shear",
-    load_defaults=(("end_time", 1.0e-3), ("mass", 2.0e-4), ("velocity", 2000.0)),
+    load_defaults=(("end_time", 1.0e-3), ("mass", 2.0e-4), ("velocity", 2000.0)), curve_label="테이프 전단 F–t",
     fit_keys=(("coh_s0", "coh_g2c", "coh_s1", "coh_g2c_inf"), ()),
-    objective="tape_shear_v1", gate_profile="tape_shear_qualification_v1",
+    objective="tape_shear_v1", gate_profile="tape_shear_qualification_v1", lowpass_hz=5000.0,
     unseen_keys=("coh_t0", "coh_g1c", "coh_t1", "coh_g1c_inf"),
     unseen_reason="테이프를 옆으로 미는 시험이라 수직 값은 찾을 수 없습니다 — 후보에서 빼세요",
     speed_values=("전단 강도와 파괴 에너지 II", "속도에 따른 전단 강도·파괴 에너지 II"),
+    slow_base_unseen=("coh_s1",),                     # 느린 곡선도 테이프 속도가 빨라 두 단계의 강도 차이가 곡선에 나타나지 않는다
+    slow_base_reason="속도에 따른 전단 강도는 고속 전단 곡선끼리 견주어서는 찾기 어렵습니다. 필요하면 ENF 정적 시험을 더하세요",
 )
 
 BUILTIN_TEST_KINDS: tuple[TestKind, ...] = (THREE_POINT, FOUR_POINT, COMPACT_IMPACT, CHIT_IMPACT, TAPE_STATIC, TAPE_IMPACT,
-                                            COMPRESSION_STATIC, COMPRESSION_IMPACT)
+                                            TAPE_SHEAR, COMPRESSION_STATIC, COMPRESSION_IMPACT)
 
 # 프로그램 전체가 읽는 카탈로그(순서 = 화면 목록 순서). 첫 설명서가 기본 시험이다.
 TEST_KINDS = TestKindCatalog(BUILTIN_TEST_KINDS)

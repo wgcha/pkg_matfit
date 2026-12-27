@@ -123,3 +123,34 @@ def test_align_for_display_passthrough_without_time_objective():
     xy = (np.linspace(0, 1, 5), np.linspace(0, 2, 5))
     out = RV.align_for_display({"objective": {"curve": "force_displacement"}}, None, xy)
     assert out.xy is xy and out.shift_s is None and out.incomplete is False
+
+
+# ---------------------------------------------------------------- 떨림을 거르는 단계의 그림
+
+def _shear_stage(**kw):
+    return {"stage_id": "s", "kind": "fit", "test_id": "tape.shear@1",
+            "objective": {"time_align": "onset", "onset_fraction": 0.05, "lowpass_hz": 5000.0, **kw}}
+
+
+def test_filtered_curves_follow_the_objective_and_its_target():
+    """거르는 단계만. 여러 벌이면 평균이 아니라 목적함수가 견주는 곡선(`target`)을 거르고, 이미 당긴 해석 곡선을 주어도 같다."""
+    t = np.linspace(0.0, 5e-4, 501)
+    pulse = np.where(t < 1e-4, 1000.0, 0.0)
+    obs = RV.Observation("c", "time", "s", "N", t, pulse, pulse, pulse, target=(t, 1.2 * pulse))
+    late = (t + 2e-5, pulse)
+    out = RV.filtered_for_display(_shear_stage(), obs, {"a": late})
+    assert out.lowpass_hz == 5000.0 and out.raw_test[1].max() == pytest.approx(1200.0)
+    assert out.test[1].max() == pytest.approx(1.2 * out.simulated["a"][1].max(), rel=0.02) and out.test[1].max() < 1190.0
+    again = RV.filtered_for_display(_shear_stage(), obs, {"a": out.raw_simulated["a"]})
+    assert np.allclose(again.simulated["a"][1], out.simulated["a"][1])
+    assert RV.filtered_for_display(_shear_stage(lowpass_hz=0), obs, {"a": late}) is None
+    assert RV.filtered_for_display(_shear_stage(), None, {"a": late}) is None and RV.filtered_for_display(None, obs, {}) is None
+
+
+def test_a_validation_case_is_judged_by_the_last_fit_of_its_test():
+    fits = [{**_shear_stage(), "stage_id": k} for k in ("first", "last")]
+    normal = {"stage_id": "n", "kind": "fit", "test_id": "tape.impact@1", "objective": {}}
+    check = {"stage_id": "v", "kind": "validate", "cases": [{"case_id": "c", "test_id": "tape.shear@1"}]}
+    plan = {"stages": [*fits, normal, check]}
+    assert RV.judging_stage(plan, check, "c")["stage_id"] == "last" and RV.judging_stage(plan, check, "other") is None
+    assert RV.judging_stage(plan, normal, "x") is normal and RV.judging_stage(plan, None, "c") is None

@@ -8,8 +8,8 @@ T2-1 · 압축 시편 `CompressionEditor`, 단계 29 C2 — 압축 시편을 받
 
 시험 탭 목록·이름 = `TEST_KINDS.model_tabs`, 탭 내용 = 그 탭 시험의 `TestKind.input_panel`로 고른 패널
 (`PANEL_FACTORIES`): "jig" = 공용 지그 패널(`JigTestPanel`: 3점굽힘, 새 인장 …), "chit" = 소형충격 시험기
-패널(`ChitPanel`), "tape" = 테이프 정적 패널(`TapePanel`), "tape_impact" = 테이프 고속 패널(`TapeImpactPanel`), "compression" =
-압축 패널(`CompressionPanel`: 준정적·충격 압축이 한 탭). 모든 시험 패널은 2단계 공통 틀(`TestPanelFrame`)을 쓴다: 단계 표시줄 ① PKG → ② 미리보기·검사 →
+패널(`ChitPanel`), "tape" = 테이프 정적 패널(`TapePanel`), "tape_impact" = 테이프 고속 패널(`TapeImpactPanel`), "tape_shear" =
+테이프 고속 전단 패널(`TapeShearPanel`), "compression" = 압축 패널(`CompressionPanel`: 준정적·충격 압축이 한 탭). 모든 시험 패널은 2단계 공통 틀(`TestPanelFrame`)을 쓴다: 단계 표시줄 ① PKG → ② 미리보기·검사 →
 ③ 시험 레시피 확정, 같은 하위 탭 순서·버튼·상태 배지·3D 미리보기·메쉬 검사. 새 시험이 "jig"이면 이 파일을
 고치지 않는다(docs/contracts/test-kind.md §6). 이 페이지는 시험 키로 분기하지 않고 패널에 `PanelContext`
 (① PKG 상태·PKG 저장·다시 읽기)를 준다.
@@ -49,6 +49,7 @@ from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
 from ap_pkg_matfit.ui.pages.tape_impact_panel import TapeImpactPanel
 from ap_pkg_matfit.ui.pages.tape_panel import TapePanel
+from ap_pkg_matfit.ui.pages.tape_shear_panel import TapeShearPanel
 from ap_pkg_matfit.ui.pages.test_panel import PanelContext, ask_save, say
 from ap_pkg_matfit.ui.pages.test_tabs import TestTabs
 from ap_pkg_matfit.ui.pkg_preview import PkgPreview
@@ -61,6 +62,7 @@ PANEL_FACTORIES: dict[str, Callable[[PanelContext], QWidget]] = {
     "chit": lambda ctx: ChitPanel(ctx.app, ctx),
     "tape": TapePanel,
     "tape_impact": TapeImpactPanel,
+    "tape_shear": TapeShearPanel,
     "compression": CompressionPanel,
 }
 
@@ -513,9 +515,18 @@ class ModelPage(QWidget):
 
     def _open_design(self, side: str, panel: Any = None) -> None:
         """시험 패널에서 시편 설계 탭으로: 그 시험이 쓰는 쪽을 연다. 패널에 보이던 시편을, 테이프에서 그것이 없으면 그 시험이 쓰는
-        시편 종류를 연다(저장 안 한 편집이 있으면 고치던 시편 그대로)."""
+        시편 종류를 연다(저장 안 한 편집이 있으면 고치던 시편 그대로). 쓸 시편이 없다고 하는 시험(`new_specimen`)이면 그 처음 치수의 새
+        시편을 연다: 다른 시험의 시편을 고치면 그 시험의 확정이 풀린다."""
         self.sub_tabs.setCurrentIndex(self.pkg_tab_index)
-        if not self.show_side(side) or side == "pkg" or self.unsaved_package():
+        if not self.show_side(side) or side == "pkg":
+            return
+        new_specimen = getattr(panel, "new_specimen", lambda: None)
+        if new_specimen() is not None and not self.coupon_editor.draft:
+            if self._leave("새 시편") and (new := new_specimen()) is not None:      # 고치던 시편을 저장해서 쓸 시편이 생겼을 수 있다
+                self.coupon_editor.open_draft(*new)
+                say(self.pkg_message, "", "neutral")
+            return
+        if self.unsaved_package():
             return
         coupon = self._app.project_service.load().package(getattr(panel, "shown_package", None) or "")
         kinds = getattr(panel, "design_kinds", ())
@@ -547,13 +558,15 @@ class ModelPage(QWidget):
         self._each("packages_changed")
         self.refresh_materials()
 
-    def _aim_recipes(self, package_id: str) -> str:
-        """새로 저장한 PKG·시편을 대상이 하나도 없는 시험 레시피의 대상으로 켠다(시험 레시피를 먼저 만들었을 때). 반환 = 안내 글."""
+    def _aim_recipes(self, package_id: str, before: Any = None) -> str:
+        """새로 저장한 PKG·시편을 대상이 하나도 없는 시험 레시피의 대상으로 켠다(시험 레시피를 먼저 만들었을 때). 고쳐 저장한 시편이면
+        `before`(고치기 전)로는 쓸 수 없던 시험에만 켠다: 사람이 끈 대상을 다시 켜지 않는다. 반환 = 안내 글."""
         if getattr(self._app, "recipe_links", None) is None:
             return ""
         try:
             package = self._app.project_service.load().package(package_id)
-            aimed = [p.aim(package) for p in self.test_panels.values() if hasattr(p, "aim")]
+            aimed = [p.aim(package) for p in self.test_panels.values() if hasattr(p, "aim")
+                     and not (before is not None and p.fits(before))]
         except Exception as e:  # noqa: BLE001 - PKG·시편은 이미 저장됐다
             aimed = [([], [e])]
         done = [mid for mids, _failed in aimed for mid in mids]
@@ -746,8 +759,9 @@ class ModelPage(QWidget):
 
     def _apply_side(self, side: str) -> None:
         """시험 패널의 [미리보기]·[시험 레시피 확정] 전 저장: 그 시험이 쓰는 쪽을 보고 있을 때만(다른 쪽 편집은 건드리지
-        않는다). 테이프 시편은 고친 것이 있을 때만(연 시편이 없을 수 있다)."""
-        if side == self._side and (side == "pkg" or self.unsaved_package()):
+        않는다). 테이프 시편은 고친 것이 있을 때만(연 시편이 없을 수 있다). 저장 전인 새 시편은 저장하지 않는다: [시편 저장]만
+        프로젝트에 만들고 대상으로 켠다."""
+        if side == self._side and (side == "pkg" or self.unsaved_package()) and not getattr(self._specimen_editor(), "draft", ""):
             self._apply_package()
 
     def _apply_package(self) -> None:
@@ -756,24 +770,25 @@ class ModelPage(QWidget):
         if ed is not None:
             ed.sync_materials()                          # 이름을 고치던 재료 칸 → 재료 표의 행
             ps, gone = self._app.project_service, ed.coupon_id
-            if ps.load().package(gone) is None:          # 다른 곳에서 지운 시편을 말없이 되살리지 않는다
+            m = ps.load()
+            made = bool(getattr(ed, "draft", ""))
+            if made:
+                self._table_input()                      # 표를 저장할 수 없으면 새 시편도 만들지 않는다
+                if m.package(gone) not in (None, ed.written):
+                    ed.reload(m, keep=True)              # 그새 다른 곳에서 같은 ID를 썼다: 새 시편이 ID를 바꾼다
+            elif m.package(gone) is None:                # 다른 곳에서 지운 시편을 말없이 되살리지 않는다
                 raise ValueError(f"시편 {gone}이(가) 프로젝트에 없습니다(다른 곳에서 지웠습니다). 필요하면 [새로 만들기]로 "
                                  "다시 만드세요.")
-            ps.update_package(ed.package())
+            package = ed.package()
+            ps.update_package(package)
+            if made:
+                ed.written = package                     # 아래에서 재료 값을 쓰다 실패하면 아직 새 시편이다(`draft`가 남는다)
         elif self.kind_combo.currentData() == "imported":
             if not self.import_panel.apply():
                 raise ValueError(self.import_panel.message.text() or "가져온 패키지 적용 실패")
         else:
             self._save_layers()
-        vals, clear, errs = self.material_table.values()
-        if errs:
-            raise ValueError("재료 물성: " + " / ".join(errs[:3]))
-        bounds, berrs = self.material_table.manual_bounds()
-        if berrs:
-            raise ValueError("탐색 범위: " + " / ".join(berrs[:3]))
-        limits, lerrs = self.material_table.search_limits()
-        if lerrs:
-            raise ValueError("절대 한계: " + " / ".join(lerrs[:3]))
+        vals, clear, bounds, limits = self._table_input()
         ps = self._app.project_service
         changes = sorted(self.material_table.link_changes().items())
         # 재료카드 연결 변경: 쓰기 전에 적용할 카드를 모두 검사한다(apply와 같은 검사, 쓰기 없음). 하나라도 못 쓰면
@@ -817,11 +832,27 @@ class ModelPage(QWidget):
             if changes:          # 연결을 쓰다 멈췄다: 표의 저장 상태(연결·기준값)를 프로젝트에서 다시 읽는다(편집은 남김)
                 self.refresh_materials()
             raise
+        if ed is not None:
+            ed.draft, ed.written = "", None
         self.material_table.mark_saved()
         self.material_table.keep_remember(unsaved_aliases)      # 별칭 쓰기 실패: 다음 [PKG 저장]이 다시 쓴다
         self._modes_before_card.clear()
         self._pkg_dirty = False
         self._settle_agent_requests()                            # 저장 성공 → 적용 대기 요청을 applied로
+
+    def _table_input(self) -> tuple[Any, Any, Any, Any]:
+        """재료 표의 (값, 지운 칸, 탐색 범위, 절대 한계). 읽을 수 없는 칸이 있으면 ValueError."""
+        mt = self.material_table
+        vals, clear, errs = mt.values()
+        if errs:
+            raise ValueError("재료 물성: " + " / ".join(errs[:3]))
+        bounds, berrs = mt.manual_bounds()
+        if berrs:
+            raise ValueError("탐색 범위: " + " / ".join(berrs[:3]))
+        limits, lerrs = mt.search_limits()
+        if lerrs:
+            raise ValueError("절대 한계: " + " / ".join(lerrs[:3]))
+        return vals, clear, bounds, limits
 
     def _save_layers(self) -> None:
         """적층 PKG의 층·크기 저장. 블록 수를 1로 줄인 저장은 블록 정보를 지운다(편집기만 허용). 예전에 ID 없이 저장된 PKG는
@@ -852,6 +883,8 @@ class ModelPage(QWidget):
         if ed is not None and not ed.check_now():
             return False
         try:
+            before = None if ed is None else self._app.project_service.load().package(ed.coupon_id)
+            made = bool(getattr(ed, "draft", ""))
             self._apply_package()
         except Exception as e:  # noqa: BLE001
             # 표 입력 오류(ValueError)는 내용만 보여 준다("INTERNAL: ValueError:" 접두 없이)
@@ -859,6 +892,8 @@ class ModelPage(QWidget):
             self._save_failed = True
             return False
         self._save_failed = False
+        if made or before is not None:
+            self._aim_note = self._aim_recipes(ed.coupon_id, None if made else before)
         self.reload_project()
         alias_note, self._alias_note = self._alias_note, ""
         aim_note, self._aim_note = self._aim_note, ""
@@ -869,7 +904,7 @@ class ModelPage(QWidget):
         redo = (f"확정된 시험 레시피와 형상이 달라졌습니다. {'·'.join(stale)}: [미리보기]로 새 {cm.josa(what, '을/를')} 확인한 뒤 "
                 "[시험 레시피 확정]을 다시 누르세요.") if stale else ""
         if ed is not None:
-            notes = [redo, *(i.message for i in ed.warnings), *self._missing_note(), alias_note]
+            notes = [aim_note.strip(), redo, *(i.message for i in ed.warnings), *self._missing_note(), alias_note]
             text = " ".join(t if t.endswith(".") else f"{t}." for t in notes if t)
             say(self.pkg_message, f"시편 저장됨 — {text}" if text else "시편 저장됨", "warning" if text else "success")
             return True

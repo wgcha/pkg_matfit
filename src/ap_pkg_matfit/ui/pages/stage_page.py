@@ -23,7 +23,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QSpinBox, QSplitter, QTableWidgetItem, QWidget)
 
-from ap_pkg_matfit.application.dupont_fit import dupont_fit_for, speed_note
+from ap_pkg_matfit.application.dupont_fit import clear_curves, dupont_fit_for, speed_note
 from ap_pkg_matfit.application.fit_advisor import advisor_for
 from ap_pkg_matfit.application.plan_builder import fit_cases, new_plan_path, plan_head, plan_id, plan_target
 from ap_pkg_matfit.application.recipe_combos import specimen_package
@@ -33,7 +33,7 @@ from ap_pkg_matfit.application.speed_plan import (
 )
 from ap_pkg_matfit.application.tape_fit import tape_fit_for
 from ap_pkg_matfit.domain.errors import Issue
-from ap_pkg_matfit.domain.geometry import (COMPRESSION_TESTS, FRAME_TEST, IMPORTED_TESTS, MIXED_SPECIMEN_MSG, TAPE_TESTS,
+from ap_pkg_matfit.domain.geometry import (COMPRESSION_TESTS, FRAME_TESTS, IMPORTED_TESTS, MIXED_SPECIMEN_MSG, TAPE_TESTS,
                                             is_compression, is_imported, is_specimen, is_tape, mixed_plan_text,
                                             package_test_issue)
 from ap_pkg_matfit.domain.labels import GATE_POLICY_KO, LOCK_MODE_KO
@@ -123,6 +123,7 @@ class StagePage(QWidget):
         self._new_plan = False              # 이 화면에서 새로 만드는 계획(첫 저장 전): 저장 경로·ID·대상을 화면이 정한다
         self._speed_removed: tuple[StageRow, ...] = ()      # 속도 고르기가 계획에서 뺀 단계(다른 계획을 열거나 새로 시작할 때까지 되돌린다)
         self._speed_message = ""            # 속도를 고를 때의 안내 글(저장하면 지운다)
+        self._speed_gone = ("", "")         # (시험, 속도 고르기가 계획에서 뺀 단계의 글): 고르기 칸 말풍선(`_speed_warn`)
         self._auto_open = True              # 처음 보일 때 한 번: 계획 파일이 하나뿐이면 불러온다(`_open_only_plan`)
 
         self.picker = RecipePicker(app.project_root)
@@ -210,7 +211,8 @@ class StagePage(QWidget):
         speed = QHBoxLayout(self.speed_row)
         speed.setContentsMargins(0, 0, 0, 0)
         speed.setSpacing(8)
-        speed.addWidget(QLabel("속도"))
+        self.speed_label = QLabel("속도")
+        speed.addWidget(self.speed_label)
         speed.addWidget(self.speed_combo)
         speed.addWidget(self.speed_note, 1)
         tl.addWidget(self.speed_row)
@@ -256,7 +258,7 @@ class StagePage(QWidget):
         self.adaptive_check.toggled.connect(self._adaptive_toggled)
         self.profile_combo.currentIndexChanged.connect(self._profile_picked)
         self.table.itemChanged.connect(self._item_changed)
-        self.table.itemSelectionChanged.connect(self.update_run_stage)
+        self.table.itemSelectionChanged.connect(self._row_selected)
         self.run_stage_btn.clicked.connect(self.run_selected_stage)
         self.speed_combo.activated.connect(self._speed_picked)
         self.verify.submitted.connect(self.plan_submitted)
@@ -297,7 +299,7 @@ class StagePage(QWidget):
             m = self._app.project_service.load()
         except Exception:  # noqa: BLE001
             return ()
-        return fit_cases(m, test, self._source_of(), lock_from=lock_from)
+        return fit_cases(m, test, self._source_of(), lock_from=lock_from, clear=clear_curves(self._app.project_service))
 
     def _source_of(self):  # noqa: ANN202 - ScatterService.source_of | None
         return getattr(getattr(self._app, "scatter", None), "source_of", None)
@@ -333,10 +335,10 @@ class StagePage(QWidget):
             options = seen_options(r.test, ps.fit_key_options(role, target, r.test))
         except Exception:  # noqa: BLE001
             options = ()
-        rated = r.test == FRAME_TEST and bool(r.lock_from)     # 고속 값을 찾는 단계: 앞 단계의 확정값을 재료 값에 덮어 판정한다
+        rated = r.test in FRAME_TESTS and bool(r.lock_from)     # 고속 값을 찾는 단계: 앞 단계의 확정값을 재료 값에 덮어 판정한다
         fit = self._tape_fit(r.test)
         judge = fit.judge if fit is not None else None
-        if judge is not None and r.test == FRAME_TEST:
+        if judge is not None and r.test in FRAME_TESTS:
             values = {**(m.baseline.as_dict() if m is not None else {}), **self._lock_values(r.lock_from)}
             judge = partial(judge, values=values, rated=rated)
         return StagePickDialog(r.stage_id, r.test, cases, stale, options, r.cases, r.material_keys, role, self,
@@ -352,7 +354,9 @@ class StagePage(QWidget):
 
     def _tape_fit(self, test: str):  # noqa: ANN202 - TapeFit | DupontFit | None
         """그 테이프 시험의 판정 서비스. 테이프 시험이 아니면 None."""
-        return None if test not in TAPE_TESTS else (dupont_fit_for if test == FRAME_TEST else tape_fit_for)(self._app)
+        if test in FRAME_TESTS:
+            return dupont_fit_for(self._app, test)
+        return tape_fit_for(self._app) if test in TAPE_TESTS else None
 
     def advise_fn(self, row: int):  # noqa: ANN201 - (케이스, 후보 키) → FitAdvice | None
         """[변수 추천] 함수(단계 22 K3): 행의 Stage ID·시험·평가 수로 `FitAdvisor.advise_plan`을 부른다. 평가 수가 변수 수
@@ -938,10 +942,21 @@ class StagePage(QWidget):
                         objective=obj, gate_profile=gate)
 
     # ---- 속도 고르기(한 속도 카드 / 속도 항까지, `application/speed_plan`)
-    def _speed_test(self) -> str:
-        """계획에 있는, 속도 항을 단계에서 켜고 끄는 시험. 없으면 ""."""
+    def _speed_tests(self) -> tuple[str, ...]:
+        """계획에 있는, 속도 항을 단계에서 켜고 끄는 시험(계획에 나온 순서)."""
         kinds = (TEST_KINDS.get(r.test) for r in self.model.rows)
-        return next((k.test_id for k in kinds if k is not None and k.rate_by_stage), "")
+        return tuple(dict.fromkeys(k.test_id for k in kinds if k is not None and k.rate_by_stage))
+
+    def _speed_test(self) -> str:
+        """고르기 칸이 보이는 시험: 표에서 고른 줄의 시험, 그런 시험이 아니면 계획의 첫 시험. 없으면 ""."""
+        tests, i = self._speed_tests(), self._current()
+        picked = self.model.rows[i].test if 0 <= i < len(self.model.rows) else ""
+        return picked if picked in tests else next(iter(tests), "")
+
+    def _row_selected(self) -> None:
+        self.update_run_stage()
+        if len(self._speed_tests()) > 1:
+            self.refresh_speed()
 
     def refresh_speed(self) -> None:
         """고르기 칸을 지금 프로젝트의 속도와 단계 표에 맞춘다(표가 두 방식과 다르면 "직접 고름")."""
@@ -954,6 +969,7 @@ class StagePage(QWidget):
             m = self._app.project_service.load()
         except Exception:  # noqa: BLE001 - 보조 표시: 프로젝트를 읽지 못하면 그대로 둔다
             return
+        self.speed_label.setText(f"{TEST_KINDS.get(test).label} · 속도" if len(self._speed_tests()) > 1 else "속도")
         choices = speed_choices(m, test, self._source_of())
         now = current_choice(self.model.rows, m, test, self._source_of())
         combo = self.speed_combo
@@ -964,6 +980,7 @@ class StagePage(QWidget):
             combo.model().item(i).setEnabled(c.enabled)
         combo.setCurrentIndex(-1 if now is None else choices.index(now))
         self.speed_note.setText(choice_note(now, test, self.model.rows))
+        self._show_speed_tip(test)
 
     def _speed_picked(self, i: int) -> None:
         """고른 방식으로 단계 표를 바꾼다(저장 전). 계획에서 뺀 단계는 저장한 뒤에도 들고 있다가 속도 항까지를 다시 고르면 되돌린다."""
@@ -986,6 +1003,8 @@ class StagePage(QWidget):
         self.model.rows = list(rows)
         target = self.sync_package()
         self.rebuild_table()
+        if len(self._speed_tests()) > 1:             # 줄이 늘거나 줄어도 방금 고른 시험을 계속 보인다
+            self.table.selectRow(max(k for k, r in enumerate(self.model.rows) if r.test == test))
         self._mark_dirty()
         problems = self.message.text() if self.model.issues() else ""
         have = {*m.baseline.as_dict(), *m.manual_bounds()}
@@ -993,13 +1012,19 @@ class StagePage(QWidget):
             and any(k not in have for r in rows if r.test == test for k in r.material_keys)
         self._speed_message = " · ".join(x for x in (note, target, ESTIMATE_FIRST if empty else "", problems) if x)
         self.message.setText(self._speed_message)
-        self._speed_warn(note if gone else "")
+        self._speed_warn(note if gone else "", test)
         if gone:                          # 사용자가 둔 단계가 사라졌다: 초록(문제 없음) 대신 경고색
             theme.set_tone(self.message, "warning")
 
-    def _speed_warn(self, note: str) -> None:
-        """속도 고르기가 계획에서 뺀 단계를 고르기 칸 말풍선 맨 앞에도 적는다(다음 고르기·다른 계획을 열 때까지). "" = 지운다."""
-        self.speed_combo.setToolTip(f"⚠ {note}\n\n{SPEED_TIP}" if note else SPEED_TIP)
+    def _speed_warn(self, note: str, test: str = "") -> None:
+        """속도 고르기가 계획에서 뺀 단계를 고르기 칸 말풍선 맨 앞에도 적는다(다음 고르기·다른 계획을 열 때까지). "" = 지운다. 시험이 둘인
+        계획에서는 고르기 칸이 그 시험(`test`)을 보일 때만 적는다."""
+        self._speed_gone = (test, note)
+        self._show_speed_tip(test)
+
+    def _show_speed_tip(self, test: str) -> None:
+        picked, note = self._speed_gone
+        self.speed_combo.setToolTip(f"⚠ {note}\n\n{SPEED_TIP}" if note and test == picked else SPEED_TIP)
 
     def _speed_new_row(self, test: str, cases: tuple[str, ...], role: str) -> StageRow:
         """`choose_speed`가 넣는 단계: 피팅 변수는 이 속도 구분에서 케이스의 시편으로 정할 수 있는 시험 종류의 기본 변수."""
@@ -1100,8 +1125,8 @@ class StagePage(QWidget):
     def _apply_widths(self) -> None:
         hh = self.table.horizontalHeader()
         # 1280×720 창에서 마지막 열(Lock 확정)까지 가로 스크롤 없이 보이는 폭(긴 값은 콤보 목록·툴팁)
-        for c, w in ((C_ID, 90), (C_TEST, 150), (C_CASES, 125), (C_KEYS, 125), (C_EVALS, 80), (C_GATE, 105),
-                     (C_EXEC, 143), (C_LOCK, 110), (C_FROM, 150)):     # 1280 폭에서 표 가로 스크롤 없음
+        for c, w in ((C_ID, 90), (C_TEST, 160), (C_CASES, 125), (C_KEYS, 125), (C_EVALS, 80), (C_GATE, 105),
+                     (C_EXEC, 143), (C_LOCK, 110), (C_FROM, 140)):     # 1280 폭에서 표 가로 스크롤 없음, "테이프 고속 전단"이 다 보임
             hh.resizeSection(c, w)
 
     def sync_from_table(self) -> None:

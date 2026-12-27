@@ -21,7 +21,7 @@ from ap_pkg_matfit.infrastructure.files.recipe_library_files import BUILTIN_RECI
 from tests.fixtures.make_project import FakeClock
 
 BUILTIN_IDS = ["comp_front", "comp_rear", "bend_front", "bend_rear", "bend3_std", "tape_static_std", "tape_impact_std",
-               "compression_std"]
+               "tape_shear_std", "compression_std"]
 BODY = {"chit": {"load_type": "compression", "side": "rear", "tip": {"radius_mm": 1.5}}, "roles": [["1", "fixed"]]}
 
 
@@ -76,7 +76,7 @@ def test_builtin_recipes_without_writing(tmp_path):
     st = _store(tmp_path)
     rows = st.entries()
     assert [e.recipe_id for e in rows] == BUILTIN_IDS
-    assert [e.kind for e in rows] == ["rig"] * 4 + ["bend", "tape", "tape_impact", "compression"]
+    assert [e.kind for e in rows] == ["rig"] * 4 + ["bend", "tape", "tape_impact", "tape_shear", "compression"]
     for e, raw in zip(rows, load_builtin_recipes()):
         shape = "template" if "template" in raw else "body"
         want = LibraryVersion(1, content_hash({"kind": raw["kind"], shape: raw[shape]}), "", "", True)
@@ -96,7 +96,7 @@ def test_builtin_resource_is_packaged_and_public():
     assert BUILTIN_RECIPES.is_file() and BUILTIN_RECIPES.parent.parent.name == "resources"   # 패키지 데이터 resources/**
     rows = load_builtin_recipes()
     needs_rig = [r["recipe_id"] for r in rows if "body" not in r]                            # 시험기 값은 template만
-    assert needs_rig == [*BUILTIN_IDS[:4], "tape_impact_std"] and not any("rig" in r["body"] for r in rows if "body" in r)
+    assert needs_rig == [*BUILTIN_IDS[:4], "tape_impact_std", "tape_shear_std"] and not any("rig" in r["body"] for r in rows if "body" in r)
 
 
 def test_content_returns_a_copy(tmp_path):

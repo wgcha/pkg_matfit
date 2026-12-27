@@ -134,7 +134,7 @@ def test_diagram_highlights_every_field(make_window, project):
     def accent() -> int:
         img = d.grab().toImage()
         return sum(img.pixelColor(x, y) == ACCENT for x in range(img.width()) for y in range(img.height()))
-    assert set(FRAME_DESCRIPTIONS) == set(ce.fields) and len(ce.fields) == 9
+    assert set(FRAME_DESCRIPTIONS) == set(ce.fields) and len(ce.fields) == 10
     plain = accent()
     for key, w in ce.fields.items():
         QApplication.sendEvent(w, QFocusEvent(QEvent.FocusIn))

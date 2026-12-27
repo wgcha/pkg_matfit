@@ -23,7 +23,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from ap_pkg_matfit.application import method_fields as mf
 from ap_pkg_matfit.application.recipe_combos import combo_id, condition_key, condition_method
-from ap_pkg_matfit.application.recipe_links import link_for, link_kind
+from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS, link_for, link_kind
 from ap_pkg_matfit.domain.data_digest import data_flags, end_time_nondefault
 from ap_pkg_matfit.domain.digest import clip_text
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
@@ -64,7 +64,8 @@ REASON_MAX = 160
 # 테이프 시편의 응답·입력 칸 → (치수 칸, 재료 이름 칸). DCB·ENF = tape, 듀폰 프레임 = frame
 _SPECIMENS: Mapping[str, tuple[tuple[str, ...], tuple[str, ...]]] = MappingProxyType({
     "tape": (tuple(name for name, _label in COUPON_SIZES), ("arm_material", "tape_material")),
-    "frame": (tuple(row[0] for row in FRAME_SIZES), ("panel_material", "tape_material"))})
+    "frame": ((*(row[0] for row in FRAME_SIZES), "panel_shift_b_mm"), ("panel_material", "tape_material"))})
+_SIGNED_SIZES = ("panel_shift_b_mm",)                 # 0과 음수도 되는 치수 칸
 HUMAN_HINT = ("request_human_action",)
 COMBO_HINT = ("combo_status",)
 
@@ -263,10 +264,10 @@ PACKAGE_GET = ToolSpec(
         "length_mm, width_mm, on_block, offset_x_mm, offset_y_mm}]까지 준다. 테이프 시편(kind=tape)이면 tape{kind(dcb|enf), "
         "length_mm, width_mm, arm_thickness_mm(판 한 장), tape_thickness_mm, crack_length_mm(초기 균열), arm_material, "
         "tape_material}이나, 듀폰 프레임이면 frame{tape_a_mm·tape_b_mm(테이프 테두리의 바깥 가로·세로), tape_width_mm(테이프 폭), "
-        "tape_thickness_mm, panel_a_mm·panel_b_mm·panel_thickness_mm(창판), panel_material, tape_material}도 준다(layers는 "
-        "여기서 만든 값. 지그 판·구멍은 method_get kind tape_impact). 압축 시편(kind=compression)이면 "
-        "compression{shape(cylinder|box|frustum), 그 모양의 치수(_mm), material}도 준다. 칸을 고치려면 이 index나 "
-        "tape·frame·compression 칸으로 package_patch를 부른다. "
+        "tape_thickness_mm, panel_a_mm·panel_b_mm·panel_thickness_mm(창판), panel_shift_b_mm(창판 벗어남, 고속 전단용), "
+        "panel_material, tape_material}도 준다(지그 판·구멍은 method_get kind tape_impact·tape_shear). 압축 시편이면 "
+        "compression{shape(cylinder|box|frustum), 치수(_mm), material}도 준다. 칸은 이 index나 "
+        "tape·frame·compression 칸으로 package_patch가 고친다. "
         "길이 mm. 읽기만 한다."))
 
 
@@ -360,7 +361,7 @@ def _patched_specimen(pkg: PackageSpec, part: str, args: Mapping[str, Any]) -> t
     if any(args.get(k) not in (None, [], {}) for k in others):
         raise invalid(part, f"{'듀폰 프레임' if part == 'frame' else '테이프'} 시편은 {part} 칸으로 고칩니다")
     (sizes, materials), now, given = _SPECIMENS[part], getattr(pkg, part), args.get(part) or {}
-    upd: dict[str, Any] = {k: _positive(given, k, f"{part}.{k}") for k in sizes}
+    upd: dict[str, Any] = {k: (_number if k in _SIGNED_SIZES else _positive)(given, k, f"{part}.{k}") for k in sizes}
     upd.update({k: given.get(k) for k in materials})
     upd = {k: v for k, v in upd.items() if v is not None and v != getattr(now, k)}
     build = tape_package if part == "tape" else frame_package
@@ -483,6 +484,8 @@ _COMPRESSION_ITEM = {"type": "object", "additionalProperties": False, "propertie
 
 _FRAME_ITEM = {"type": "object", "additionalProperties": False, "properties": {
     **{name: {"type": "number", "description": f"{label} mm({lo:g} ~ {hi:g})"} for name, label, lo, hi in FRAME_SIZES},
+    "panel_shift_b_mm": {"type": "number", "description": "창판 벗어남(위로) mm: 테이프 중심에서 창판 중심까지. 고속 전단용 시편만 쓰고 "
+                         "테이프 고속(노멀)은 0"},
     "panel_material": {"type": "string", "maxLength": 32, "description": "창판의 재료 이름(영문 소문자·숫자·_)"},
     "tape_material": {"type": "string", "maxLength": 32, "description": "테이프의 재료 이름(창판과 다르게)"}}}
 
@@ -582,7 +585,7 @@ def _model_preview(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 MODEL_PREVIEW = ToolSpec(
     name="model_preview", title="모델 미리보기", tier=Tier.R0, since=SINCE, handler=_model_preview,
     input_schema=object_schema({
-        "kind": {"type": "string", "maxLength": 20, "description": "시험 종류(combo_status의 kind: bend 굽힘·rig 시험기·tape 테이프 정적·tape_impact 테이프 고속·compression 압축)"},
+        "kind": {"type": "string", "maxLength": 20, "description": "시험 종류(combo_status의 kind: bend 굽힘·rig 시험기·tape 테이프 정적·tape_impact 테이프 고속·tape_shear 테이프 고속 전단·compression 압축)"},
         "method_id": id_prop("시험 레시피(방법) ID"),
         "package_id": id_prop("PKG ID"),
     }, ["kind", "method_id", "package_id"]),
@@ -639,7 +642,7 @@ def _combo_status(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 COMBO_STATUS = ToolSpec(
     name="combo_status", title="PKG별 시험 모델 확정 현황", tier=Tier.R0, since=SINCE, handler=_combo_status, core=True,
     input_schema=object_schema({"kind": {"type": "string", "maxLength": 20,
-                                         "description": "시험 종류(bend 굽힘, rig 시험기, tape 테이프 정적, tape_impact 테이프 고속, compression 압축). 안 주면 전부"}}),
+                                         "description": "시험 종류(bend 굽힘, rig 시험기, tape 테이프 정적, tape_impact 테이프 고속, tape_shear 테이프 고속 전단, compression 압축). 안 주면 전부"}}),
     hints=_hints(INVALID_INPUT=("project_overview",)),
     description=(
         "화면: 2. 모델(PKG별 확정 현황). 시험 레시피 × PKG 한 쌍마다 확정 상태를 준다: combos[{kind, method_id, "
@@ -987,9 +990,10 @@ METHOD_PATCH = ToolSpec(
 # ---------------------------------------------------------------- case_add
 
 def _free_case_id(kind: str, condition_id: str, package_id: str, taken: Iterable[str]) -> str:
-    """새 케이스 ID: `<조건 또는 시험 레시피>_<PKG>`, 테이프 고속은 시편 이름만(GUI [하중 추가]와 같다). 있으면 `_l2`, `_l3` …"""
+    """새 케이스 ID: `<조건 또는 시험 레시피>_<PKG>`, 테이프 고속·고속 전단은 시편 이름만(GUI [하중 추가]와 같다). 있으면 `_l2`, `_l3` …"""
     used = set(taken)
-    stem = (package_id if kind == "tape_impact" else f"{condition_key(condition_id) or condition_id}_{package_id}")[:56]
+    link = RECIPE_LINKS.get(kind)
+    stem = (package_id if link is not None and link.new_case_id == "target" else f"{condition_key(condition_id) or condition_id}_{package_id}")[:56]
     cid, n = stem, 2
     while cid in used:
         cid, n = f"{stem}_l{n}", n + 1

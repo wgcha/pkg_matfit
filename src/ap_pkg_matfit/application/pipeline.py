@@ -1198,16 +1198,28 @@ class RunExecutor:
     def _write_estimate_check(self, ctx: _Ctx, plan: RunPlan, lv: "_Live", best: ParameterSet, units: dict[str, str],
                               rd: str, *, locked: bool) -> None:
         """테이프 단계가 찾은 값과 같은 곡선에서 어림한 값의 견주기(표시용, 결과 해시에 넣지 않는다). 어림은 몇 초 걸려 케이스마다
-        heartbeat를 보낸다. 어림하지 못하면 파일을 남기지 않을 뿐 실행은 그대로 간다."""
+        heartbeat를 보낸다. 어림하지 못하면 견주지 못한 까닭을 남기고 실행은 그대로 간다. 작업자의 자리를 잃었으면(heartbeat 실패)
+        아무것도 쓰지 않는다."""
+        lost = False
+
         def stopped() -> bool:
+            nonlocal lost
+            lost = True
             self._store.heartbeat(ctx.claim)
-            return self._cancel_requested(ctx)
+            cancelled = self._cancel_requested(ctx)
+            lost = False
+            return cancelled
         try:
             values = stage_values(plan.baseline, lv.lock.values if lv.lock else None, best)
             rec = estimate_check.check_stage(lv.st, {c: m.geometry for c, m in lv.models.items()}, lv.obs, values, units,
                                              locked=locked, stopped=stopped)
+        except Exception as e:  # noqa: BLE001 - 알림일 뿐이라 실행을 멈추지 않는다
+            if lost:
+                return
+            rec = estimate_check.missed_record(lv.st.stage_id, e)
+        try:
             self._files.write_json_atomic(f"{rd}/{estimate_check.FILE}", rec, kind="estimate_check")
-        except Exception:  # noqa: BLE001 - 알림일 뿐이라 실행을 멈추지 않는다
+        except Exception:  # noqa: BLE001 - 위와 같다
             pass
 
     def _run_validation(self, ctx: _Ctx, plan: RunPlan, st: StagePlan, state: "_State", model: MaterialModel,

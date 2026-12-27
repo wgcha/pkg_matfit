@@ -152,3 +152,9 @@ def test_the_limits_themselves_are_allowed():
     for f in (FRAME, frame(tape_width_mm=16.4), frame(tape_width_mm=0.1), frame(tape_a_mm=35.0, tape_b_mm=35.0),
               frame(tape_thickness_mm=0.01)):
         assert validate_frame(f) == ()
+
+
+def test_a_tape_pushed_off_the_panel_by_the_shift_can_also_be_made_smaller():
+    (issue,) = validate_frame(frame(tape_a_mm=23.0, tape_b_mm=30.0, panel_shift_b_mm=5.0), "package.frame")
+    assert issue.path == "package.frame.panel_shift_b_mm"
+    assert "벗어난 거리를 2.5 mm 이하로, 또는 테이프 세로를 25 mm 이하로 줄이거나 창판 세로를 키우세요" in issue.message
