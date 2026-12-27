@@ -22,16 +22,17 @@ from PySide6.QtCore import QEvent, QObject, QTimer, Signal
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QToolButton, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.application.first_specimens import free_id, next_tape_specimen
 from ap_pkg_matfit.application.project_service import check_package_slot
 from ap_pkg_matfit.domain.errors import Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec, frame_package, is_tape, tape_package, validate_package
-from ap_pkg_matfit.domain.tape_coupon import TapeCoupon, coupon_issues, default_coupon, new_coupon
+from ap_pkg_matfit.domain.tape_coupon import TapeCoupon, coupon_issues, default_coupon
 from ap_pkg_matfit.domain.tape_frame import TapeFrame, new_frame
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.coupon_diagram import CouponDiagram
-from ap_pkg_matfit.ui.pages.model_editors import PKG_ID_TIP, _dspin, check_package_id, free_id, issue_summary
+from ap_pkg_matfit.ui.pages.model_editors import PKG_ID_TIP, _dspin, check_package_id, issue_summary
 from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH, ask, say
 from ap_pkg_matfit.ui.pkg_preview import STATE_TEXT
 from ap_pkg_matfit.ui.view_models import describe_error
@@ -515,17 +516,10 @@ class CouponEditor(QWidget):
         return coupon_id
 
     def _made(self, taken: set[str]) -> TapeCoupon | Frame:
-        """지금 종류의 새 시편. taken = 재료카드가 연결된 재료 이름(새로 짓는 이름이 피한다). 듀폰 창판과 DCB·ENF 판은 서로 다른
-        금속이라 이름을 물려받지 않는다: 한쪽의 E를 고치면 다른 쪽도 말없이 바뀐다."""
+        """지금 종류의 새 시편. 마지막으로 연 시편을 먼저 이어받는다. taken = 재료카드가 연결된 재료 이름(새로 짓는 이름이 피한다)."""
         seen = [c for c in (self._coupons.get(self._last), *self._coupons.values()) if c is not None]
-        tape = seen[0].tape_material if seen else None
-        taken = taken | {c.arm_material for c in seen if isinstance(c, Frame) != self.is_frame}
-        if self.is_frame:
-            return Frame(*astuple(new_frame(tape, None, taken)))
-        like = next((c for c in seen if isinstance(c, TapeCoupon)), None)
-        if like is not None or tape is None:
-            return new_coupon(self.kind, like, taken)
-        return replace(new_coupon(self.kind, None, taken | {tape}), tape_material=tape)
+        new = next_tape_specimen(None if self.is_frame else self.kind, seen, taken)      # type: ignore[arg-type]
+        return Frame(*astuple(new)) if isinstance(new, TapeFrame) else new
 
     def new_coupon(self) -> str | None:
         """[새로 만들기]: 그 종류의 처음 치수로 만들어 저장한다. 폭·두께·재료 이름은 마지막으로 연 시편을 이어받는다(듀폰 프레임과

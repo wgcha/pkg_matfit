@@ -176,14 +176,6 @@ def check_package_id(package_id: str, taken: set[str], what: str = "PKG") -> str
     return ""
 
 
-def free_id(base: str, taken: set[str]) -> str:
-    """새 ID 칸을 비웠을 때의 ID: base, 이미 쓰면 base_2, base_3 …"""
-    new, n = base, 2
-    while new in taken:
-        new, n = f"{base}_{n}", n + 1
-    return new
-
-
 def issue_summary(issues: tuple[Issue, ...] | list[Issue]) -> str:
     """검사 결과 한 줄: 첫 문구 + " 외 N건"(없으면 "")."""
     if not issues:

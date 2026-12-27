@@ -1,11 +1,15 @@
-"""2. 모델 하위 탭 = 프로젝트에 든 시험만(없는 시험은 숨김) + [+ 시험]으로 켜기."""
+"""2. 모델 하위 탭 = 프로젝트에 든 시험만(없는 시험은 숨김) + [+ 시험]으로 켜기(쓸 시편이 없으면 처음 시편도 함께)."""
 from __future__ import annotations
 
 import json
 
+import pytest
+
 from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.application.project_service import infer_tests
 from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.ui.pages.model_page import SIDES
 from tests.fixtures.make_project import FakeClock, Sleeper
 
 
@@ -111,3 +115,95 @@ def test_jig_default_hint_comes_from_profile(project):
     want = ps.jig_defaults("impact.compact@1")
     assert all(f"{v:g}" in text for v in want.values()) and "지지 스팬" in text and "충격체 반경 R" in text
     assert jig_default_hint(groups, None) == JIG_ZERO_HINT
+
+
+# ------------------------------------------------------------------------------ [+ 시험]이 함께 만드는 처음 시편
+ADDED = {"tape": ("tape", ["dcb", "enf"]), "tape_impact": ("tape", ["dupont"]), "tape_shear": ("tape", ["dupont_shear"]),
+         "compression": ("compression", ["cyl"])}
+
+
+def _ids(app):
+    return [p.package_id for p in app.project_service.load().packages]
+
+
+def _shown_sides(page):
+    return [b.text() for b in page.side_buttons.values() if b.isVisibleTo(page)]
+
+
+@pytest.mark.parametrize("key", list(ADDED))
+def test_adding_a_test_adds_its_specimen(tmp_path, make_window, key):
+    """PKG만 있는 프로젝트에 시험을 추가: 그 시험의 시편이 저장되고 시편 설계 탭에 열린다. 바로 시험 레시피의 대상이 된다."""
+    app = _app(tmp_path, "bending_3point")
+    win = make_window(app)
+    page, (side, made) = win.pages["model"], ADDED[key]
+    pkg = app.project_service.load().packages[0]
+    assert _shown_sides(page) == []
+    page.test_tabs.enable(key)
+    assert page.sub_tabs.currentIndex() == page.tab_index[key]
+    assert _ids(app) == [pkg.package_id, *made] and app.project_service.load().packages[0] == pkg
+    assert ", ".join(made) in win.statusBar().currentMessage() and "[시편 저장]" in page.pkg_message.text()
+    page.sub_tabs.setCurrentIndex(page.pkg_tab_index)
+    assert _shown_sides(page) == ["PKG", SIDES[side]] and page.side_buttons[side].isChecked()
+    editor = page.coupon_editor if side == "tape" else page.compression_editor
+    assert editor.coupon_id == made[0] and not page.unsaved_package() and page.pkg_save_btn.isEnabled()
+    panel = page.test_panels[key]
+    panel.new_btn.click()
+    assert list(panel.method().applies_to) == made, panel.message.text()
+    assert page.save_package(), page.pkg_message.text()                  # 처음 재료 값은 사람이 저장할 때 들어간다
+    assert _ids(app) == [pkg.package_id, *made]
+
+
+def test_adding_a_pkg_test_to_a_specimen_project_adds_a_pkg(tmp_path, make_window):
+    app = _app(tmp_path, "compression_static")
+    page = make_window(app).pages["model"]
+    page.test_tabs.enable("bending")
+    assert _ids(app) == ["cyl_demo", "pkg_a"] and "PKG pkg_a" in page.pkg_message.text()
+    assert page.side_buttons["pkg"].isChecked() and page.package_editor.package_id == "pkg_a"
+    page.test_tabs.enable("impact")                                      # 이미 있는 PKG를 쓴다
+    assert _ids(app) == ["cyl_demo", "pkg_a"]
+
+
+def test_an_unsaved_edit_survives_adding_a_test(tmp_path, make_window):
+    """저장 안 한 PKG 편집이 있으면 묻지도 버리지도 않는다. 만든 시편은 단추로 연다."""
+    app = _app(tmp_path, "bending_3point")
+    win = make_window(app)
+    page = win.pages["model"]
+    page.confirm_switch = lambda _to: pytest.fail("시험을 추가할 때는 묻지 않는다")
+    page.package_editor.length_spin.setValue(9.0)
+    page.test_tabs.enable("compression")
+    assert _ids(app) == ["pkg_a", "cyl"] and "시편 cyl" in win.statusBar().currentMessage()
+    page.sub_tabs.setCurrentIndex(page.pkg_tab_index)
+    assert page.side_buttons["pkg"].isChecked() and page.unsaved_package() and page.package_editor.length_spin.value() == 9.0
+    assert _shown_sides(page) == ["PKG", "압축 시편"]
+    assert app.project_service.load().package("pkg_a").length_mm != 9.0
+    assert page.save_package() and app.project_service.load().package("pkg_a").length_mm == 9.0
+
+
+def test_a_project_that_already_added_the_test_can_reach_the_specimen(tmp_path, make_window):
+    """시편을 만들지 않던 버전에서 시험만 추가해 둔 프로젝트: 열 때 아무것도 쓰지 않고, 시편 단추가 보여 만들 수 있다."""
+    app = _app(tmp_path, "bending_3point")
+    app.project_service.enable_test("compression")
+    page = make_window(app).pages["model"]
+    assert _ids(app) == ["pkg_a"] and _shown_sides(page) == ["PKG", "압축 시편"]
+    page.side_buttons["compression"].click()
+    page.compression_editor.new_btn.click()
+    assert _ids(app) == ["pkg_a", "cyl"]
+
+
+def test_a_specimen_that_can_not_be_saved_is_told(tmp_path, make_window, monkeypatch):
+    """시편 저장이 거절돼도 시험은 켜지고 까닭을 알린다. 시험을 켜지 못하면 지금 탭에 그대로 있다."""
+    app = _app(tmp_path, "bending_3point")
+    win = make_window(app)
+    page, ps = win.pages["model"], app.project_service
+
+    def refuse(*_a, **_k):
+        raise MatfitError(ErrorCode.CONFLICT, "다른 창이 저장하는 중입니다")
+    monkeypatch.setattr(ps, "update_package", refuse)
+    page.test_tabs.enable("compression")
+    assert page.sub_tabs.currentIndex() == page.tab_index["compression"] and _ids(app) == ["pkg_a"]
+    for text in (page.pkg_message.text(), win.statusBar().currentMessage()):
+        assert "압축 시험에 쓸 시편을 만들지 못했습니다" in text and "다른 창이 저장하는 중입니다" in text
+    monkeypatch.setattr(ps, "enable_test", refuse)
+    page.test_tabs.enable("tape")
+    assert page.sub_tabs.currentIndex() == page.tab_index["compression"] and "테이프 정적" not in _visible(page)
+    assert "테이프 정적 시험을 추가하지 못했습니다" in win.statusBar().currentMessage()

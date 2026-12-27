@@ -26,8 +26,8 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QSplitter, QStackedWidget, QTabWidget, QToolButton, QWidget)
 
+from ap_pkg_matfit.application.first_specimens import NEW_PACKAGE, add_test, free_id
 from ap_pkg_matfit.application.project_service import material_modes_in_use
-from ap_pkg_matfit.application.project_templates import CHIT_PACKAGE
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import (COMPRESSION_TESTS, TAPE_TESTS, is_compression, is_imported, is_layered,
@@ -44,7 +44,7 @@ from ap_pkg_matfit.ui.pages.coupon_editor import DELETE, FRAME, CouponEditor, Co
 from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo, CardPickDialog, card_fail_text
 from ap_pkg_matfit.ui.pages.material_table import CARD_MODE_TIP, MaterialTable
 from ap_pkg_matfit.ui.pages.method_panel import jig_test_panel
-from ap_pkg_matfit.ui.pages.model_editors import PKG_ID_TIP, PackageEditor, check_package_id, free_id, issue_summary
+from ap_pkg_matfit.ui.pages.model_editors import PKG_ID_TIP, PackageEditor, check_package_id, issue_summary
 from ap_pkg_matfit.ui.pages.package_import_panel import PackageImportPanel
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
 from ap_pkg_matfit.ui.pages.tape_impact_panel import TapeImpactPanel
@@ -71,7 +71,6 @@ SIDES = {"pkg": "PKG", "tape": "테이프 시편", "compression": "압축 시편
 TAPE_HINT = "판 두 장 사이에 테이프를 붙인 시편의 치수와 재료를 정합니다."
 FRAME_HINT = "창판에 사각 테두리 테이프를 붙인 시편의 치수와 재료를 정합니다."
 COMPRESSION_HINT = "원기둥·직육면체·원뿔대 시편의 치수와 재료를 정합니다."
-NEW_PACKAGE = replace(CHIT_PACKAGE, package_id="")       # [새로 만들기]의 처음 치수(두 층). ID는 만들 때 정한다
 # PKG가 있는가 → '새 PKG ID' 옆 단추의 (글, 설명)
 COPY_BUTTON = {True: ("PKG 복사", "지금 PKG(저장본)를 새 ID로 복사해 저장합니다(적층 PKG만)."),
                False: ("새로 만들기", "두 층 PKG를 만들어 저장합니다. 새 PKG ID를 비우면 자동으로 정합니다.")}
@@ -190,12 +189,14 @@ class ModelPage(QWidget):
     run_submitted = Signal(str)
     recipe_confirmed = Signal(str, str)       # 어느 시험 패널이든 시험 레시피를 확정함
     cases_changed = Signal()                  # 어느 시험 패널이든 케이스(하중)를 추가·삭제함 → 3·4단계 목록 갱신
+    test_added = Signal(str)                  # [+ 시험]이 처음 시편을 만들었거나 만들지 못함(결과 글) → 창 아래 상태 줄
     card_library_requested = Signal()         # 카드 고르기 창 [라이브러리 열기] → 창이 1. 환경 › 재료카드 라이브러리로
 
     def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._app = app
         self._side = "pkg"                     # 지금 보는 쪽(`SIDES`)
+        self._added: frozenset[str] = frozenset()      # [+ 시험]으로 추가한 시험이 쓰는 쪽(시편이 아직 없어도 단추를 보인다)
         self._has = {side: False for side in SIDES}    # 저장된 PKG·테이프 시편·압축 시편이 있는가(프로젝트가 없어도 쪽마다 칸)
         self._no_project = NO_PROJECT          # 프로젝트를 아직 한 번도 읽지 못한 까닭(읽었으면 "")
         self.package_editor = PackageEditor()
@@ -396,6 +397,7 @@ class ModelPage(QWidget):
         self.sub_tabs.currentChanged.connect(lambda _i: self._sync_rigs())
         # 프로젝트에 든 시험 탭만 보이고, 없는 시험은 탭 줄 끝 [+ 시험]으로 켠다(reload_project가 맞춘다)
         self.test_tabs = TestTabs(self.sub_tabs, app.project_service, self.tab_index)
+        self.test_tabs.add = self._add_test
         lay = theme.page_layout(self)
         lay.addWidget(self.sub_tabs, 1)
         self.reload_project()
@@ -475,12 +477,13 @@ class ModelPage(QWidget):
         return FRAME_HINT if self.coupon_editor.is_frame else TAPE_HINT
 
     def _sync_side(self) -> None:
-        """지금 쪽에 맞는 단추·제목·칸만 보인다. 쪽 단추 줄은 저장된 시편이 있거나 시편 쪽을 볼 때만 보이고, 단추는 PKG와
-        (저장된 것이 있거나 지금 보는) 시편 쪽만 보인다."""
+        """지금 쪽에 맞는 단추·제목·칸만 보인다. 쪽 단추 줄은 저장된 시편이나 시편을 쓰는 추가한 시험([+ 시험])이 있거나 시편
+        쪽을 볼 때만 보이고, 단추는 PKG와 그 시편 쪽만 보인다."""
         spec = self._specimen_side()
-        row = spec or any(self._has[s] for s in self._editors)
+        used = {self._side, *self._added, *(s for s in self._editors if self._has[s])}
+        row = any(s in self._editors for s in used)
         for key, b in self.side_buttons.items():
-            b.setVisible(row and (key in ("pkg", self._side) or self._has[key]))
+            b.setVisible(row and (key == "pkg" or key in used))
             b.setChecked(key == self._side)
         self.card_title.setText("시편 설계" if row else SIDES[self._side])
         self.card_hint.setText(self._side_hint() if spec else self._pkg_hint)
@@ -512,6 +515,46 @@ class ModelPage(QWidget):
         else:
             self._sync_side()              # 누른 단추를 지금 쪽으로 되돌린다
         return ok
+
+    def _add_test(self, key: str) -> None:
+        """[+ 시험]: 시험을 켜고, 쓸 시편이 하나도 없으면 처음 시편을 함께 만들어 저장한다(`add_test`). 저장 안 한 편집이 없으면 만든
+        시편을 시편 설계 탭에 연다. 만든 시편과 다음에 할 일은 시편 설계 탭과 창 아래 상태 줄에 알린다(추가한 시험 탭이 보이므로)."""
+        label, side = self.sub_tabs.tabText(self.tab_index[key]), self._side_of[key]
+        try:
+            made = add_test(self._app.project_service, key)
+        except Exception as e:  # noqa: BLE001 - 거절 이유를 그대로 보인다
+            self._reload_side()
+            text = f"{label} 시험을 추가하지 못했습니다 — {describe_error(e)}"
+            if key in self.test_tabs.sync():                    # 시험은 켰는데 시편을 만들지 못했다
+                text = f"{label} 시험에 쓸 시편을 만들지 못했습니다 — {describe_error(e)}"
+            say(self.pkg_message, text, "danger")
+            self.test_added.emit(text)
+            return
+        if not made:
+            return
+        aimed = "".join(self._aim_recipes(pid) for pid in made)
+        busy = self.unsaved_package()
+        self._reload_side()
+        if not busy:
+            self._open_saved(side, made[0])
+        self._each("packages_changed", side)
+        what, save = ("PKG", "PKG 저장") if side == "pkg" else ("시편", "시편 저장")
+        text = (f"{label} 시험에 쓸 {what} {', '.join(made)}을(를) 처음 치수로 만들었습니다. 시편 설계 탭에서 치수와 재료 값을 "
+                f"확인하고 [{save}]을 누르세요.{aimed}")
+        if not busy:                                            # 저장 안 한 편집을 알리는 중이면 그 글을 둔다
+            say(self.pkg_message, text, "success")
+        self.test_added.emit(text)
+
+    def _open_saved(self, side: str, package_id: str) -> None:
+        """저장된 PKG·시편을 시편 설계 탭에 연다(저장 안 한 편집이 없을 때 부른다)."""
+        self.show_side(side)
+        if side == "pkg":
+            self.select_package(package_id)
+            return
+        coupon = self._app.project_service.load().package(package_id)
+        if coupon is not None and is_tape(coupon):
+            self.coupon_editor.select_kind(coupon.tape.kind if coupon.tape is not None else FRAME)
+        self._editors[side].select_coupon(package_id)
 
     def _open_design(self, side: str, panel: Any = None) -> None:
         """시험 패널에서 시편 설계 탭으로: 그 시험이 쓰는 쪽을 연다. 패널에 보이던 시편을, 테이프에서 그것이 없으면 그 시험이 쓰는
@@ -1476,6 +1519,7 @@ class ModelPage(QWidget):
         pkgs = [p for p in m.packages if not is_specimen(p)]
         sides = [side_of(p) for p in m.packages if side_of(p) in self._editors]
         self._has = {"pkg": bool(pkgs), **{s: s in sides for s in self._editors}}
+        self._added = frozenset(self._side_of[k] for k in m.enabled_tests if k in self._side_of)
         first, self._no_project = bool(self._no_project), ""
         if first and sides and not self._has["pkg"]:       # 시편만 있는 프로젝트는 첫 시편의 쪽부터
             self._side = sides[0]

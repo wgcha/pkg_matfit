@@ -176,6 +176,8 @@ class MainWindow(QMainWindow):
         # 2단계 케이스별 하중에서 케이스를 추가·삭제 → 3단계 목록(데이터 할당)·4단계 계획 케이스
         self.pages["model"].cases_changed.connect(lambda: (self.pages["data"].refresh_cases(),
                                                            self.pages["stage"].cases_changed()))
+        # 2단계 [+ 시험]이 함께 만든 시편(추가한 시험 탭이 보이므로 상태 줄에 알린다)
+        self.pages["model"].test_added.connect(lambda text: self.statusBar().showMessage(text))
         # 재료카드 관리는 1. 환경 한 곳: 2단계 카드 고르기 창 [라이브러리 열기] → 그 하위 탭(PKG 편집은 그대로)
         self.pages["model"].card_library_requested.connect(self.open_card_library)
         # 라이브러리에서 이름·숨김·가져오기가 바뀜 → PKG 재료 표의 카드 이름만 다시 읽음(저장 전 편집 그대로)

@@ -19,6 +19,7 @@ from typing import Any
 from PySide6.QtCore import QEvent, QObject, QTimer, Signal
 from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
+from ap_pkg_matfit.application.first_specimens import free_id
 from ap_pkg_matfit.application.project_service import check_package_slot
 from ap_pkg_matfit.domain.compression_spec import (SHAPE_LABELS, SHAPE_SIZES, SHAPES, CompressionSpecimen,
                                                    default_specimen, specimen_warnings)
@@ -29,7 +30,7 @@ from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.compression_diagram import CompressionDiagram
 from ap_pkg_matfit.ui.pages.coupon_editor import CHECK_MS, DELETE, DIAGRAM_HEIGHT, MAX_MM
-from ap_pkg_matfit.ui.pages.model_editors import PKG_ID_TIP, _dspin, check_package_id, free_id, issue_summary
+from ap_pkg_matfit.ui.pages.model_editors import PKG_ID_TIP, _dspin, check_package_id, issue_summary
 from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH, ask, say
 from ap_pkg_matfit.ui.pkg_preview import STATE_TEXT
 from ap_pkg_matfit.ui.view_models import describe_error
