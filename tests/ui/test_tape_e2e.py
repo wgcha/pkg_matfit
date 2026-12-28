@@ -41,16 +41,16 @@ def _loads(app) -> dict[str, dict[str, float]]:  # noqa: ANN001
 
 
 def test_template_to_published_card(make_window, tmp_path, pump):
-    # 1번: 템플릿으로 새 프로젝트
+    # 1번: 예시로 새 프로젝트
     from ap_pkg_matfit.ui.main_window import MainWindow
     first = MainWindow(_open(tmp_path / "start"), poll_interval_ms=50, app_factory=_open)
     env = first.pages["env"]
     env.new_location.setText(str(tmp_path / "work"))
     env.new_id.setText("tape_demo")
-    env.template_combo.setCurrentIndex(env.template_combo.findData("tape_static"))
-    root = env.create_from_template()
+    env.example_combo.setCurrentIndex(env.example_combo.findData("tape_static"))
+    root = env.create_project()
     first.close()
-    assert root, env.template_message.text()
+    assert root, env.new_message.text()
     app = _open(Path(root))
     win = make_window(app)
 

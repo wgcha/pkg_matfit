@@ -107,6 +107,12 @@ _METRIC_UNITS = {
     ABSORBED_ENERGY: U.ENERGY,
 }
 _EPS_OBS = 1e-12
+FAILURE_METRICS = ("failure_energy", "failure_stress", "failure_displacement")     # 파손 지점에서만 구하는 지표
+
+
+def judges_failure(spec: ObjectiveSpec) -> bool:
+    """파손 지점의 값을 점수에 넣는 목적함수인가. 시험과 해석 어느 한쪽에라도 파손이 없으면 점수를 내지 못한다(`evaluate`)."""
+    return any(m.weight > 0 and m.name in FAILURE_METRICS for m in spec.metrics)
 
 
 def _features(curve, spec: ObjectiveSpec, geom):

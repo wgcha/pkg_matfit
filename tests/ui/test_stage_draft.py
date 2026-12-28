@@ -108,7 +108,7 @@ def test_tests_that_cannot_share_a_plan_get_their_own(tmp_path, page_of):
     combo.setCurrentIndex(2)
     combo.activated.emit(2)
     assert [r.test for r in page.model.rows] == ["tape.static@1"] and page.recipe_package() == "dcb_demo"
-    assert page.message.text() == "테이프 정적 계획을 만들었습니다."                          # 나머지 시험은 이미 계획에 있다
+    assert page.message.text().startswith("테이프 정적 계획을 만들었습니다.")                          # 나머지 시험은 이미 계획에 있다
     assert page._save_recipe() == "recipes/plan_2.yaml"                                  # noqa: SLF001
     assert len(load_recipe_dict((app.project_root / "recipes/plan.yaml").read_text(encoding="utf-8"))["stages"]) == 2
 

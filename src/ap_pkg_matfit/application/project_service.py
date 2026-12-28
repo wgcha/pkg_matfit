@@ -467,11 +467,12 @@ class ProjectService:
 
     # -------------------------------------------------------------- 매니페스트
 
-    def init_project(self, project_id: str, name: str) -> ProjectManifest:
+    def init_project(self, project_id: str, name: str, profile: str = "local_dyna") -> ProjectManifest:
+        """시편·시험·계획이 없는 빈 프로젝트. `profile` = 처음 쓸 솔버 실행 설정."""
         if self._files.exists(PROJECT_FILE):
             raise MatfitError(ErrorCode.INVALID_STATE, "이미 프로젝트가 있다")
         m = ProjectManifest(PROJECT_SCHEMA, project_id, name, U.REQUIRED_UNIT_SYSTEM, (), (), (),
-                            ParameterSet(()), (), "local_dyna", bounds_auto=True)
+                            ParameterSet(()), (), profile, bounds_auto=True)
         for d in ("config", "recipes", "inputs", "library", ".runtime"):
             self._files.write_bytes_atomic(f"{d}/.keep", b"", kind="placeholder")
         self._files.write_json_atomic("config/project_defaults.json", {}, kind="project_defaults")

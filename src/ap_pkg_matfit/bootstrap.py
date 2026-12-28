@@ -533,7 +533,7 @@ class AgentProgram:
 
     def create_project(self, root: Path, template_id: str, project_id: str, name: str, profile_id: str,
                        provenance: Mapping[str, Any]) -> None:
-        """템플릿 새 프로젝트(GUI `create_from_template`와 같은 서비스): 폴더 만들기(없을 때, 부모는 있어야 함) → 조립
+        """템플릿 새 프로젝트(GUI의 '예시로 시작'과 같은 서비스): 폴더 만들기(없을 때, 부모는 있어야 함) → 조립
         (worker 없이) → `project_templates.create_project` → `agent/created.json` = `provenance`(§9.11). 빈 폴더·허용
         폴더 검사는 도구가 먼저 한다. 실패해도 반쯤 만든 폴더를 지우지 않는다(§9.3.7)."""
         root = Path(root)

@@ -165,6 +165,8 @@ def _draft_note(work: _Work, pick: Group, others: Mapping[Group, Mapping[str, An
     where = f" ({pick[1]})" if pick[0] == "pkg" and any(g[0] == "pkg" for g in others) else ""         # PKG마다 계획이 따로다
     out = [f"{' → '.join(names)}{where} 계획을 만들었습니다." + (" 앞 단계에서 찾은 값은 다음 단계가 받습니다."
                                                          if any(r.lock_from for r in work.rows) else "")]
+    if any(TEST_KINDS.require(r.test).start_estimate for r in work.rows):      # 곡선으로 정할 수 있는지는 그 창이 계산한다
+        out.append("곡선으로 정하기 어려운 변수가 있는지 [케이스·피팅 변수 고르기]에서 확인하세요.")
     if work.removed:
         out.append(f"{', '.join(_label(r.test) for r in work.removed)} 곡선은 속도 칸에서 '속도 항까지'를 고르면 함께 씁니다.")
     if work.same:

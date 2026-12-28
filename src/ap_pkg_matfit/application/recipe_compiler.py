@@ -9,6 +9,7 @@ from typing import Any, Literal, Sequence
 
 from ap_pkg_matfit import __version__ as APP_BUILD
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
+from ap_pkg_matfit.domain.curves import detect_failure
 from ap_pkg_matfit.domain.dupont_shear_spec import TapeShearRecipe
 from ap_pkg_matfit.domain.dupont_spec import TapeImpactRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
@@ -28,7 +29,7 @@ from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, ParameterSet, RawMaterialCard, check_key_overlap, verify_lock,
 )
 from ap_pkg_matfit.domain.mesh import MeshSpec
-from ap_pkg_matfit.domain.objectives import ComparisonSet, GatePolicy, ObjectiveSpec, RankEntry
+from ap_pkg_matfit.domain.objectives import ComparisonSet, GatePolicy, ObjectiveSpec, RankEntry, judges_failure
 from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.search_bounds import KeyBounds, check_bounds, key_bounds, limit_side, model_lower
 from ap_pkg_matfit.domain.refs import ArtifactRef
@@ -59,6 +60,13 @@ VALIDATION_STAGE_ID = "validation"
 # 이 PC에서 해석을 돌리는 솔버 실행 설정(local_process)에 실행 명령이 없으면 모든 후보가 시작부터 실패한다 — 실행 전에 막는다
 NO_SOLVER_MSG = ("솔버 실행 설정 '{}'에 LS-DYNA 실행 명령(솔버 경로)이 없어 해석을 시작할 수 없습니다 — "
                  "1. 환경 > 솔버 실행 설정에서 실행 파일을 등록하세요(이 PC 설정)")
+# 파손 지점의 값도 견주는 시험(3점 굽힘의 파손 변위)은 시험과 해석에 모두 파손이 있어야 점수가 나온다 — 없으면 모든 후보가 계산 못 함으로
+# 끝나므로 돌리기 전에 알린다. 곡선만 보려고 돌릴 수도 있어 막지는 않는다
+NO_FAILURE_VALUE_MSG = ("파손 값이 없어 이대로 실행하면 점수를 내지 못하고 멈춥니다 — 파손 변위도 견주는 시험인데 재료 {}로는 해석에 파손이 "
+                        "나오지 않습니다. 2. 모델 > 시편 설계의 재료 표에서 깨지는 재료의 인장 파단변형률을 넣으세요(재료 모델은 '자동'이나 "
+                        "'탄소성+파단')")
+NO_FAILURE_DATA_MSG = ("케이스 {} 데이터에 파손이 없어 이대로 실행하면 점수를 내지 못하고 멈춥니다 — 파손 변위도 견주는 시험입니다. 하중이 뚝 "
+                       "떨어지는 곳까지 잰 데이터를 3. 시험 케이스·데이터에서 등록하세요")
 # 다단 블록 PKG를 받는 시험 레시피 연결 종류: 굽힘(bend, 단계 16 PR A)·CHIT 시험기(rig, 단계 16 PR B)
 BLOCK_LINK_KINDS: tuple[str, ...] = ("bend", "rig")
 # 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`, 한 시험 안에서
@@ -498,6 +506,14 @@ class RecipeCompiler:
     def _stage_cases(self, stage: StageSpec) -> list[CaseSpec]:
         return [c for cid in stage.cases if (c := self._project.case(cid)) is not None and c.test_id == stage.test]
 
+    def _lacks_failure(self, ref: ArtifactRef, objective: ObjectiveSpec) -> str:
+        """시험 데이터에 파손이 없으면 그 케이스 이름, 있거나 데이터를 읽지 못하면 ""."""
+        try:
+            data = load_observation(self._files, ref.path)
+        except MatfitError:
+            return ""
+        return "" if detect_failure(data.target, objective.failure_rule)[0] else data.case_id
+
     def _check_faster(self, stage: StageSpec, base: StageSpec, slow: Sequence[CaseSpec], path: str,
                       bad: Callable[[str, str], None], warn: Callable[[str, str], None]) -> None:
         """같은 시험의 앞 단계 `base`(케이스 `slow`)의 정적 값에 속도 항을 더하는 단계의 케이스가 그보다 빠른가."""
@@ -890,6 +906,14 @@ class RecipeCompiler:
             gate = lookup(lambda: self._catalog.gate(st.gate.profile, st.gate.policy), f"{path}.gate")
             if gate is not None:
                 gate = replace(gate, policy=st.gate.policy)
+            if mode == "recipe" and objective is not None and judges_failure(objective):
+                breakable = set(materials) - {m for m, md in modes if md in ("elastic", "plastic")}     # 이 모델들은 파손 값을 쓰지 않는다
+                if not raw_names and {f"{m}.{n}" for m in breakable for n in EROSION_PARAMS}.isdisjoint(
+                        (*base_keys, *lock_keys, *st.material_keys)):
+                    warn(f"{path}.material_keys", NO_FAILURE_VALUE_MSG.format(", ".join(materials)))
+                for ref in obs:
+                    if shows := self._lacks_failure(ref, objective):
+                        warn(f"{path}.cases", NO_FAILURE_DATA_MSG.format(shows))
             lock_output = dict(st.outputs).get("lock")
             if st.lock_confirmation not in ("auto", "manual"):
                 bad(f"{path}.lock_confirmation", f"알 수 없는 결과 확정 방식: {st.lock_confirmation!r}")

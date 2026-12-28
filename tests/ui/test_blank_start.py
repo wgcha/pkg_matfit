@@ -2,12 +2,19 @@
 시험은 같은 메뉴에서 뺀다."""
 from __future__ import annotations
 
+import threading
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 
 from ap_pkg_matfit.application import project_templates as pt
 from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
-from tests.fixtures.make_project import FakeClock, Sleeper
+from ap_pkg_matfit.ui.main_window import MainWindow
+from tests.fixtures.chit_project import chit_truth_curve
+from tests.fixtures.make_project import FakeClock, Sleeper, truth_curve
 
 TABS = [key for key, _label in TEST_KINDS.model_tabs()]
 LABELS = dict(TEST_KINDS.model_tabs())
@@ -148,3 +155,87 @@ def test_a_recipe_that_can_not_be_made_is_told(blank, make_window, monkeypatch):
     panel = page.test_panels["bending"]
     assert "만들지 못했습니다" in panel.message.text() and panel.method_id is None and panel.new_btn.isEnabled()
     assert _visible(page) == ["시편 설계", "3점굽힘"]
+
+
+def _go(win, key):  # noqa: ANN001, ANN202
+    win.tabs.setCurrentWidget(win.pages[key])
+    return win.pages[key]
+
+
+def _confirm_and_load(page, key, pump):  # noqa: ANN001
+    panel = page.test_panels[key]
+    panel.confirm_btn.click()
+    assert pump(lambda: not panel.task_busy(), 60), panel.message.text()
+    panel.show_tab("loads")
+    panel.loads.add_btn.click()
+
+
+def test_from_a_blank_project_to_a_finished_run(tmp_path, make_window, pump):
+    """이름과 위치만으로 만든 프로젝트를 화면의 단추만으로 3점굽힘 → 소형충격 두 단계 실행까지 끝낸다.
+    파손 값을 빠뜨리면 실행 전 검사가 알려 준다."""
+    start = MainWindow(_open(tmp_path / "start"), poll_interval_ms=50, app_factory=_open)
+    env = start.pages["env"]
+    env.new_location.setText(str(tmp_path / "work"))
+    env.new_id.setText("demo_pkg")
+    env.profile_combo.setCurrentText("mock_test")
+    root = env.create_project()
+    assert root is not None, env.new_message.text()
+    start.close()
+
+    app = _open(Path(root))
+    ps = app.project_service
+    win = make_window(app)
+    page = win.pages["model"]
+    assert win.tabs.currentWidget() is page            # 할 일이 있는 2번 탭에서 연다
+
+    # 2번 탭: 시험을 더하고 → 확정 → 하중, 재료 값
+    page.test_tabs.choices["bending"].click()
+    _confirm_and_load(page, "bending", pump)
+    _pick(page, LABELS["impact"])
+    _confirm_and_load(page, "impact", pump)
+    table = page.material_table
+    for (mat, param), text in {("die", "rho"): "2.33", ("die", "nu"): "0.28", ("die", "static_e"): "130000",
+                               ("emc", "rho"): "2", ("emc", "nu"): "0.3", ("emc", "static_e"): "20000"}.items():
+        table.set_value(mat, param, text)
+    assert page.save_package(), page.pkg_message.text()
+
+    # 3번 탭: Mock 참값으로 만든 CSV 등록
+    m = ps.load()
+    bend, chit = m.cases
+    static = m.baseline.merged(ParameterSet.of({"emc.tens_strain": 0.03, "die.static_e": 1.4e5, "emc.static_e": 2.2e4}))
+    rig = app.rig_recipes.confirmed(chit.test_recipe_id, chit.test_recipe_hash)
+    curves = {bend.case_id: ("displacement (mm)", truth_curve(app, m.packages[0], replace(bend, bend_recipe_id=None, bend_recipe_hash=None), static)),
+              chit.case_id: ("time (s)", chit_truth_curve(app, chit, rig, static.merged(ParameterSet.of({"emc.dynamic_e": 3e4}))))}
+    data = _go(win, "data")
+    for case_id, (x_head, c) in curves.items():
+        csv = tmp_path / f"{case_id}.csv"
+        csv.write_text(f"{x_head},force (N)\n" + "".join(f"{x:.9g},{y:.9g}\n" for x, y in zip(c.x, c.y)), encoding="utf-8")
+        data.select_case(case_id)
+        data.path_edit.setText(str(csv))
+        data.path_edit.editingFinished.emit()
+        data.import_btn.click()
+        assert ps.load().case(case_id).dataset_id, data.message.text()
+
+    # 4번 탭: 단추 하나로 두 단계가 이어진다
+    stage = _go(win, "stage")
+    stage.add_btn.click()
+    first, second = stage.model.rows
+    assert (first.test, first.cases, first.material_keys) == ("bending.3point@1", (bend.case_id,), ("die.static_e", "emc.static_e"))
+    assert (second.test, second.cases, second.material_keys) == ("impact.chit@1", (chit.case_id,), ("emc.dynamic_e",))
+    assert second.lock_from == f"{first.stage_id}.{first.lock_output}"
+    stage.save_btn.click()
+    notes = [stage.issue_table.item(r, 1).text() for r in range(stage.issue_table.rowCount())]
+    assert len(notes) == 1 and "인장 파단변형률" in notes[0]          # 이대로 돌리면 모든 후보가 계산 못 함으로 끝난다
+    table.set_value("emc", "tens_strain", "0.03")
+    assert page.save_package(), page.pkg_message.text()
+    stage.save_btn.click()
+    assert stage.issue_table.rowCount() == 0, stage.issue_table.item(0, 1).text()
+
+    # 5번 탭
+    stage.run_btn.click()
+    run_id = win.pages["auto"].panel.run_id
+    assert run_id, stage.message.text()
+    worker = threading.Thread(target=app.worker.run_once, daemon=True)
+    worker.start()
+    assert pump(lambda: not worker.is_alive(), 100)
+    assert app.run_service.status(run_id).status == "succeeded"
