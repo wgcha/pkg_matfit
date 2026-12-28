@@ -11,15 +11,20 @@ from ap_pkg_matfit.ui import _files
 from ap_pkg_matfit.ui.view_models import to_project_relative
 
 
+NEW_PLAN = "새 계획"
+
+
 class RecipePicker(QWidget):
     """레시피 경로 입력. 사용자가 목록·찾아보기·경로 입력(Enter·포커스 이탈)으로 고르면 `picked`를 보낸다
-    (`set_path`는 코드에서 값만 채우고 보내지 않는다)."""
+    (`set_path`는 코드에서 값만 채우고 보내지 않는다). `can_new` = 목록 끝에 '새 계획'을 둔다: 고르면 `new_requested`."""
     picked = Signal(str)
+    new_requested = Signal()
 
-    def __init__(self, root: Path, parent: QWidget | None = None, *, stacked: bool = False) -> None:
+    def __init__(self, root: Path, parent: QWidget | None = None, *, stacked: bool = False, can_new: bool = False) -> None:
         super().__init__(parent)
         self._root = Path(root)
         self._last_picked = ""
+        self._can_new = can_new
         self.edit = QLineEdit()
         self.edit.setPlaceholderText("recipes/standard_2stage.yaml (프로젝트 기준 경로)")
         self.combo = QComboBox()
@@ -46,9 +51,13 @@ class RecipePicker(QWidget):
         self.combo.clear()
         self.combo.addItem("계획 파일 목록")
         self.combo.addItems(_files.list_recipes(self._root))
+        if self._can_new:
+            self.combo.addItem(NEW_PLAN, NEW_PLAN)
 
     def _pick(self, idx: int) -> None:
-        if idx > 0:
+        if self.combo.itemData(idx) == NEW_PLAN:
+            self.new_requested.emit()
+        elif idx > 0:
             self.choose(self.combo.itemText(idx))
 
     def _browse(self) -> None:

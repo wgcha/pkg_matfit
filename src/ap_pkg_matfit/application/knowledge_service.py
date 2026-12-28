@@ -274,6 +274,10 @@ def guard_denial(verdict: Verdict | None, reviewer: str, note: str, *, what: str
 
 # ---------------------------------------------------------------- 서비스
 
+# 탄성계수가 변형률 속도에 거의 따르지 않는 재료 분류(결정·유리·순금속과 합금). 솔더는 실온에서도 크리프가 커서 넣지 않는다
+STEADY_E = ("semiconductor.", "ceramic_glass.", "metal.copper", "metal.aluminum", "metal.stainless_steel")
+
+
 class KnowledgeService:
     def __init__(self, source: KnowledgeSource, projects: ProjectService, reader: RunReader,
                  registry: Registry, files: ProjectFiles | None = None) -> None:
@@ -473,6 +477,13 @@ class KnowledgeService:
         for p in m.packages:
             names += [la.name for la in p.layers if la.material == material]
         return exact_alias(self.catalog(), self.aliases(), names)
+
+    def steady_materials(self, manifest: ProjectManifest) -> frozenset[str]:
+        """탄성계수가 속도에 따라 변하지 않는다고 보는 재료(확정한 분류, 없으면 이름으로 본 분류가 `STEADY_E`): 충격 시험의 기본 피팅
+        변수에서 탄성계수를 뺀다(`fit_keys.suggest_keys`). 분류를 모르는 재료는 넣지 않는다."""
+        names = {la.material for p in manifest.packages for la in p.layers if la.material}
+        return frozenset(n for n in names
+                         if (manifest.family_of(n) or self.alias_suggestion(n, manifest) or "").startswith(STEADY_E))
 
     def remember_aliases(self, pairs: Iterable[tuple[str, str]]) -> None:
         """사람이 GUI에서 확정한 분류만(재료 키 → family) 사용자 별칭 파일에 기억한다(같은 이름은 마지막이 이긴다).

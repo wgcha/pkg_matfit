@@ -33,14 +33,22 @@ def seen_options(test: str, options: Iterable[Any]) -> tuple[Any, ...]:
     return tuple(replace(o, reason=why) if o.enabled and _name(o.key) in kind.unseen_keys else o for o in options)
 
 
-def suggest_keys(test: str, options: Iterable[Any], coupons: Collection[str] | None = None) -> tuple[str, ...]:
+def suggest_keys(test: str, options: Iterable[Any], coupons: Collection[str] | None = None,
+                 steady: Collection[str] = ()) -> tuple[str, ...]:
     """이 시험·이 단계에서 기본으로 체크할 키(탐색 가능한 후보 중). coupons = 단계 케이스의 테이프 시편 종류("dcb"|"enf"|"frame"):
-    그 변수를 정할 시편이 없는 키는 뺀다(None = 거르지 않음)."""
+    그 변수를 정할 시편이 없는 키는 뺀다(None = 거르지 않음). 앞 단계 확정값 없이 푸는 충격 단계는 탄성계수가 하나(static_e)라 그것을
+    찾는다. steady = 탄성계수가 속도에 따라 변하지 않는 재료: 충격 시험의 탄성계수에서 뺀다(다 빠지면 빼지 않는다)."""
+    options = [o for o in options if o.enabled]
     always, if_base = TEST_KINDS.resolve(test).fit_keys
-    out = [o.key for o in options
-           if o.enabled and (_name(o.key) in always or (_name(o.key) in if_base and o.has_baseline))
-           and not (coupons is not None and missing_coupon(o.key, coupons))]
-    return tuple(out)
+    impact = "dynamic_e" in always
+    if impact and not any(_name(o.key) == "dynamic_e" for o in options):
+        always = tuple("static_e" if n == "dynamic_e" else n for n in always)
+    out = tuple(o.key for o in options
+                if (_name(o.key) in always or (_name(o.key) in if_base and o.has_baseline))
+                and not (coupons is not None and missing_coupon(o.key, coupons)))
+    if not impact:
+        return out
+    return tuple(k for k in out if not (_name(k) in ("static_e", "dynamic_e") and k.partition(".")[0] in steady)) or out
 
 
 @dataclass(frozen=True)
@@ -93,9 +101,10 @@ def identifiability_note(test: str, key: str) -> str:
     return c.text if c is not None and c.level == "note" else ""
 
 
-def recommended_keys(test: str, options: Iterable[Any], coupons: Collection[str] | None = None) -> tuple[str, ...]:
-    """체크 창의 기본 체크·[변수 추천] 후보: `suggest_keys`에서 기본 추천을 뺄 키(주의 "off")를 뺀 것."""
-    return tuple(k for k in suggest_keys(test, options, coupons)
+def recommended_keys(test: str, options: Iterable[Any], coupons: Collection[str] | None = None,
+                     steady: Collection[str] = ()) -> tuple[str, ...]:
+    """체크 창의 기본 체크·[변수 추천] 후보·계획 초안의 변수: `suggest_keys`에서 기본 추천을 뺄 키(주의 "off")를 뺀 것."""
+    return tuple(k for k in suggest_keys(test, options, coupons, steady)
                  if (c := key_caution(test, k)) is None or c.level != "off")
 
 
