@@ -337,8 +337,14 @@ def compare_rank(group: ComparisonSet) -> RankSummary:
 
 # ---------------------------------------------------------------- 게이트
 
+# 합격 기준 미달 사유 전부(풀린 후보 없음 `NO_VALID_CANDIDATE`는 빼고: 넘길 값이 없어 늘 멈춘다)
+SHORTFALL_CODES = ("METRIC_FAIL", "METRIC_NOT_EVALUATED", "R2_BELOW", "R2_NOT_EVALUATED", "FAILURE_MISMATCH")
+
+
 @dataclass(frozen=True, slots=True)
 class GatePolicy:
+    """`preapproved_warnings`: 정책이 `continue_with_warning`일 때 넘길 미달 사유. 비면 `SHORTFALL_CODES` 전부 — 4번 탭에서
+    '기준 미달 시'를 '경고만 하고 계속'으로 고른 것이 곧 사전 승인이다(2026-12-28, 전에는 빈 값이면 늘 멈췄다)."""
     profile_id: str
     policy: Literal["stop", "continue_with_warning"]
     required_metrics: tuple[str, ...] = ()
@@ -402,7 +408,7 @@ def check_gate(result: "StageResult", policy: GatePolicy) -> GateDecision:
         outcome = "passed"
     elif "NO_VALID_CANDIDATE" in codes or policy.policy == "stop":
         outcome = "stop"
-    elif codes <= set(policy.preapproved_warnings):
+    elif codes <= set(policy.preapproved_warnings or SHORTFALL_CODES):
         outcome = "continue_with_warning"
     else:
         outcome = "stop"
