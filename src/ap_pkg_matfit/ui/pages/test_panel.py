@@ -834,9 +834,9 @@ class _SaveEmphasis(QObject):
 
 
 def load_tab_widgets(loads: QWidget) -> tuple[QWidget, QPushButton, QLabel]:
-    """'케이스별 하중' 탭(모든 시험 같은 모양): [하중 저장] + 메시지 줄(표의 안내 `notice`·저장 오류도 여기 보인다) + 하중 표
-    (`CaseLoadTable`: [하중 추가]·[하중 삭제]·일괄 편집). 저장 줄은 1280×720에서 스크롤 없이 보이게 표 위에 둔다(시편 설계의
-    [PKG 저장]·[시편 저장]과 같은 자리)."""
+    """'케이스별 하중' 탭(모든 시험 같은 모양): [하중 저장]·[예제 하중 추가](표의 `example_btn`) + 메시지 줄(표의 안내 `notice`·
+    저장 오류도 여기 보인다) + 하중 표(`CaseLoadTable`: [하중 추가]·[하중 삭제]·일괄 편집). 저장 줄은 1280×720에서 스크롤 없이 보이게
+    표 위에 둔다(시편 설계의 [PKG 저장]·[시편 저장]과 같은 자리)."""
     tab = QWidget()
     lay = QVBoxLayout(tab)
     lay.setContentsMargins(0, 8, 0, 0)
@@ -852,6 +852,9 @@ def load_tab_widgets(loads: QWidget) -> tuple[QWidget, QPushButton, QLabel]:
     _SaveEmphasis(save)
     row = QHBoxLayout()
     row.addWidget(save, 0, Qt.AlignTop)
+    example = getattr(loads, "example_btn", None)
+    if example is not None:
+        row.addWidget(example, 0, Qt.AlignTop)
     row.addWidget(msg, 1)
     lay.addLayout(row)
     lay.addWidget(loads, 1)

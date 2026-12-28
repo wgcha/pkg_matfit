@@ -282,6 +282,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self.loads.attach(app, self.tests)
         self.loads.attach_combo(KIND, self._condition_items, self._condition_packages, self._default_condition)
         load_tab, self.load_save_btn, self.load_message = load_tab_widgets(self.loads)
+        self.example_btn = self.loads.example_btn        # 저장 줄에 있어 도움말이 이 이름으로 찾는다
 
         # ---------------------------------------------------------- 적용 PKG · 조합 현황
         self.applies = AppliesTable()
@@ -324,6 +325,8 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self.loads.edited.connect(self._loads_edited)
         self.loads.cases_changed.connect(lambda _cid="": self._cases_changed(True))
         self.loads.assigned.connect(lambda _cid: self._cases_changed(False))
+        if ctx is not None and ctx.reload_project is not None:
+            self.loads.materials_filled.connect(ctx.reload_project)
         self.load_save_btn.clicked.connect(self.save_loads)
         self.applies.changed.connect(self._applies_saved)
         self.applies.package_selected.connect(self.show_package)
