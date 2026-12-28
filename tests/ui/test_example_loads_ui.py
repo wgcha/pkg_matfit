@@ -75,12 +75,16 @@ def test_the_button_says_what_to_do_before_the_recipe_is_confirmed(blank):
     panel = _add(blank, "bending")
     btn = panel.loads.example_btn
     assert btn.isVisible() and btn.isEnabled()
-    btn.click()
-    assert "먼저 [새로 만들기]로 시험 레시피를 만들고 확정하세요" in panel.load_message.text()
     panel.new_btn.click()
     panel.show_tab("loads")
     btn.click()
     assert "먼저 [시험 레시피 확정]을 누르세요" in panel.load_message.text()
+    panel.confirm_delete = lambda _text: True
+    for _method in blank.app.recipe_links.service("bend").methods():
+        panel.delete_method()
+    panel.show_tab("loads")
+    btn.click()
+    assert "먼저 [새로 만들기]로 시험 레시피를 만들고 확정하세요" in panel.load_message.text()
     assert not blank.ps.load().cases
 
 
