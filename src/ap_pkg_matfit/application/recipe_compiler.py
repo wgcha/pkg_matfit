@@ -694,7 +694,8 @@ class RecipeCompiler:
             data = self._files.read_bytes(rel)
             meta = json.loads(data)
             if meta.get("synthetic") and not profile.synthetic_allowed:
-                bad(path, f"가상 시험 데이터 {c.dataset_id}는 솔버 실행 설정 {profile.profile_id}에서 쓸 수 없다")
+                bad(path, f"케이스 {c.case_id}의 데이터는 가상 시험 데이터라 실제 솔버(솔버 실행 설정 {profile.profile_id})로 맞출 수 "
+                          "없습니다 — 시험용 가상 솔버(mock_test)를 고르거나 실제 시험 데이터를 등록하세요")
             qc = meta.get("qc")
             if qc is not None and qc.get("verdict") == "fail":
                 bad(path, f"시험 데이터 {c.dataset_id} 장비 QC 실패: {qc.get('reason', '')}")

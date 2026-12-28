@@ -5,6 +5,8 @@
 
 - [하중 추가]: 고른 행(없으면 첫 행)의 케이스를 `dataclasses.replace`로 복사한다(위치 조건·시험 레시피 연결·조건 참조
   그대로, 시험 데이터는 비움). 표가 비었으면 시험 종류 설명서(TestKind)의 기본 하중으로 새로 만든다.
+- [예제 하중 추가](방법 화면, `example_btn` — 자리는 [하중 저장] 줄, `test_panel.load_tab_widgets`): 고른 조건의 예제 하중 케이스와
+  예제 시험 데이터(가상 곡선)를 만든다(`ExampleLoadService.add`).
 - [하중 삭제]: 고른 행 전부(확인창). 레시피 단계에서도 뺀다(`ProjectService.delete_case`).
 - 일괄 편집: 열을 고르고 값을 넣어 고른 행(없으면 전체)의 칸을 한 번에 바꾼다(저장은 [하중 저장]).
 - 방법 화면(`combo=True`): 조건("key · m")·PKG 칸 콤보(`CellCombo`) — 목록에서 고르면 바로, 키·휠로 옮기면 Enter·초점
@@ -33,6 +35,7 @@ from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.application.example_loads import filled_text
 from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS, assign_needs_confirm, link_for
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
@@ -189,6 +192,7 @@ class CaseLoadTable(QWidget):
     END_TIP_AUTO = "자동: 시험 데이터 끝점으로 계산합니다. 값을 넣으면 그 값으로 고정합니다."
     END_TIP_MANUAL = "직접 정한 값(데이터 등록·시험 레시피 반영 때 다시 계산하지 않음). 칸을 비우면 자동으로 돌아갑니다."
 
+    materials_filled = Signal()          # [예제 하중 추가]가 재료 표의 빈칸에 시작값을 넣음(시편 설계 탭을 다시 읽게)
     assigned = Signal(str)               # 조건·PKG 칸을 바꿔 케이스를 저장함(방법 화면, 인자 = 케이스 ID)
 
     def __init__(self, keep: Callable[[Any], bool] = lambda _c: True, parent: QWidget | None = None,
@@ -235,6 +239,10 @@ class CaseLoadTable(QWidget):
                                 "비어 있으니 3. 시험 케이스·데이터에서 할당하세요. 표가 비었으면 기본 하중으로 만듭니다.")
         self.delete_btn = QPushButton("하중 삭제")
         self.delete_btn.setToolTip("고른 행의 케이스를 삭제합니다(여러 행 가능, 해석 계획의 단계에서도 뺍니다).")
+        self.example_btn = QPushButton("예제 하중 추가")
+        self.example_btn.setToolTip("기능을 시험해 볼 하중 케이스와 가상 시험 데이터를 만듭니다(위에서 고른 조건의 시험, 확정한 "
+                                    f"{noun}만). 실제 시험값이 아닙니다.")
+        self.example_btn.setVisible(False)
         self.edit_row = QWidget()
         er = QHBoxLayout(self.edit_row)
         er.setContentsMargins(0, 0, 0, 0)
@@ -293,6 +301,7 @@ class CaseLoadTable(QWidget):
             self.new_test.setToolTip("새 하중 케이스의 방식(시험)입니다. 고른 행이 있으면 그 행의 방식으로 바뀝니다.")
         self.add_btn.clicked.connect(lambda: self.add_load_case())
         self.delete_btn.clicked.connect(lambda: self.delete_selected())
+        self.example_btn.clicked.connect(lambda: self.add_examples())
         self.bulk_btn.clicked.connect(lambda: self.bulk_apply())
         self.new_cond.currentIndexChanged.connect(lambda _i: self._fill_new_pkg())
 
@@ -313,6 +322,7 @@ class CaseLoadTable(QWidget):
         """방법 화면: 조건 목록(이 탭 모든 방법의 `m:key`), 조건 → 적용 PKG, 기본 조건(지금 방법 첫 조건)."""
         self._kind = kind
         self._conditions, self._packages, self._default_condition = conditions, packages, default_condition
+        self.example_btn.setVisible(getattr(self._app, "example_loads", None) is not None)
         self.refresh_new_row()
 
     def refresh_new_row(self) -> None:
@@ -1007,6 +1017,56 @@ class CaseLoadTable(QWidget):
                          "warning" if assign_needs_confirm(note) or "못 함" in note else "success")
         self.cases_changed.emit(cid)
         return cid
+
+    def add_examples(self) -> tuple[str, ...]:
+        """[예제 하중 추가]: 고른 조건의 예제 하중 케이스와 예제 시험 데이터를 만든다. 대상 = 고른 PKG, 대상이 여럿이어도 한 계획에 쓰는
+        연결(테이프·압축)은 그 조건의 대상 모두. 반환 = 데이터를 넣은 케이스 ID(하나도 없으면 빈 튜플)."""
+        from ap_pkg_matfit.ui.view_models import describe_error
+        cond, p = self.new_cond.currentData(), self.new_pkg.currentData()
+        if not cond or not p:
+            self.notice.emit(f"먼저 [새로 만들기]로 시험 레시피를 만들고 확정하세요 — 예제 하중은 확정한 {self.noun}별 시험 모델로 만듭니다.",
+                             "warning")
+            return ()
+        if not self._flush():
+            return ()
+        link = RECIPE_LINKS.get(self._kind)
+        targets = self._packages(cond) if link is not None and link.by_materials else (p,)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            done = self._app.example_loads.add(self._kind, cond, targets)
+        except MatfitError as e:
+            todo = e.code == ErrorCode.INVALID_STATE         # 오류가 아니라 먼저 할 일(시험 레시피 확정)
+            self.notice.emit(e.message if todo else describe_error(e), "warning" if todo else "danger")
+            return ()
+        except Exception as e:  # noqa: BLE001
+            self.notice.emit(describe_error(e), "danger")
+            return ()
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.sync_cases(self._app.project_service.load().cases)
+        if done.filled:
+            self.select_case(done.filled[0])
+            self.cases_changed.emit(done.filled[0])
+        if done.materials:
+            self.materials_filled.emit()
+        self.notice.emit(self._example_note(done), "success" if done.filled else "neutral")
+        return done.filled
+
+    def _example_note(self, done: Any) -> str:
+        """[예제 하중 추가]가 한 일(`ExampleResult`)."""
+        late = [c for c in done.filled if c not in done.added]
+        out = [f"예제 하중 추가: {', '.join(done.added)}"] if done.added else []
+        if late:
+            out.append(f"예제 데이터를 넣음: {', '.join(late)}")
+        if done.kept:
+            out.append(f"이미 있어 그대로 둠: {', '.join(done.kept)}")
+        if done.waiting:
+            out.append(f"확정 전이라 건너뜀: {', '.join(done.waiting)}")
+        if done.materials:
+            out.append(f"재료 표의 빈칸에 시작값을 넣음: {filled_text(done.materials)}")
+        if done.filled:
+            out.append("가상 시험 데이터와 찾아야 할 값은 3. 시험 케이스·데이터에 있습니다")
+        return ". ".join(out) + "."
 
     def _as_new_mode(self, case: Any) -> Any:
         """방식 칸이 있는 표: 새 케이스를 추가 줄 [방식 ▾]의 시험으로(`RecipeLink.retarget`, 데이터가 없는 새 케이스라 늘 됨)."""
