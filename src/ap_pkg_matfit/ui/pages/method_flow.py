@@ -599,13 +599,17 @@ class MethodFlow:
         except Exception as e:  # noqa: BLE001
             self.say(describe_error(e), "danger")
             return False
+        self.forget_method()
+        self.say(f"삭제: 시험 레시피 {mid}", "success")
+        return True
+
+    def forget_method(self) -> None:
+        """보던 시험 레시피를 지웠다: 폼의 편집을 버리고(다시 저장하지 않게) 남은 것을 보인다."""
         self.method_editor.mark_saved(None)
         self._form_base = None
         self._method_id = None
         self._read()
         self._show()
-        self.say(f"삭제: 시험 레시피 {mid}", "success")
-        return True
 
     # ================================================================ 단계 표시줄·배지·안내 띠
     def _pkg_dirty(self) -> bool:

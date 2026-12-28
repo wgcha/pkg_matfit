@@ -93,6 +93,9 @@ class TestKind:
     # [+ 시험]으로 추가할 때 쓸 시편이 하나도 없으면 함께 만드는 처음 시편의 이름(`application/first_specimens.FIRST`). 같은 탭의
     # 시험들은 합쳐서 본다. 빈 튜플 = 만들지 않음
     first_specimens: tuple[str, ...] = ("pkg",)
+    # [+ 시험]으로 추가할 때 이 연결의 시험 레시피가 하나도 없으면 함께 만드는 기본 시험 레시피의 ID(내장 라이브러리
+    # `resources/test_recipes/builtin.yaml`). 탭마다 하나만 적는다. 빈 글 = 만들지 않음
+    first_recipe: str = ""
     # 시험 데이터의 하중 최고점 뒤 급락을 시편 파손으로 읽어 3번 데이터 미리보기·등록 글에 보이는가(굽힘 등). 파손이 없는 시험(압축:
     # 충격의 하중 최고점은 위 평판이 되튀기 시작한 곳)은 끈다
     shows_failure: bool = True
@@ -177,6 +180,10 @@ class TestKindCatalog:
         k = self.match(test_id)
         return k.model_tab if k is not None else None
 
+    def first_recipe(self, model_tab: str) -> TestKind | None:
+        """그 모델 하위 탭을 추가할 때 함께 만들 시험 레시피(`TestKind.first_recipe`)를 적은 설명서. 없으면 None."""
+        return next((k for k in self.all(False) if k.model_tab == model_tab and k.first_recipe), None)
+
     def input_panel(self, test_id: str) -> str:
         """케이스의 2단계 입력(지그·하중)을 가진 화면. 모르는 시험은 공용 편집기("jig")."""
         k = self._kinds.get(test_id)
@@ -200,7 +207,7 @@ THREE_POINT = TestKind(
     jig_title="3점 굽힘 지그",
     jig_fields=(("support_span_mm", "지지 스팬 [mm]"), ("support_radius_mm", "지지 R [mm]"),
                 ("punch_radius_mm", "가압 R [mm]"), ("jig_length_mm", "지그 길이 [mm]")),
-    placement=True, elastic_jig=True, recipe_link="bend", mass_scaling=True,
+    placement=True, elastic_jig=True, recipe_link="bend", mass_scaling=True, first_recipe="bend3_std",
 )
 
 FOUR_POINT = TestKind(
@@ -235,6 +242,7 @@ CHIT_IMPACT = TestKind(
     objective="impact_curve_damage_v2", gate_profile="impact_qualification_v1", role_metric="peak_force",
     input_panel="chit",                               # 지그·팁 치수·하중은 시험기(CHIT) 패널·시험 레시피가 가진다
     recipe_link="rig", mass_scaling=True,             # Time step = 시험기 .k *CONTROL_TIMESTEP의 DT2MS 칸을 덮어씀
+    first_recipe="comp_rear",
 )
 
 # 압축 정적(단계 29 C1, C3에서 BUILTIN_TEST_KINDS에 넣음). 하중 `mass`(위 평판 질량 t)는 기본값이 없다: 비우면 위 평판은 강
@@ -246,7 +254,7 @@ COMPRESSION_STATIC = TestKind(
     curve_label="압축 F–δ", fit_keys=_STATIC_KEYS,
     objective="compression_curve_v1", gate_profile="compression_qualification_v1", role_metric="max_load",
     input_panel="compression", recipe_link="compression", mass_scaling=True, kpi_metrics=_ENERGY_CARDS, case_tag="s",
-    shows_failure=False, first_specimens=("cylinder",),
+    shows_failure=False, first_specimens=("cylinder",), first_recipe="compression_std",
     data_note="하중은 아래 평판(로드셀) 값, 변위는 위 평판이 내려온 거리입니다. 장비가 휜 양이 섞이면 처음 기울기(탄성계수)가 "
               "작게 나옵니다",
 )
@@ -280,7 +288,7 @@ TAPE_STATIC = TestKind(
     curve_label="테이프 F–δ", fit_keys=(("coh_t0", "coh_g1c", "coh_s0", "coh_g2c"), ()),
     objective="tape_static_v1", gate_profile="tape_static_qualification_v1", role_metric="max_load",
     input_panel="tape", recipe_link="tape", mass_scaling=True, kpi_metrics=_ENERGY_CARDS, start_estimate=True,
-    first_specimens=("dcb", "enf"),
+    first_specimens=("dcb", "enf"), first_recipe="tape_static_std",
     data_note="하중은 시편 전체 폭 값, 변위는 하중점 사이가 벌어진 거리(DCB)·누른 거리(ENF)입니다. 장비가 휜 양이 섞이면 처음 기울기가 "
               "낮게 나옵니다",
 )
@@ -294,7 +302,7 @@ TAPE_IMPACT = TestKind(
     curve_label="테이프 F–t", fit_keys=(("coh_t0", "coh_g1c", "coh_t1", "coh_g1c_inf"), ()),
     objective="tape_impact_v1", gate_profile="tape_impact_qualification_v1", role_metric="peak_force",
     input_panel="tape_impact", recipe_link="tape_impact", mass_scaling=True, rate_by_stage=True, start_estimate=True,
-    first_specimens=("dupont",),
+    first_specimens=("dupont",), first_recipe="tape_impact_std",
     data_note="첫 충격이 끝난 곳까지만 자른 하중–시간 곡선을 넣으세요. 때리기 전 하중은 0이 되게 맞추고, 점 간격은 5 µs 이하(권장 1 µs)로 "
               "하세요.",
     impact_record=True,
@@ -314,7 +322,7 @@ TAPE_SHEAR = replace(
     load_defaults=(("end_time", 1.0e-3), ("mass", 2.0e-4), ("velocity", 2000.0)), curve_label="테이프 전단 F–t",
     fit_keys=(("coh_s0", "coh_g2c", "coh_s1", "coh_g2c_inf"), ()),
     objective="tape_shear_v1", gate_profile="tape_shear_qualification_v1", lowpass_hz=5000.0,
-    first_specimens=("dupont_shear",),
+    first_specimens=("dupont_shear",), first_recipe="tape_shear_std",
     unseen_keys=("coh_t0", "coh_g1c", "coh_t1", "coh_g1c_inf"),
     unseen_reason="테이프를 옆으로 미는 시험이라 수직 값은 찾을 수 없습니다 — 후보에서 빼세요",
     speed_values=("전단 강도와 파괴 에너지 II", "속도에 따른 전단 강도·파괴 에너지 II"),

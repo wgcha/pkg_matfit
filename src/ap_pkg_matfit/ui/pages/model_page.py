@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QHBoxLayout, QLabel, QLi
 
 from ap_pkg_matfit.application.first_specimens import NEW_PACKAGE, add_test, free_id
 from ap_pkg_matfit.application.project_service import material_modes_in_use
+from ap_pkg_matfit.application.test_setup import add_first_recipe, recipes_of, remove_test
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import (COMPRESSION_TESTS, TAPE_TESTS, is_compression, is_imported, is_layered,
@@ -50,7 +51,7 @@ from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO, TODO
 from ap_pkg_matfit.ui.pages.tape_impact_panel import TapeImpactPanel
 from ap_pkg_matfit.ui.pages.tape_panel import TapePanel
 from ap_pkg_matfit.ui.pages.tape_shear_panel import TapeShearPanel
-from ap_pkg_matfit.ui.pages.test_panel import PanelContext, ask_save, say
+from ap_pkg_matfit.ui.pages.test_panel import PanelContext, ask, ask_save, say
 from ap_pkg_matfit.ui.pages.test_tabs import TestTabs
 from ap_pkg_matfit.ui.pkg_preview import PkgPreview
 from ap_pkg_matfit.ui.view_models import describe_error
@@ -189,7 +190,7 @@ class ModelPage(QWidget):
     run_submitted = Signal(str)
     recipe_confirmed = Signal(str, str)       # 어느 시험 패널이든 시험 레시피를 확정함
     cases_changed = Signal()                  # 어느 시험 패널이든 케이스(하중)를 추가·삭제함 → 3·4단계 목록 갱신
-    test_added = Signal(str)                  # [+ 시험]이 처음 시편을 만들었거나 만들지 못함(결과 글) → 창 아래 상태 줄
+    test_added = Signal(str)                  # [+ 시험]이 처음 시편을 만들었거나 만들지 못함, 시험을 뺌(결과 글) → 창 아래 상태 줄
     card_library_requested = Signal()         # 카드 고르기 창 [라이브러리 열기] → 창이 1. 환경 › 재료카드 라이브러리로
 
     def __init__(self, app: AppLike, parent: QWidget | None = None) -> None:
@@ -397,7 +398,9 @@ class ModelPage(QWidget):
         self.sub_tabs.currentChanged.connect(lambda _i: self._sync_rigs())
         # 프로젝트에 든 시험 탭만 보이고, 없는 시험은 탭 줄 끝 [+ 시험]으로 켠다(reload_project가 맞춘다)
         self.test_tabs = TestTabs(self.sub_tabs, app.project_service, self.tab_index)
-        self.test_tabs.add = self._add_test
+        self.test_tabs.add, self.test_tabs.remove = self._add_test, self._remove_test
+        self.confirm_remove: Callable[[str], bool] = lambda text: ask(self, "시험 빼기", text)
+        ppl.insertWidget(0, self.test_tabs.chooser)
         lay = theme.page_layout(self)
         lay.addWidget(self.sub_tabs, 1)
         self.reload_project()
@@ -517,8 +520,9 @@ class ModelPage(QWidget):
         return ok
 
     def _add_test(self, key: str) -> None:
-        """[+ 시험]: 시험을 켜고, 쓸 시편이 하나도 없으면 처음 시편을 함께 만들어 저장한다(`add_test`). 저장 안 한 편집이 없으면 만든
-        시편을 시편 설계 탭에 연다. 만든 시편과 다음에 할 일은 시편 설계 탭과 창 아래 상태 줄에 알린다(추가한 시험 탭이 보이므로)."""
+        """[+ 시험]: 시험을 켜고, 쓸 시편이 하나도 없으면 처음 시편을(`add_test`), 시험 레시피가 하나도 없으면 표준 시험 레시피를
+        (`_add_recipe`) 함께 만들어 저장한다. 저장 안 한 편집이 없으면 만든 시편을 시편 설계 탭에 연다. 만든 시편과 다음에 할 일은 시편
+        설계 탭과 창 아래 상태 줄에, 시험 레시피는 그 시험 탭에 알린다(추가한 시험 탭이 보이므로)."""
         label, side = self.sub_tabs.tabText(self.tab_index[key]), self._side_of[key]
         try:
             made = add_test(self._app.project_service, key)
@@ -530,8 +534,12 @@ class ModelPage(QWidget):
             say(self.pkg_message, text, "danger")
             self.test_added.emit(text)
             return
-        if not made:
-            return
+        if made:
+            self._show_made(label, side, made)
+        self._add_recipe(key, label)
+
+    def _show_made(self, label: str, side: str, made: Sequence[str]) -> None:
+        """[+ 시험]이 만든 시편을 시편 설계 탭에 열고 다음에 할 일을 알린다."""
         aimed = "".join(self._aim_recipes(pid) for pid in made)
         busy = self.unsaved_package()
         self._reload_side()
@@ -544,6 +552,44 @@ class ModelPage(QWidget):
         if not busy:                                            # 저장 안 한 편집을 알리는 중이면 그 글을 둔다
             say(self.pkg_message, text, "success")
         self.test_added.emit(text)
+
+    def _add_recipe(self, key: str, label: str) -> None:
+        """그 시험의 시험 레시피가 하나도 없으면 표준 시험 레시피를 만들어 시험 탭에 보인다. 대상은 [새로 만들기]와 같은 규칙으로 켠다."""
+        panel: Any = self.test_panels.get(key)
+        library, links = (getattr(self._app, name, None) for name in ("recipe_library", "recipe_links"))
+        if library is None or links is None or not hasattr(panel, "show_library_method"):
+            return
+        try:
+            packages = [p for p in self._app.project_service.load().packages if panel.takes(p)]
+            made = add_first_recipe(links, library, key, lambda mid: panel.valid_targets(mid, packages))
+        except Exception as e:  # noqa: BLE001 - 시험은 이미 켰다. [새로 만들기]로 만들 수 있다
+            panel.say(f"표준 시험 레시피를 만들지 못했습니다 — {describe_error(e)}", "danger")
+            return
+        if made is None:
+            return
+        if made.error:
+            panel.say(f"표준 시험 레시피를 만들지 못했습니다 — {made.error}", "danger")
+            return
+        panel.show_library_method(made.method_id)
+        panel.say(f"{label} 시험의 표준 시험 레시피 {made.method_id}을(를) 만들었습니다. [미리보기]로 모양을 확인하고 "
+                  "[시험 레시피 확정]을 누르세요.", "success")
+
+    def _remove_test(self, key: str) -> None:
+        """[+ 시험] › [○○ 빼기]: 물어보고 그 시험의 시험 레시피와 함께 뺀다. 시편은 다른 시험도 쓸 수 있어 남긴다."""
+        label, links = self.sub_tabs.tabText(self.tab_index[key]), getattr(self._app, "recipe_links", None)
+        try:
+            recipes = ", ".join(mid for _kind, mid in recipes_of(links, key))
+            if not self.confirm_remove(f"{label} 시험을 뺄까요?" + (f" 시험 레시피 {recipes}도 함께 지웁니다." if recipes else "")
+                                       + " 시편은 남습니다."):
+                return
+            remove_test(self._app.project_service, links, key)
+        except Exception as e:  # noqa: BLE001 - 거절 이유를 그대로 보인다
+            self.test_added.emit(f"{label} 시험을 빼지 못했습니다 — {describe_error(e)}")
+        else:
+            self.test_added.emit(f"{label} 시험을 뺐습니다. 시편은 시편 설계 탭에 남아 있습니다.")
+            if hasattr(self.test_panels.get(key), "forget_method"):
+                self.test_panels[key].forget_method()  # type: ignore[attr-defined]
+        self.reload_project()
 
     def _open_saved(self, side: str, package_id: str) -> None:
         """저장된 PKG·시편을 시편 설계 탭에 연다(저장 안 한 편집이 없을 때 부른다)."""

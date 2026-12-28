@@ -864,14 +864,18 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             why = e.message if isinstance(e, MatfitError) else describe_error(e)
             self._say(f"삭제하지 않았습니다: {why}", "danger")
             return False
+        self.forget_method()
+        self._say(f"삭제: 시험 레시피 {mid}", "neutral")
+        return True
+
+    def forget_method(self) -> None:
+        """보던 시험 레시피를 지웠다: 폼의 편집을 버리고(다시 저장하지 않게) 남은 것을 보인다."""
         self._method_id = None
         self._saved_values = self._form_base = None
         self._read()
         self._show()
         if self.method() is None:
             self.viewer.canvas.clear()
-        self._say(f"삭제: 시험 레시피 {mid}", "neutral")
-        return True
 
     # ---- 폼
     def set_values(self, values: dict[str, Any]) -> None:

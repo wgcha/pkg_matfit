@@ -9,7 +9,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Iterable, Iterator, Mapping, Sequence
+from typing import Callable, Iterable, Iterator, Mapping, Sequence
 
 import numpy as np
 
@@ -369,16 +369,17 @@ class ProjectManifest:
 _RECIPE_TEST_RE = re.compile(r"^\s*test:\s*['\"]?([A-Za-z0-9_.@-]+)", re.M)
 
 
-def infer_tests(m: ProjectManifest, recipe_texts: Sequence[str] = ()) -> tuple[str, ...]:
-    """프로젝트에 든 시험(2. 모델 하위 탭 키, 등록 순서) = 케이스 test_id ∪ 레시피 단계 test ∪ `enabled_tests`.
-    아무것도 없으면(빈·알 수 없는 프로젝트) 전부(예전 시험만 쓰는 탭은 빼고) — 탭이 사라져 막히지 않게 한다."""
+def infer_tests(m: ProjectManifest, recipe_texts: Sequence[str] = (), recipe_tabs: Sequence[str] = ()) -> tuple[str, ...]:
+    """프로젝트에 든 시험(2. 모델 하위 탭 키, 등록 순서) = 케이스 test_id ∪ 계획 단계 test ∪ `enabled_tests` ∪ `recipe_tabs`(시험
+    레시피가 있는 탭). 새 프로젝트는 빈 튜플이다: 화면이 어떤 시험을 할지 묻는다. 모르는 시험의 케이스·단계만 있으면 전부(예전
+    시험만 쓰는 탭은 빼고) — 탭이 사라져 막히지 않게 한다."""
     ids = [c.test_id for c in m.cases]
     for t in recipe_texts:
         ids += _RECIPE_TEST_RE.findall(t)
     tabs = tuple(key for key, _label in TEST_KINDS.model_tabs(include_legacy=True))
     found = {TEST_KINDS.model_tab_of(i) for i in ids} - {None}
-    found |= set(m.enabled_tests) & set(tabs)
-    if not found:
+    found |= {*m.enabled_tests, *recipe_tabs} & set(tabs)
+    if ids and not found:
         return tuple(key for key, _label in TEST_KINDS.model_tabs())
     return tuple(k for k in tabs if k in found)
 
@@ -459,6 +460,7 @@ class ProjectService:
         self._cards: MaterialCardLibrary | None = None   # 전역 재료카드 라이브러리(단계 18), bootstrap이 붙인다
         self._methods_for: object | None = None        # 시편 → 대상으로 켠 시험 레시피(시편 삭제 거절), bootstrap이 붙인다
         self._method_tabs: object | None = None        # 시편 → 그 시험 레시피가 있는 탭의 이름
+        self._recipe_tabs: Callable[[], Sequence[str]] | None = None     # 시험 레시피가 있는 탭 키, bootstrap이 붙인다
         self._method_friction: object | None = None    # 조건 케이스 마찰 → 방법(단계 18 D2), bootstrap이 붙인다
         self.last_friction_methods: tuple[str, ...] = ()     # 마지막 set_friction이 같은 값을 쓴 방법
         self.last_friction_warnings: tuple[Issue, ...] = ()  # 마지막 set_friction이 방법에 쓰지 못한 경고
@@ -1107,6 +1109,10 @@ class ProjectService:
         """(시편) → 그 시편을 대상으로 켠 시험 레시피 이름들, `tabs` = 그 레시피가 있는 탭 이름들: `delete_package`가 부른다."""
         self._methods_for, self._method_tabs = fn, tabs
 
+    def attach_recipe_tabs(self, fn: Callable[[], Sequence[str]]) -> None:
+        """() → 시험 레시피가 하나라도 있는 모델 탭 키(`RecipeLinkService.recipe_tabs`): `project_tests`가 쓴다."""
+        self._recipe_tabs = fn
+
     def attach_method_friction(self, fn: object) -> None:
         """(조건 케이스들, μs, μd, DC) → (저장한 방법 ID, 경고 Issue): `set_friction`이 방법 조건 케이스에 부른다."""
         self._method_friction = fn
@@ -1166,8 +1172,12 @@ class ProjectService:
         return self._chit
 
     def project_tests(self) -> tuple[str, ...]:
-        """2. 모델에 보일 시험 탭(`infer_tests`)."""
-        return infer_tests(self.load(), self.recipe_texts())
+        """2. 모델에 보일 시험 탭(`infer_tests`). 새 프로젝트는 빈 튜플."""
+        return infer_tests(self.load(), self.recipe_texts(), self._recipe_tabs() if self._recipe_tabs is not None else ())
+
+    def tests_in_use(self) -> tuple[str, ...]:
+        """케이스나 계획 단계가 쓰는 시험 탭: 뺄 수 없다(`disable_test`)."""
+        return infer_tests(replace(self.load(), enabled_tests=()), self.recipe_texts())
 
     def recipe_texts(self) -> tuple[str, ...]:
         """저장된 계획 `recipes/*.yaml`의 글(최근에 저장한 것부터). `_`로 시작하는 임시 파일과 읽지 못하는 파일은 뺀다."""
@@ -1187,6 +1197,18 @@ class ProjectService:
             raise _invalid(f"알 수 없는 시험: {key!r}", "enabled_tests")
         return self._mutate(lambda m: m if key in m.enabled_tests
                             else replace(m, enabled_tests=tuple(sorted({*m.enabled_tests, key}))))
+
+    def disable_test(self, key: str) -> ProjectManifest:
+        """추가한 시험 탭을 끈다(시편·시험 레시피는 그대로). 쓰는 시험이면 INVALID_INPUT(`check_disable_test`)."""
+        with self.hold_lock():
+            self.check_disable_test(key)
+            return self._mutate(lambda m: replace(m, enabled_tests=tuple(t for t in m.enabled_tests if t != key))
+                                if key in m.enabled_tests else m)
+
+    def check_disable_test(self, key: str) -> None:
+        """케이스나 계획 단계가 쓰는 시험이면 INVALID_INPUT(아무것도 쓰지 않는다)."""
+        if key in self.tests_in_use():
+            raise _invalid("케이스나 계획 파일의 단계가 쓰는 시험은 뺄 수 없습니다. 3번과 4번 탭에서 먼저 정리하세요", "enabled_tests")
 
     def update_baseline(self, values: Mapping[str, float], clear: Sequence[str] = ()) -> ProjectManifest:
         """기준값 일부를 바꾸고(`values`) 일부 키를 지운다(`clear`, PKG 재료 물성 표에서 비운 선택 값)."""

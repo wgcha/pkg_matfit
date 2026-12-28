@@ -257,7 +257,10 @@ def test_from_pkg_project_to_case_with_data(make_window, project, pump, kinds):
         assert mp.coupon_editor.new_coupon() == k
     mp.test_tabs.enable("tape")
     tp = mp.test_panels["tape"]
-    assert mp.sub_tabs.currentIndex() == mp.tab_index["tape"] and tp.method_id is None
+    assert mp.sub_tabs.currentIndex() == mp.tab_index["tape"] and tp.method_id == "tape_static_std"    # 표준 시험 레시피
+    app.recipe_links.service("tape").delete_method("tape_static_std")                                   # 손으로 새로 만드는 길
+    mp.reload_project()
+    assert tp.method_id is None
     assert [tp.applies.table.item(r, 1).text() for r in range(tp.applies.table.rowCount())] == list(kinds)
     assert not tp.method_editor.isEnabled() and tp.new_method() == "tape_std"
     assert tp.method_editor.isEnabled() and {k.split(".")[0] for k in tp.method_editor.fields} >= {"dcb", "enf", "mesh"}

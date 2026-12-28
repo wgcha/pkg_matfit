@@ -32,6 +32,7 @@
 | `data_note` | 데이터 등록 자리의 한 줄 안내(기본 빈 글 = 안내 없음, 단계 27c) | 3번 데이터 등록 |
 | `kpi_metrics` | 6번 결과 지표 카드(시험 플러그인이 재는 지표 가운데). 빈 튜플 = 곡선 x 축으로: 시간이면 최대 충격력·충격량·접촉 시간, 변위면 5대 지표. 테이프 정적·준정적 압축 = 강성·최대 하중·흡수 에너지 | `run_data.card_metrics`(6번 카드는 고른 단계의 시험으로 고른다) |
 | `first_specimens` | [+ 시험]으로 추가할 때 그 시험에 쓸 시편이 하나도 없으면 함께 만드는 처음 시편의 이름(기본 `("pkg",)`, 테이프 정적 `("dcb", "enf")`, 압축 `("cylinder",)` …). 이름의 뜻(처음 치수, 이미 있는지 보는 법)은 `application/first_specimens.FIRST`. 빈 튜플 = 만들지 않음 | `first_specimens.add_test`([+ 시험]) |
+| `first_recipe` | [+ 시험]으로 추가할 때 그 시험의 시험 레시피가 하나도 없으면 함께 만드는 표준 시험 레시피 = 내장 라이브러리(`resources/test_recipes/builtin.yaml`)의 ID(기본 빈 글 = 만들지 않음). 한 모델 탭에 하나만 적는다(3점굽힘 탭은 `bending.3point@1`, 압축 탭은 `compression.static@1`) | `TestKindCatalog.first_recipe`, `application/test_setup.py` |
 | `start_estimate` | 시편 설계 탭에 [초기값 추정]이 있는 시험(테이프 정적·고속·고속 전단). 4번 변수 고르기 창의 '시작값은 … [초기값 추정]으로' 안내를 이 시험에만 보인다 | `stage_pick.StagePickDialog` |
 
 카탈로그 `TEST_KINDS`(등록 순서 = 화면 순서, 첫 설명서 = 기본 시험): `ids()`, `all()`, `get`/`require`, `match`(정확히 → 같은 계열),
