@@ -208,7 +208,7 @@ class ReportPage(QWidget):
         ll.addWidget(self.speed_note)
         ov_card, ol = theme.card(spacing=6)
         lab = QLabel("단계")
-        theme.muted(lab)
+        theme.picker(lab, self.stage_combo)              # 5번 탭과 같은 모양(케이스 고르기와 함께)
         self.overlay.head.insertWidget(2, lab)
         self.overlay.head.insertWidget(3, self.stage_combo)
         ol.addWidget(self.overlay, 1)

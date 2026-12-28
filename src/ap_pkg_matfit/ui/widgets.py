@@ -224,7 +224,7 @@ class OverlayChart(QWidget):
         head.addWidget(t)
         head.addStretch(1)
         lab = QLabel("케이스")
-        theme.muted(lab)
+        theme.picker(lab, self.case_combo)              # 단계 고르기와 같은 모양(큰 굵은 글자·강조색)
         head.addWidget(lab)
         head.addWidget(self.case_combo)
         lay = QVBoxLayout(self)
@@ -236,6 +236,8 @@ class OverlayChart(QWidget):
 
     def set_cases(self, cases: Sequence[str]) -> None:
         cur = self.case_combo.currentText()
+        names = ", ".join(list(cases)[:6]) + (" …" if len(cases) > 6 else "")
+        self.case_combo.setToolTip(f"이 단계의 케이스 {len(cases)}개: {names}" if len(cases) > 1 else "")
         if [self.case_combo.itemText(i) for i in range(self.case_combo.count())] == list(cases):
             return
         self.case_combo.blockSignals(True)
