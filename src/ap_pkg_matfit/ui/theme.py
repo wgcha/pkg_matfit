@@ -169,6 +169,12 @@ QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QListWidget:focus {{ bor
 QLineEdit:disabled, QComboBox:disabled {{ background:{BG}; color:{TEXT_FAINT}; }}
 QLineEdit[fail="true"], QComboBox[fail="true"] {{ background:{FAIL_BG}; color:{FAIL_FG}; }}
 QComboBox::drop-down {{ border:none; width:24px; }}
+/* 보기 고르기(5·6번 탭의 단계·케이스, `picker`): 무엇을 보고 있는지 눈에 띄게 — 큰 굵은 글자 + 강조색 */
+QLabel[picker="true"] {{ font-size:10.5pt; font-weight:700; color:{TEXT}; }}
+QComboBox[picker="true"] {{ font-size:11pt; font-weight:700; color:{ACCENT_PRESSED}; background:{ACCENT_SOFT};
+    border:2px solid {ACCENT}; border-radius:6px; padding:4px 8px; }}
+QComboBox[picker="true"]:hover {{ background:{ACCENT_SOFT2}; }}
+QComboBox[picker="true"]:disabled {{ background:{BG}; color:{TEXT_FAINT}; border-color:{BORDER_STRONG}; }}
 QComboBox QAbstractItemView {{ border:1px solid {BORDER_STRONG}; background:{SURFACE};
     selection-background-color:{ACCENT_SOFT2}; selection-color:{TEXT}; outline:0; }}
 QListWidget {{ padding:4px; outline:0; }}
@@ -330,6 +336,14 @@ def unmark_field(w: QWidget) -> None:
     w.setProperty(FIELD_FAIL, "")
     _paint_fail(w, False)
     w.setToolTip(w.property("fail_tip") or "")
+
+
+def picker(label: QLabel, combo: QWidget) -> None:
+    """보기 고르기(단계·케이스 등, 그래프가 무엇을 보이는지 정하는 콤보)와 그 이름표: 큰 굵은 글자·강조색 테두리.
+    5번 실행 현황과 6번 결과의 단계·케이스 고르기가 같은 모양이다."""
+    for w in (label, combo):
+        w.setProperty("picker", True)
+        _repolish(w)
 
 
 def muted(*labels: QLabel) -> None:

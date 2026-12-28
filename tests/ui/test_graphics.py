@@ -77,6 +77,36 @@ def test_auto_monitor_flowchart_convergence_and_pick(make_window, project, pump)
     assert rep.demo_banner.isVisibleTo(rep) and rep.stepper.states[0] == "current"
 
 
+def test_monitor_case_switch_draws_that_cases_curves_at_once(make_window, project, pump):
+    """케이스를 바꾸면 그 케이스의 해석 곡선을 바로 그린다(다음 잡이 끝나기를 기다리지 않음, 이슈 148). 단계·케이스 고르기는
+    같은 강조 모양이다."""
+    app = project.app()
+    win = make_window(app)
+    rid = submit_auto(win, project.recipe_path)
+    panel = win.pages["auto"].panel
+    run_worker_thread(app)
+    assert pump(lambda: str(app.run_service.status(rid).status) in ("succeeded", "completed_with_warnings"), 30.0)
+    assert all(w.property("picker") for w in (panel.stage_combo, panel.overlay.case_combo))
+    panel.stage_combo.setCurrentText("static_fit")
+    combo = panel.overlay.case_combo
+    panel.refresh_graphics()
+    assert combo.count() >= 2, "두 케이스 이상인 단계가 필요"
+    assert f"케이스 {combo.count()}개" in combo.toolTip()
+
+    def best_line() -> bool:
+        return any(ln.get_label().startswith("최적 ") for ln in panel.overlay.figure.axes[0].lines)
+
+    panel._curve_cache.clear()                                   # noqa: SLF001 - 처음 연 화면과 같게(읽은 곡선 없음)
+    combo.setCurrentIndex(0)
+    panel.refresh_graphics()
+    assert best_line()
+    combo.setCurrentIndex(1)
+    combo.activated.emit(1)                                      # 새 이벤트 없이 케이스만 바꾼다
+    assert best_line()
+    cases = {combo.itemText(i) for i in range(combo.count())}
+    assert {jid.rsplit(".", 1)[-1] for jid in panel._curve_cache} == cases    # noqa: SLF001 - 모든 케이스를 읽어 둔다
+
+
 def test_monitor_shows_search_shift_line_per_stage(make_window, project):
     """adaptive_lhs@3 탐색 범위 이동 기록(SEARCH_SHIFTED)은 단계별 최근 한 줄로 보이고, 새 실행이면 지운다."""
     from ap_pkg_matfit.application.events import MessageCode, RunEvent

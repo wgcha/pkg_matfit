@@ -184,7 +184,7 @@ class RunPanel(QWidget):
             right, rl = theme.card(spacing=8)
             st_row = QHBoxLayout()
             lab = QLabel("단계")
-            theme.muted(lab)
+            theme.picker(lab, self.stage_combo)          # 케이스 고르기와 같은 모양(큰 굵은 글자·강조색)
             st_row.addWidget(lab)
             st_row.addWidget(self.stage_combo, 1)
             rl.addLayout(st_row)
@@ -199,7 +199,7 @@ class RunPanel(QWidget):
             lay.addWidget(split, 1)
             lay.addWidget(self.log_section)
             self.log.setMinimumHeight(150)
-            self.overlay.case_combo.activated.connect(lambda _i: self._redraw())
+            self.overlay.case_combo.activated.connect(lambda _i: self.refresh_graphics())   # 바꾼 케이스의 새 곡선도 바로 읽는다
             self.stage_combo.activated.connect(self._stage_chosen)
             self.convergence.candidate_picked.connect(self.select_candidate)
         else:
@@ -375,13 +375,13 @@ class RunPanel(QWidget):
                 self._obs_cache[sid] = rd.stage_observations(self._root, stage)
             cases = sorted(self._obs_cache[sid]) or [str(c.get("case_id")) for c in stage.get("cases", [])]
             self.overlay.set_cases(cases)
-            case = self.overlay.case()
-            ob = self._obs_cache[sid].get(case)
-            kind = ob.x_kind if ob is not None else ""
-            for c in (*self._cands, *self._live.pending):     # 해석 중 후보도 끝난 케이스 곡선은 바로 읽는다
+            # 모든 케이스의 곡선을 읽어 둔다(잡마다 한 번): 고른 케이스만 읽으면 다른 케이스로 바꿨을 때 다음 잡이 끝날 때까지
+            # 예전 곡선만 보였다(원격 HPC는 잡 하나가 수 분 이상 — 이슈 148). 해석 중 후보도 끝난 케이스 곡선은 바로 읽는다.
+            for c in (*self._cands, *self._live.pending):
                 for jid in c.job_ids:
-                    if rd.case_of_job(jid) == case and jid not in self._curve_cache:
-                        cur = rd.job_curve(self._root, self.run_id, jid, kind)
+                    if jid not in self._curve_cache:
+                        ob = self._obs_cache[sid].get(rd.case_of_job(jid))
+                        cur = rd.job_curve(self._root, self.run_id, jid, ob.x_kind if ob is not None else "")
                         if cur is not None:
                             self._curve_cache[jid] = cur
         except Exception as e:  # noqa: BLE001 - 그래프는 보조 표시
