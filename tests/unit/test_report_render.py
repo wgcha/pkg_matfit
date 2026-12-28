@@ -130,10 +130,10 @@ def test_demo_banner_and_deterministic_bytes(tmp_path):
     r.render(_data(), WorkspaceRef("b"))
     a = (tmp_path / "a/report.html").read_bytes()
     assert a == (tmp_path / "b/report.html").read_bytes()          # 같은 입력 같은 바이트
-    assert "시험용 데이터" not in a.decode("utf-8")
+    assert "예제 결과" not in a.decode("utf-8")
     r.render(dataclasses.replace(_data(), demo=True), WorkspaceRef("c"))
     c = (tmp_path / "c/report.html").read_text(encoding="utf-8")
-    assert "시험용 데이터(가상 솔버·가상 시험 데이터) — 실제 물성 아님" in c and 'class="banner"' in c
+    assert "예제 결과(가상 시험 데이터·가상 솔버) — 실제 물성 아님" in c and 'class="banner"' in c
 
 
 def test_force_time_stages_and_validation_cases_show_metric_errors(tmp_path):

@@ -371,7 +371,7 @@ class MaterialCardLibrary:
                 issues=tuple(Issue(e.code, f"materials.{label}", part) for (label, e), part in zip(blocked, parts)))
 
     def register_approved(self, data: bytes, run_id: str, fit_values: Mapping[str, float] | None = None,
-                          notes: Mapping[str, str] | None = None) -> tuple[CardEntry, ...]:
+                          notes: Mapping[str, str] | None = None, *, example: bool = False) -> tuple[CardEntry, ...]:
         """승인·발행된 물성 카드(`publish/material.k` 바이트, `ApprovalService.approved_card`)를 재료마다 등록한다(19b §8.1):
         `commit_data(data, "최적화 승인 <run_id>", picks=모든 MID)`. 새 항목 이름 = "<재료 제목>_fit_<MMDD>"(run_id 날짜).
         같은 내용은 같은 card_id라 다시 불러도 항목 수가 같다(이미 있으면 이름·메모 유지, 숨김이면 다시 보임). 값/원본 판정은
@@ -381,15 +381,16 @@ class MaterialCardLibrary:
         `fit_values`(승인 물성 `<재료 키>.<파라미터>`, 단계 27 결정 1)를 주면 값 카드마다 그 재료(카드 제목 = 재료 키)의
         피팅 값 중 카드에 쓰이는 키 + `dynamic_e`를 card.json `fit_values`로 함께 보관한다(그 값으로 다시 쓴 카드가 card.k와
         바이트가 같을 때만 — `fit_problem`). 같은 card.k가 이미 있으면 처음 보관한 fit_values를 그대로 둔다(없었으면 더한다).
-        `notes`(재료 키 → 글, `ApprovedCard.notes`)는 그 재료의 새 항목의 메모가 된다."""
-        mmdd = _run_mmdd(run_id)
+        `notes`(재료 키 → 글, `ApprovedCard.notes`)는 그 재료의 새 항목의 메모가 된다. `example`(예제 결과)이면 새 항목 이름이
+        "<재료 제목>_예제_fit_<MMDD>"이다: 카드를 고르는 목록에는 이름만 보인다."""
+        tail = f"{'예제_' if example else ''}fit_{_run_mmdd(run_id)}"
         source = f"최적화 승인 {run_id}"
         picks: dict[int, str] = {}
         fits: dict[int, tuple[tuple[str, float], ...]] = {}
         memos: dict[int, str] = {}
         for c in self._parse_data(data, source, U.REQUIRED_UNIT_SYSTEM):
             base = c.title.strip() or _default_name(c)
-            picks.setdefault(c.source_mid, safe_card_name(f"{base}_fit_{mmdd}", f"MID {c.source_mid}_fit_{mmdd}"))
+            picks.setdefault(c.source_mid, safe_card_name(f"{base}_{tail}", f"MID {c.source_mid}_{tail}"))
             fit = self._fit_for(c, fit_values or {})
             if fit:
                 fits.setdefault(c.source_mid, fit)

@@ -575,7 +575,7 @@ overrides:                     # 아래 층의 family 값 바꾸기
 ### 8.2 언제 쓰나 (`KnowledgeService.record_decision`)
 - `RunService.confirm_lock` 성공 뒤, `reviewer`가 `agent:`로 시작하지 않을 때 → `kind: lock`, 그 Stage Lock 키의 재료마다.
 - `ApprovalService.record`에서 `mode == "manual"`이고 `verdict == "approved"` → `kind: approval`, 승인 병합의 피팅 재료마다.
-- 쓰지 않음: 자동 Lock, 에이전트 확정, 사전 승인, 보류·반려, 분류 없는 재료, current 판정에서 그 재료가 비물리.
+- 쓰지 않음: 자동 Lock, 에이전트 확정, 사전 승인, 보류·반려, 분류 없는 재료, current 판정에서 그 재료가 비물리, 합성 시험 데이터에 맞춘 실행(2026-12-28).
 - 쓰기 실패는 경고만(결정 자체는 성공). 방식: 감사 로그와 같은 `LocalLineAppender`(`"a"` + flush + fsync, 잠금 파일 없음). 읽기는 깨진 줄·모르는 `v`를 건너뛴다.
 
 ### 8.3 사전값 집계 (`domain/knowledge/history.py:aggregate(lines) -> tuple[HistoryStat, ...]`)

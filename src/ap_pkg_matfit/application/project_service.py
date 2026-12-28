@@ -634,7 +634,7 @@ class ProjectService:
     def add_example_curves(self, case_id: str, curves: Sequence[CurveSeries],
                            import_meta: Mapping[str, object] | None = None) -> ObservationSet:
         """예시 곡선(계산으로 만든 것, `synthetic=True`)을 데이터로 등록하고 하중을 맞춘다. 가상 표시가 없는 곡선은
-        받지 않는다: 이 데이터는 실제 솔버 실행 설정이 거절해야 한다."""
+        받지 않는다: 이 데이터로 얻은 결과에는 예제 표시가 붙어야 한다(`example_mark`)."""
         if not curves or not all(c.synthetic for c in curves):
             raise _invalid("예시 곡선에는 가상 데이터 표시(synthetic)가 있어야 합니다", "curves")
         obs = self._register_dataset(case_id, curves, BandSpec(), import_meta=import_meta)

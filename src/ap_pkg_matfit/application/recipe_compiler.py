@@ -37,7 +37,7 @@ from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.tape_case import empty_value_text
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 
-from . import dupont_fit
+from . import dupont_fit, example_mark
 from .material_card_library import CardEntry, read_project_card
 from .ports import ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeSpec, StageSpec
 from .project_service import (
@@ -702,6 +702,8 @@ class RecipeCompiler:
                     if i.severity == "warning":                        # 마찰 경고(단계 18 D2, 오류는 validate·스냅샷)
                         warn(i.path, f"케이스 {c.case_id}: {i.message}")
 
+        virtual_cases: dict[str, None] = {}              # 가상 시험 데이터를 쓰는 케이스(계획에 나온 순서)
+
         def observation_ref(c: CaseSpec, path: str) -> ArtifactRef | None:
             if c.dataset_id is None or not self._files.exists(dataset_meta_path(c.dataset_id)):
                 bad(path, f"케이스 {c.case_id}의 관측 시험 데이터 없음")
@@ -709,9 +711,8 @@ class RecipeCompiler:
             rel = dataset_meta_path(c.dataset_id)
             data = self._files.read_bytes(rel)
             meta = json.loads(data)
-            if meta.get("synthetic") and not profile.synthetic_allowed:
-                bad(path, f"케이스 {c.case_id}의 데이터는 가상 시험 데이터라 실제 솔버(솔버 실행 설정 {profile.profile_id})로 맞출 수 "
-                          "없습니다 — 시험용 가상 솔버(mock_test)를 고르거나 실제 시험 데이터를 등록하세요")
+            if meta.get("synthetic"):
+                virtual_cases.setdefault(c.case_id)
             qc = meta.get("qc")
             if qc is not None and qc.get("verdict") == "fail":
                 bad(path, f"시험 데이터 {c.dataset_id} 장비 QC 실패: {qc.get('reason', '')}")
@@ -907,6 +908,8 @@ class RecipeCompiler:
             gate = lookup(lambda: self._catalog.gate(st.gate.profile, st.gate.policy), f"{path}.gate")
             if gate is not None:
                 gate = replace(gate, policy=st.gate.policy)
+                if gate.policy == "continue_with_warning" and cases and all(c.case_id in virtual_cases for c in cases):
+                    gate = replace(gate, preapproved_warnings=example_mark.GATE_WARNINGS)
             if mode == "recipe" and objective is not None and judges_failure(objective):
                 breakable = set(materials) - {m for m, md in modes if md in ("elastic", "plastic")}     # 이 모델들은 파손 값을 쓰지 않는다
                 if not raw_names and {f"{m}.{n}" for m in breakable for n in EROSION_PARAMS}.isdisjoint(
@@ -1047,6 +1050,8 @@ class RecipeCompiler:
             searched = {k for st in recipe.stages for k in st.material_keys}
             for k in _baseline_out_of_limit(basis, project.baseline.as_dict(), materials, searched):
                 warn(f"knowledge.{k}", BASELINE_OUT_OF_LIMIT)
+        if virtual_cases and not profile.synthetic_allowed:
+            warn("execution_profile", example_mark.compile_warning(tuple(virtual_cases), profile.profile_id))
         self.warnings = tuple(warnings)
         if issues:
             raise MatfitError(_single_code(issues), f"계획 파일 {recipe.id} 컴파일 실패 ({len(issues)}건)",

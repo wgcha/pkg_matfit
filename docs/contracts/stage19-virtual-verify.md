@@ -130,7 +130,7 @@ VerifyPlan(mode: Literal["verify"], study_hash, profile: ExecutionProfile, mater
    - 계획에 동결한다.
 7. **시험 데이터**(있으면 비교, 없어도 됨):
    - `c.dataset_id`의 `meta.json`이 있으면 `observation = ArtifactRef(dataset_id, meta 경로, "dataset_meta", 1, sha)`(컴파일러 `observation_ref`와 같은 식).
-   - 합성 데이터인데 프로필이 `synthetic_allowed`가 아니면 observation 없음, note "합성 데이터: 이 프로필에서 비교 안 함". QC 실패 데이터는 비교하되 note "장비 QC 실패 데이터".
+   - 합성 데이터인데 프로필이 `synthetic_allowed`가 아니면 비교하되 note "가상 시험 데이터(예제)와 비교: 실제 시험값이 아님"(개정 2026-12-28). QC 실패 데이터는 비교하되 note "장비 QC 실패 데이터".
 8. 비용: 칸마다 컴파일(메쉬 생성 없음)이다. 최대 200칸이면 미리보기도 수 초 안이어야 한다. 넘으면 `combo_status`를 (kind, m, P)별로 캐시한다.
 
 ### 3.4 실행할 칸이 0개

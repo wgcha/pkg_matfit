@@ -139,7 +139,8 @@ def test_other_datasets_are_not_examples(meta):
 def test_answer_text():
     assert ex.answer_text(INFO, "bending.3point@1") == "찾아야 할 값: emc.static_e 23000(시작값 20000)"
     assert ex.answer_guide(INFO, "bending.3point@1") == (
-        "찾아야 할 값: emc.static_e 23000(시작값 20000). 해석 계획에서 시험용 가상 솔버(mock_test)를 고르고 이 변수만 찾으면 이 값에 가깝게 나와야 합니다.")
+        "찾아야 할 값: emc.static_e 23000(시작값 20000). 시험용 가상 솔버(mock_test)로 이 변수만 찾으면 이 값에 가깝게 나와야 합니다. "
+        "실제 솔버로도 돌릴 수 있지만 찾은 값은 다를 수 있습니다.")
     assert "emc.static_e를 찾으세요" not in ex.answer_guide(INFO, "bending.3point@1")
 
 
@@ -147,7 +148,7 @@ def test_the_guide_of_an_impact_test_names_the_value_to_use_without_a_static_sta
     """앞 정적 단계가 없으면 빠른 시험의 탄성계수는 찾을 수 없는 변수라, 대신 찾을 변수를 알려 준다."""
     text = ex.answer_guide(ex.ExampleInfo((("emc.dynamic_e", 24000.0),)), "impact.chit@1")
     assert "정적 단계의 확정값을 받는 단계에서 이 변수만 찾으면" in text
-    assert text.endswith("앞 단계가 없으면 emc.dynamic_e 대신 emc.static_e를 찾으세요.")
+    assert "앞 단계가 없으면 emc.dynamic_e 대신 emc.static_e를 찾으세요." in text
 
 
 def test_filled_text_names_the_cells_of_a_material_that_got_only_a_few():
@@ -158,7 +159,8 @@ def test_filled_text_names_the_cells_of_a_material_that_got_only_a_few():
 def test_rate_values_are_counted_in_the_short_text_and_listed_in_the_long_one():
     assert ex.answer_text(RATED, "tape.impact@1") == "찾아야 할 값: tape.coh_t0 3(시작값 2.5), 속도 항 tape.coh_t1 0.15"
     assert ex.answer_guide(RATED, "tape.impact@1") == (
-        "찾아야 할 값: tape.coh_t0 3(시작값 2.5), 속도 항 1개. 시험용 가상 솔버에서 한 속도 카드로 맞추면 속도 항만큼 커진 값이 나옵니다.")
+        "찾아야 할 값: tape.coh_t0 3(시작값 2.5), 속도 항 1개. 시험용 가상 솔버에서 한 속도 카드로 맞추면 속도 항만큼 커진 값이 나옵니다. "
+        "실제 솔버로도 돌릴 수 있지만 찾은 값은 다를 수 있습니다.")
 
 
 def test_a_curve_that_shows_no_value_says_so():

@@ -285,17 +285,22 @@ def test_law_that_cannot_hold_is_stopped_before_the_run(env):
 
 
 @pytest.mark.parametrize("gpu", [True, False])
-def test_real_solver_profiles_refuse_gpu_and_made_up_data(env, monkeypatch, gpu):
-    """GPU 프로필은 요소 때문에, 실제 솔버 프로필은 가상 측정 데이터 때문에 막힌다."""
+def test_real_solver_profiles_refuse_gpu_and_mark_made_up_data(env, monkeypatch, gpu):
+    """GPU 프로필은 요소 때문에 막힌다. 실제 솔버 프로필은 가상 측정 데이터를 막지 않고 예제 표시를 알리는 경고 하나를 낸다."""
     data = {"solver_ref": "lsdyna@1", "executor": "local_process", "solver_command": [sys.executable, FAKE, "i={input}"],
-            "synthetic_allowed": gpu, **({"solver_mode": "gpu"} if gpu else {})}
+            "synthetic_allowed": False, **({"solver_mode": "gpu"} if gpu else {})}
     machine = env.root.parent / "machine.json"
     machine.write_text(json.dumps({"execution": {"real": data}}), encoding="utf-8")
     monkeypatch.setenv("AP_PKG_MATFIT_MACHINE_PROFILE", str(machine))
-    err = rejected(env.fx.app().run_service.compile_plan, RECIPE, profile_id="real")
-    texts = [i.message for i in err.issues]
-    assert any(GPU_MSG in t for t in texts) == gpu, texts
-    assert gpu or any("가상" in t or "합성" in t for t in texts), texts
+    runs = env.fx.app().run_service
+    if gpu:
+        err = rejected(runs.compile_plan, RECIPE, profile_id="real")
+        assert any(GPU_MSG in i.message for i in err.issues), err.issues
+        return
+    plan, profile, warnings = runs.compile_plan(RECIPE, profile_id="real")
+    assert profile.profile_id == "real" and plan.stages
+    (mark,) = [w for w in warnings if w.path == "execution_profile"]
+    assert mark.severity == "warning" and "예제 표시가 붙습니다" in mark.message
 
 
 def test_check_cases_are_compared_only_within_one_kind(env):

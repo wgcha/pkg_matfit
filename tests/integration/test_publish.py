@@ -8,6 +8,7 @@ import zipfile
 import pytest
 
 from ap_pkg_matfit.application.events import MessageCode, RunStatus
+from ap_pkg_matfit.application.example_mark import CARD_NOTE
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.application.ports import CardContext
 from ap_pkg_matfit.domain.materials import ParameterSet
@@ -40,11 +41,13 @@ def _sha(b: bytes) -> str:
 
 
 def _expected_card(approved: dict) -> tuple[str, dict[int, str]]:
+    """해석 덱과 같은 인코더의 글 + 첫 줄 아래 예제 주석(이 프로젝트의 데이터는 가상이다)."""
     params = ParameterSet.of(dict(approved["parameters"]["values"]))
     mats = sorted({k.partition(".")[0] for k, _ in params.values})
     ctx = CardContext("lsdyna@1", U.REQUIRED_UNIT_SYSTEM, tuple((m, i + 1) for i, m in enumerate(mats)))
     text = Mat024ErosionEncoder().encode(PlasticErosion().resolve(params), ctx).text
-    return text, {i + 1: m for i, m in enumerate(mats)}
+    head, _, body = text.partition("\n")
+    return f"{head}\n$ {CARD_NOTE}\n{body}", {i + 1: m for i, m in enumerate(mats)}
 
 
 def test_manual_approval_publishes_card_manifest_and_archive(fx):

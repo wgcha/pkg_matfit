@@ -4,8 +4,8 @@
 - 예제 시험 데이터: 재료 값을 재료 표의 시작값에서 조금 옮긴 '정답'으로 바꿔 시험용 가상 솔버에 넣은 하중 곡선이다. 형상·확정한 시험
   모델·하중은 프로젝트의 것을 그대로 쓴다. 정답은 데이터와 함께 저장해 화면에 보인다: 해석 계획을 돌려 되찾는지 견준다.
 
-곡선에는 늘 가상 표시(`synthetic`)가 있다: 실제 솔버 실행 설정은 이 데이터로 최적화하지 않는다(컴파일러). 실제 시험 데이터가 있는
-케이스는 건드리지 않는다. 가상 솔버의 계산은 bootstrap이 넣는다(`respond`).
+곡선에는 늘 가상 표시(`synthetic`)가 있다: 실제 솔버로도 최적화할 수 있고, 그 결과에는 예제 표시가 붙는다(`example_mark`). 실제 시험
+데이터가 있는 케이스는 건드리지 않는다. 가상 솔버의 계산은 bootstrap이 넣는다(`respond`).
 """
 from __future__ import annotations
 
@@ -44,6 +44,11 @@ MATERIAL_MODEL = "plastic_erosion@1"
 DEFAULT_MESH = "aligned_hexa_v1"        # 방법이 메쉬를 정하지 않는 시험 레시피
 # 반복 시험 5개의 하중 배율(평균 1): 산포 분석(3개 이상)을 해 볼 수 있고, 평균 곡선은 정답의 곡선 그대로다
 SCATTER = (1.01, 0.97, 1.03, 0.99, 1.00)
+# 예제 곡선은 가상 솔버로 계산한 것이라 실제 솔버가 정답을 되찾는다고 말할 수 없다
+REAL_SOLVER = "실제 솔버로도 돌릴 수 있지만 찾은 값은 다를 수 있습니다."
+# 깨진 뒤에도 깨진 변위의 이 배율까지 더 누른다. 해석은 시험 기록이 끝난 변위에서 멈추는데, 유한요소는 요소 가운데의 변형률로 파손을 재므로
+# (두께에 3개면 겉면의 0.85배) 가상 솔버보다 늦게 깨진다. 그 앞에서 멈추면 파단 변위를 잴 수 없다
+AFTER_BREAK = 1.6
 # 정답의 값 하나를 시작값으로 되돌려도 곡선이 최대 하중의 이만큼도 바뀌지 않으면 이 곡선에 나타나지 않는 값이다
 SEEN = 0.01
 
@@ -134,7 +139,8 @@ def _speeds(prefix: str, *speeds: float, slow: float = 0.0) -> tuple[ExampleLoad
 EXAMPLES: Mapping[str, ExampleSet] = {
     THREE_POINT.test_id: ExampleSet((ExampleLoad("bend"),), _bend, reach_mm=1.5, breaks=True),
     FOUR_POINT.test_id: ExampleSet((ExampleLoad("bend4"),), _bend, reach_mm=1.5, breaks=True),
-    CHIT_IMPACT.test_id: ExampleSet(_speeds("chit", 2.5, 3.2), _chit, otherwise=_chit_break, breaks=True),
+    # 가상 솔버에서는 10 μs도 안 되어 깨진다. 실제 해석에서는 닿기 전의 틈과 진동 때문에 늦어, 기록을 더 길게 남긴다
+    CHIT_IMPACT.test_id: ExampleSet(_speeds("chit", 2.5, 3.2), _chit, otherwise=_chit_break, breaks=True, lasts_s=2.5e-5),
     TAPE_STATIC.test_id: ExampleSet((ExampleLoad("{target}"),), _tape, reach_mm=0.5, grows=True),
     # 1 m/s는 처음 질량으로 테이프가 떨어지지 않아 피팅에서 빼 두고 맞춘 값을 견주는 데 쓴다
     TAPE_IMPACT.test_id: ExampleSet(_speeds("fast", 1.0, 2.0, 3.0, slow=1.0), _tape_fast, lasts_s=6.0e-4),
@@ -236,12 +242,12 @@ def answer_guide(info: ExampleInfo, test_id: str) -> str:
         return answer_text(info, test_id) + ("." if info.answer else " — 다른 조건으로 맞춘 값을 견주는 데 쓰세요.")
     values = "찾아야 할 값: " + ", ".join(fixed + ([f"속도 항 {len(rates)}개"] if rates else [])) + "."
     if rates:
-        return values + " 시험용 가상 솔버에서 한 속도 카드로 맞추면 속도 항만큼 커진 값이 나옵니다."
+        return f"{values} 시험용 가상 솔버에서 한 속도 카드로 맞추면 속도 항만큼 커진 값이 나옵니다. {REAL_SOLVER}"
     after = kind.rate == "dynamic" and not kind.rate_by_stage
     where = "정적 단계의 확정값을 받는 단계에서 " if after else ""
     alone = next((f" 앞 단계가 없으면 {k} 대신 {k.partition('.')[0]}.static_e를 찾으세요." for k, _v in info.answer
                   if after and k.endswith(".dynamic_e")), "")
-    return f"{values} 해석 계획에서 시험용 가상 솔버(mock_test)를 고르고 {where}이 변수만 찾으면 이 값에 가깝게 나와야 합니다.{alone}"
+    return f"{values} 시험용 가상 솔버(mock_test)로 {where}이 변수만 찾으면 이 값에 가깝게 나와야 합니다.{alone} {REAL_SOLVER}"
 
 
 def filled_text(materials: Sequence[tuple[str, float]]) -> str:
@@ -533,7 +539,7 @@ class ExampleLoadService:
     def _curve(self, run: "_CaseRun", ex: ExampleSet, package: PackageSpec) -> CurveSeries:
         kind = TEST_KINDS.require(run.case.test_id)
         if kind.x_axis == AxisKind.TIME.value:
-            window = float(dict(run.case.load)["end_time"])
+            window = max(float(dict(run.case.load)["end_time"]), ex.lasts_s)
             for _ in range(4):                               # 하중이 잦아들 때까지 해석 시간을 늘린다
                 c = run.at_time(window)
                 end = _loaded_until(c)
@@ -541,7 +547,7 @@ class ExampleLoadService:
                     break
                 window *= 2.0
             shortest = max(ex.lasts_s, 1.2 * window_s(kind.lowpass_hz) if kind.lowpass_hz else 0.0)
-            return _even(_upto(c, max(1.15 * end, shortest)), 1e-6)
+            return _even(_upto(c, max(1.15 * end, shortest)), min(1e-6, end / 200))
         tall = package.compression or package.imported
         reach = ex.reach_mm or ex.reach_ratio * (float(tall.height_mm) if tall is not None else 1.0)
         c = first = run.at_reach(reach)
@@ -553,7 +559,7 @@ class ExampleLoadService:
                 c = run.at_reach(reach)
             return first                                     # 연한 점착제의 ENF처럼 균열이 자라지 않는다: 처음 변위까지만
         i = _peak(c)
-        return _upto(c, 1.3 * float(c.x[i])) if i < c.x.size - 1 else c
+        return _upto(c, AFTER_BREAK * float(c.x[i])) if i < c.x.size - 1 else c
 
     # -------------------------------------------------------------- 저장
 

@@ -72,7 +72,7 @@ def test_register_button_lists_new_cards_in_env_and_pick_dialog(make_window, pro
     assert rep.register_btn.isEnabled() and rep.register_btn.toolTip() == REGISTER_TIP
     _fits_1280x720(win, rep, rep.register_btn, pump)
     assert env.material_cards.rows == []                                        # 빈 라이브러리
-    mmdd = rid[8:12]
+    mmdd = rid[8:12]                                                            # 이 프로젝트의 데이터는 가상이라 이름에 "예제"가 붙는다
     lib = app.material_cards
     lib_root = lib._files.root                                                   # noqa: SLF001
     data = app.approval_service.approved_card(rid).data
@@ -87,7 +87,7 @@ def test_register_button_lists_new_cards_in_env_and_pick_dialog(make_window, pro
     assert rep.message.text() == REGISTER_BUSY and not rep.register_btn.isEnabled()   # 배경 작업 중
     assert rep.wait_register() and rep.register_btn.isEnabled()
     msg = rep.message.text()
-    assert "아무것도 등록하지 않았다" in msg and f"emc_fit_{mmdd}(MID 2)" in msg and emc_id in msg, msg
+    assert "아무것도 등록하지 않았다" in msg and f"emc_예제_fit_{mmdd}(MID 2)" in msg and emc_id in msg, msg
     assert msg.count("\n") == 0 and rep.message.property("tone") == "danger"
     assert rep.registered == [] and seen_signal == [] and env.material_cards.rows == []
     assert not (lib_root / CARDS_DIR / die_id).exists() and not list(lib_root.rglob(".tmp-*"))
@@ -104,20 +104,20 @@ def test_register_button_lists_new_cards_in_env_and_pick_dialog(make_window, pro
         mp.setattr(files, "write_json_atomic", disk_full)
         assert rep.register_cards() and rep.wait_register()
     text = rep.message.text()                                                   # 오류 표시 = 쉬운 말 + 괄호 코드
-    assert f"재료카드 일부만 등록했다: die_fit_{mmdd} — " in text and text.endswith("(INTERNAL)"), text
+    assert f"재료카드 일부만 등록했다: die_예제_fit_{mmdd} — " in text and text.endswith("(INTERNAL)"), text
     assert rep.message.property("tone") == "warning" and seen_signal == [1]
-    assert [e.name for e in rep.registered] == [f"die_fit_{mmdd}"]
-    assert [e.name for e in env.material_cards.rows] == [f"die_fit_{mmdd}"]
+    assert [e.name for e in rep.registered] == [f"die_예제_fit_{mmdd}"]
+    assert [e.name for e in env.material_cards.rows] == [f"die_예제_fit_{mmdd}"]
     rep.register_btn.click()
     assert rep.wait_register()
     msg = rep.message.text()
-    assert msg.startswith("재료카드 라이브러리에 등록: ") and f"die_fit_{mmdd}" in msg and f"emc_fit_{mmdd}" in msg, msg
+    assert msg.startswith("재료카드 라이브러리에 등록: ") and f"die_예제_fit_{mmdd}" in msg and f"emc_예제_fit_{mmdd}" in msg, msg
     assert "(원본 카드)" not in msg                       # 탄성 + 침식(emc)도 값 카드(단계 27 §3.2)
     assert "2. 모델 › PKG 재료카드 칸이나 4 › 가상검증 설계안에서 고를 수 있습니다" in msg
     assert rep.message.property("tone") == "success"
     # 1. 환경 목록(재시작 없이): 새 카드, 출처 = 최적화 승인 실행
     names = {e.name: e for e in env.material_cards.rows}
-    assert set(names) == {f"die_fit_{mmdd}", f"emc_fit_{mmdd}"}
+    assert set(names) == {f"die_예제_fit_{mmdd}", f"emc_예제_fit_{mmdd}"}
     win.open_card_library()                                                     # 탭을 보여도 그대로 보인다
     assert {e.name for e in env.material_cards.rows} == set(names)
     sources = {env.material_cards.table.item(r, 3).text() for r in range(env.material_cards.table.rowCount())}

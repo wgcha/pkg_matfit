@@ -105,17 +105,19 @@ def test_other_seeds_pass_too(root, seed):
     assert app.run_reader.stage_digest(rid, STAGE)["gate"]["outcome"] == "passed"
 
 
-def test_real_solver_profiles_are_refused(root, monkeypatch):
-    """예시 데이터는 가상 데이터라 실제 솔버 프로필이, 테이프 요소는 GPU 프로필이 거절한다."""
+def test_the_example_runs_on_a_real_solver_but_not_on_gpu(root, monkeypatch):
+    """예시 데이터(가상)는 실제 솔버 프로필에서 경고만 하고, 테이프 요소는 GPU 프로필이 거절한다."""
     machine = root.parent / "machine.json"
     real = {"solver_ref": "lsdyna@1", "executor": "local_process", "solver_command": ["dyna", "i={input}"]}
     machine.write_text(json.dumps({"execution": {"real": real, "gpu": {**real, "solver_mode": "gpu"}}}), encoding="utf-8")
     monkeypatch.setenv("AP_PKG_MATFIT_MACHINE_PROFILE", str(machine))
     app = _open(root)
-    for profile, text in (("real", "가상 시험 데이터"), ("gpu", GPU_MSG)):
-        with pytest.raises(MatfitError) as e:
-            app.run_service.compile_plan(RECIPE, profile)
-        assert any(text in i.message for i in e.value.issues), [i.message for i in e.value.issues]
+    issues = app.run_service.validate_recipe(RECIPE, profile_id="real")
+    assert [i.severity for i in issues if "가상 시험 데이터" in i.message] == ["warning"]
+    assert not [i for i in issues if i.severity == "error"]
+    with pytest.raises(MatfitError) as e:
+        app.run_service.compile_plan(RECIPE, "gpu")
+    assert any(GPU_MSG in i.message for i in e.value.issues), [i.message for i in e.value.issues]
 
 
 def test_example_curves_need_the_made_up_mark(root):

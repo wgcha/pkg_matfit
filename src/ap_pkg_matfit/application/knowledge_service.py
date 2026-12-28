@@ -39,6 +39,7 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from ._codec import decode
 from ._snapshot import run_dir
+from .example_mark import is_virtual
 from .ports import KnowledgeSource, ProjectFiles
 
 ALIAS_WRITE_TRIES = 8          # 별칭 파일 다시 읽기·합치기·쓰기 시도(그 사이 다른 쓰기가 있으면 다시)
@@ -1027,7 +1028,7 @@ class KnowledgeService:
         - `approval`: `ApprovalService.record`의 수동(`manual`) 승인(`approved`) 뒤(결정 파일·승인 물성 파일로 다시 확인),
           승인 병합에서 피팅한 키의 재료마다.
         - 쓰지 않음: 검토자가 사람이 아님(`agent:`·`policy:`), 사전 승인·보류·반려, 분류 없는 재료, 지금 판정에서 비물리인
-          재료. 검토자 이름·경로·프로젝트 이름은 줄에 없다.
+          재료, 가상 시험 데이터(예제)에 맞춘 실행. 검토자 이름·경로·프로젝트 이름은 줄에 없다.
         결정은 이미 기록됐다: 여기서 난 오류는 모두 경고(반환값·`last_history_warnings`·로그)로만 남기고 예외를 내지 않는다."""
         self._history_warnings = ()
         if kind not in HISTORY_KINDS or not is_human(reviewer):
@@ -1058,6 +1059,9 @@ class KnowledgeService:
         줄 없음)."""
         plan = self._plan(run_id)
         stages = self._stages(plan)
+        if self._files is not None and is_virtual(self._files, {str(r.get("path")) for s in stages
+                                                                for r in s.get("observations") or ()}):
+            return [], ("가상 시험 데이터(예제)로 맞춘 값",), []       # 다른 과제의 시작값 제안에 섞이지 않게 한다
         baseline = self._baseline(plan).as_dict()
         if kind == "lock":
             st = next((s for s in stages if s.get("stage_id") == stage_id), None)

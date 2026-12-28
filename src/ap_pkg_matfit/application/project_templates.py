@@ -9,7 +9,7 @@ schema 2(단계 18 D3 §1.4): 굽힘 템플릿은 시험 레시피(방법) `bend
 조합 `chit_rear_comp--pkg_pop`을 확정한다. 케이스·덱은 v1 템플릿과 같다(condition_id만 더해짐).
 
 테이프 정적(단계 27 T2-2 `tape_static`)은 두 시편의 시험 모델까지 확정하고 계산기로 만든 예시 곡선을 넣어, 만들자마자 실행할 수
-있다. 가상 데이터는 실제 솔버 프로필이 거절하므로 고른 프로필 대신 시험용 가상 솔버(`mock_test`)를 쓴다. 테이프 정적 → 고속(단계 28
+있다. LS-DYNA가 없어도 돌아가게 고른 프로필 대신 시험용 가상 솔버(`mock_test`)로 시작한다(4번 탭에서 바꿀 수 있다). 테이프 정적 → 고속(단계 28
 `tape_static_fast`)도 같고, 듀폰 프레임 시편과 고속 케이스 셋(하나는 검증 역할)이 더 있다. 테이프 고속(`tape_fast`)은 프레임만 있고,
 속도가 다른 세 곡선 가운데 하나로 한 속도 카드를 맞추는 계획이다(§9.1, 속도 항까지로 바꿀 수 있다). 테이프 고속 전단(단계 30
 `tape_fast_shear`)은 창판을 위로 벗어나게 붙인 프레임을 세운 지그에서 때린 것으로, 계획은 2 m/s 한 속도 카드다.
@@ -195,7 +195,7 @@ _CHIT_TEMPLATES = ("standard_2stage", "chit_impact")
 # ---------------------------------------------------------------- 테이프 정적(단계 27 T2-2)
 
 TAPE_METHOD_ID = "tape_std"             # 테이프 템플릿 시험 레시피(방법): 두 시편, 지그는 처음 값
-TAPE_PROFILE = "mock_test"              # 예시 데이터는 가상 데이터라 실제 솔버 실행 설정으로는 풀 수 없다
+TAPE_PROFILE = "mock_test"              # 처음 설정: LS-DYNA가 없어도 바로 돌아간다(4번 탭에서 실제 솔버로 바꿀 수 있다)
 _DCB = default_coupon("dcb")
 _TAPE_COUPONS: tuple[tuple[str, TapeCoupon], ...] = (("dcb_demo", _DCB), ("enf_demo", new_coupon("enf", like=_DCB)))
 # 예시 재료: 판 = 알루미늄 합금, 테이프 = 구조용 접착제 수준의 일반값(MPa, N/mm, ton/mm³). coh_*는 탐색 시작값
@@ -378,7 +378,7 @@ def _shear_case(cid: str, velocity: float, role: str) -> CaseSpec:
 # ---------------------------------------------------------------- 압축 경화 곡선(단계 29 C3)
 
 COMPRESSION_METHOD_ID = "comp_std"      # 압축 템플릿 시험 레시피(방법): 평판 마찰 0.1·요소 0.5 mm(처음 값)
-COMPRESSION_PROFILE = "mock_test"       # 예시 데이터는 가상 데이터라 실제 솔버 실행 설정으로는 풀 수 없다
+COMPRESSION_PROFILE = TAPE_PROFILE
 _COMP_ID = "cyl_demo"
 _COMP_SPECIMEN = CompressionSpecimen("cylinder", 10.0, 10.0, material="al")     # 지름 10 · 높이 10 mm 원기둥
 # 예시 재료: 교과서 알루미늄 합금(밀도 2.7 g/cm³, ν 0.33, E 70 GPa). σy·Etan은 탐색 시작값이고 답은 아래 예시 값이다
@@ -437,6 +437,11 @@ def _fill_compression(service: ProjectService, links: "RecipeLinkService", tpl: 
         service.add_example_curves(case_id, _compression_curves(spec, end, values))
 
 
+# 예시 데이터가 든 템플릿의 설명 끝
+_SOLVER_NOTE = ("솔버 실행 설정은 시험용 가상 솔버로 시작하고, 4. 해석 계획에서 실제 솔버로 바꿔 돌려 볼 수도 있습니다(결과에 예제 표시가 "
+                "붙습니다).")
+
+
 def _build(profile: str) -> tuple[ProjectTemplate, ...]:
     base = ParameterSet.of(_BASELINE)
     spec_a, spec_pop = Specimen("spec_a", "pkg_a"), Specimen("spec_pop", "pkg_pop")
@@ -465,7 +470,7 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
         ProjectTemplate(
             "tape_static", "테이프 정적 피팅(DCB·ENF)",
             "DCB·ENF 시편과 시험 레시피, 예시 데이터까지 갖춰 바로 실행할 수 있다. 예시 데이터라 실제 해석에는 측정 데이터로 "
-            "바꾸세요. 솔버 실행 설정은 시험용 가상 솔버로 정해집니다.",
+            "바꾸세요. " + _SOLVER_NOTE,
             coupons[0], tuple(Specimen(f"spec_{p.package_id}", p.package_id) for p in coupons),
             tuple(_tape_case(cid, p.package_id) for (cid, _), p in zip(_TAPE_CURVES, coupons)),
             ParameterSet.of(_TAPE_BASELINE), _BOUNDS_ALL,
@@ -474,8 +479,7 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
         ProjectTemplate(
             "tape_static_fast", "테이프 정적 → 고속 피팅(DCB·ENF·듀폰 프레임)",
             "DCB·ENF로 정적 값을 정한 뒤 듀폰 프레임의 충격 하중–시간으로 속도에 따른 값을 정한다. 시편과 시험 레시피, 예시 "
-            "데이터까지 갖춰 바로 실행할 수 있다. 예시 데이터라 실제 해석에는 측정 데이터로 바꾸세요. 솔버 실행 설정은 시험용 "
-            "가상 솔버로 정해집니다.",
+            "데이터까지 갖춰 바로 실행할 수 있다. 예시 데이터라 실제 해석에는 측정 데이터로 바꾸세요. " + _SOLVER_NOTE,
             fast[0], tuple(Specimen(f"spec_{p.package_id}", p.package_id) for p in fast),
             (*(_tape_case(cid, pid) for cid, (pid, _) in zip(("dcb_1", "enf_1"), _FAST_COUPONS)), *(_fast_case(cid, *of) for cid, of in _FAST_CASES.items())),
             ParameterSet.of(_FAST_BASELINE), _BOUNDS_ALL,
@@ -484,8 +488,7 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
         ProjectTemplate(
             "tape_fast", "테이프 고속 피팅(듀폰 프레임, 한 속도 카드)",
             "듀폰 프레임의 3 m/s 충격 하중–시간 하나로 그 속도에서 쓸 테이프 값을 정한다. 1·2 m/s 곡선도 있어 4. 해석 계획에서 "
-            "속도 항까지로 바꿀 수 있다. 예시 데이터라 실제 해석에는 측정 데이터로 바꾸세요. 솔버 실행 설정은 시험용 가상 "
-            "솔버로 정해집니다.",
+            "속도 항까지로 바꿀 수 있다. 예시 데이터라 실제 해석에는 측정 데이터로 바꾸세요. " + _SOLVER_NOTE,
             fast[-1], (Specimen(f"spec_{_FAST_FRAME}", _FAST_FRAME),),
             tuple(_fast_case(cid, *of) for cid, of in _ONE_SPEED_CASES.items()), ParameterSet.of(_ONE_SPEED_BASELINE),
             _BOUNDS_ALL, _recipe("tape_fast", _ONE_SPEED_STAGE, TAPE_PROFILE, package=_FAST_FRAME),
@@ -494,7 +497,7 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
             "tape_fast_shear", "테이프 고속 전단 피팅(듀폰 프레임, 한 속도 카드)",
             "세운 지그에서 창판의 윗변을 때린 2 m/s 하중–시간으로 그 속도에서 쓸 테이프의 전단 강도와 파괴 에너지 II를 정한다. "
             "수직 방향의 값은 재료 표의 값을 그대로 쓴다. 예시 데이터라 실제 해석에는 측정 데이터로 바꾸고, 시편 설계 탭의 [초기값 "
-            "추정]으로 시작값도 다시 맞추세요. 솔버 실행 설정은 시험용 가상 솔버로 정해집니다.",
+            "추정]으로 시작값도 다시 맞추세요. " + _SOLVER_NOTE,
             shear, (Specimen(f"spec_{_SHEAR_FRAME}", _SHEAR_FRAME),),
             tuple(_shear_case(cid, v, role) for cid, (v, role, _end) in _SHEAR_CASES.items()), ParameterSet.of(_SHEAR_BASELINE),
             _BOUNDS_ALL, _recipe("tape_fast_shear", _SHEAR_STAGE, TAPE_PROFILE, package=_SHEAR_FRAME),
@@ -504,7 +507,7 @@ def _build(profile: str) -> tuple[ProjectTemplate, ...]:
             "compression_static", "압축 경화 곡선 피팅(준정적)",
             "원기둥 압축 시편을 위·아래 평판으로 누른 하중–변위 곡선으로 항복 응력과 경화(접선계수)를 정한다. 시편과 시험 "
             "레시피, 예시 데이터까지 갖춰 바로 실행할 수 있고, 충격 압축 케이스도 하나 있어 케이스별 하중에서 방식을 바꿔 볼 수 "
-            "있다. 예시 데이터라 실제 해석에는 측정 데이터로 바꾸세요. 솔버 실행 설정은 시험용 가상 솔버로 정해집니다.",
+            "있다. 예시 데이터라 실제 해석에는 측정 데이터로 바꾸세요. " + _SOLVER_NOTE,
             comp, (Specimen(f"spec_{_COMP_ID}", _COMP_ID),), _compression_cases(), ParameterSet.of(_COMP_BASELINE),
             _BOUNDS_ALL, _recipe("compression_static", _COMP_STAGE, COMPRESSION_PROFILE, package=_COMP_ID),
             packages=(comp,), curves=_COMP_CURVES,

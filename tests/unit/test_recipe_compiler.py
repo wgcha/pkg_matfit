@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 import yaml
 
-from ap_pkg_matfit.application.project_service import EROSION_PARAMS
+from ap_pkg_matfit.application.example_mark import GATE_WARNINGS
+from ap_pkg_matfit.application.project_service import EROSION_PARAMS, dataset_meta_path
 from ap_pkg_matfit.application.recipe_compiler import RecipeCompiler
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import AxisKind, BandSpec, CurveSeries
@@ -113,13 +114,35 @@ def test_mismatches_say_what_is_wrong_and_how_to_fix_it(proj):
     assert not [w for w in ("role", "!=", "@1") if w in " ".join((case, fast, static, fixed, locked))]
 
 
-def test_synthetic_rejected_for_non_synthetic_profile(proj, tmp_path):
+def test_virtual_data_on_a_real_solver_is_one_warning(proj):
+    """가상 시험 데이터도 실제 솔버로 맞춘다: 막지 않고, 케이스를 모두 적은 경고 하나를 낸다."""
     _, compiler, catalog = proj
-    prof = dataclasses.replace(catalog.execution("mock_test"), synthetic_allowed=False)
-    with pytest.raises(MatfitError) as e:
-        compiler.compile(_spec(), prof, recipe_sha256="0" * 64)
-    assert e.value.code == ErrorCode.INVALID_INPUT
-    assert any("가상 시험 데이터" in i.message for i in e.value.issues)
+    mock = catalog.execution("mock_test")
+    compiler.compile(_spec(), mock, recipe_sha256="0" * 64)
+    assert not [w for w in compiler.warnings if w.path == "execution_profile"]
+    plan = compiler.compile(_spec(), dataclasses.replace(mock, synthetic_allowed=False), recipe_sha256="0" * 64)
+    (warning,) = [w for w in compiler.warnings if w.path == "execution_profile"]
+    assert warning.severity == "warning" and "예제 표시가 붙습니다" in warning.message and "실제 솔버(mock_test)" in warning.message
+    assert all(c.case_id in warning.message for st in plan.stages for c in st.cases)
+
+
+def test_virtual_data_may_go_on_after_a_failed_gate(proj):
+    """가상 데이터만 맞추는 단계에서는 '경고만 하고 계속'이 합격 기준 미달을 넘긴다. 실제 데이터의 기준(넘길 사유 없음)은 그대로다."""
+    def passes(d) -> None:  # noqa: ANN001
+        d["stages"][0]["gate"]["policy"] = "continue_with_warning"
+
+    def allowed() -> list[tuple[str, ...]]:
+        return [st.gate.preapproved_warnings for st in _compile(proj, passes).stages if st.gate is not None]
+    assert allowed() == [GATE_WARNINGS, ()]                                  # 둘째 단계의 정책은 '멈춤'이다
+    root = proj[0].root
+    case = _compile(proj).stages[0].cases[0]
+    meta = root / dataset_meta_path(case.dataset_id)
+    before = meta.read_bytes()
+    try:
+        meta.write_text(json.dumps({**json.loads(before), "synthetic": False}), encoding="utf-8")
+        assert allowed() == [(), ()]                                         # 실제 데이터가 하나라도 섞이면 넘기지 않는다
+    finally:
+        meta.write_bytes(before)
 
 
 def test_validation_overlap_with_fit_cases(proj):
