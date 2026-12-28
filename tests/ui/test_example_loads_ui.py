@@ -9,8 +9,11 @@ import numpy as np
 import pytest
 
 from ap_pkg_matfit.application.events import RunStatus
+from ap_pkg_matfit.application.example_mark import DEMO_TEXT
 from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+from ap_pkg_matfit.ui.pages.stage_page import C_EVALS, C_GATE
 from ap_pkg_matfit.ui.pages.test_data_page import C_DATA
+from tests.fixtures.fake_lsdyna_any import register_fake
 from tests.fixtures.make_project import FakeClock, Sleeper
 
 SHORT = {"bending": ("ex_bend",), "compression": ("ex_comp", "ex_hit30", "ex_hit50")}
@@ -162,14 +165,48 @@ def test_the_plan_of_the_examples_passes_with_the_default_settings(blank):
     st.add_btn.click()
     (row,) = st.model.rows
     assert tuple(row.cases) == ("ex_bend",)
-    st.profile_combo.setCurrentIndex(st.profile_combo.findData("local_dyna"))
     assert st.apply_pick(0, row.cases, tuple(k for k, _v in blank.app.example_loads.info("ex_bend").answer))
-    st.save_btn.click()                                             # 실제 솔버로는 못 돌리고, 무엇을 고르면 되는지 알려 준다
-    issues = [st.issue_table.item(r, 1).text() for r in range(st.issue_table.rowCount())]
-    assert any("케이스 ex_bend의 데이터는 가상 시험 데이터" in t and "시험용 가상 솔버(mock_test)를 고르거나" in t for t in issues)
     st.profile_combo.setCurrentIndex(st.profile_combo.findData("mock_test"))
     st.save_btn.click()
     assert st.verdict.text() == "검사 통과", st.result_label.text()
     st.run_btn.click()
     blank.app.worker.run_once()
     assert blank.app.run_service.status(blank.win.pages["monitor"].run_id).status == RunStatus.SUCCEEDED
+
+
+@pytest.fixture
+def dyna(tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    """이 PC에 등록한 LS-DYNA(가짜 명령). 앱을 열기 전에 등록한다."""
+    monkeypatch.setenv("AP_PKG_MATFIT_MACHINE_PROFILE", str(register_fake(tmp_path)))
+
+
+def test_the_examples_run_on_a_real_solver_up_to_the_card_library(dyna, blank):
+    """등록한 LS-DYNA로 예제를 돌리고 승인·내보내기·라이브러리 등록까지 화면에서 한다. 막는 곳은 없고 예제 표시가 따라간다."""
+    panel = _add(blank, "bending")
+    _confirm(blank, panel)
+    panel.loads.example_btn.click()
+    st = blank.win.pages["stage"]
+    blank.win.tabs.setCurrentWidget(st)
+    st.add_btn.click()
+    st.profile_combo.setCurrentIndex(st.profile_combo.findData("local_dyna"))
+    st.table.cellWidget(0, C_EVALS).setValue(2)
+    gate = st.table.cellWidget(0, C_GATE)
+    gate.setCurrentIndex(gate.findText("경고만 하고 계속"))                    # 검사 경고가 알려 주는 대로
+    st.save_btn.click()
+    issues = [st.issue_table.item(r, 1).text() for r in range(st.issue_table.rowCount())]
+    assert any("결과에 예제 표시가 붙습니다(케이스 ex_bend)" in t and "실제 솔버(local_dyna)" in t and "'경고만 하고 계속'" in t for t in issues)
+    st.run_btn.click()
+    rid = blank.win.pages["monitor"].run_id
+    blank.app.worker.run_once()
+    assert blank.app.run_service.status(rid).status == RunStatus.COMPLETED_WITH_WARNINGS
+    rp = blank.win.pages["report"]
+    blank.win.tabs.setCurrentWidget(rp)
+    rp.set_run(rid)
+    assert rp.demo_banner.isVisibleTo(rp) and DEMO_TEXT in rp.demo_banner.text()
+    rp.reviewer_edit.setText("eng.kim")
+    rp.reason_edit.setPlainText("기능 점검")
+    rp.approve_btn.click()
+    rp.publish_btn.click()
+    rp.register_btn.click()
+    assert rp.wait_register(20_000), rp.message.text()
+    assert {e.name.partition("_fit_")[0] for e in rp.registered} == {"die_예제", "emc_예제"}, rp.message.text()

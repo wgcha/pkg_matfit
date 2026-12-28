@@ -1,4 +1,5 @@
-"""단계 22 K4 피팅 이력 기록(§8.2·§8.5·§8.6): Mock 실행 + 합성 사용자 카탈로그.
+"""단계 22 K4 피팅 이력 기록(§8.2·§8.5·§8.6): Mock 실행 + 합성 사용자 카탈로그(시험 곡선은 가상 표시 없이 —
+가상 데이터로 맞춘 값은 이력에 넣지 않는다: test_example_loads.py).
 
 - 사람 Lock 확정 → 재료마다 한 줄, 수동 승인 → 한 줄씩. 에이전트 확정·자동 Lock·사전 승인·보류·반려 → 안 씀.
 - 줄에 검토자·이유·경로·프로젝트 이름 없음, 파일은 사용자 설정 폴더에만(프로젝트 안엔 없음, 시험은 임시 폴더).
@@ -70,7 +71,7 @@ def _run_dir(fx, rid: str) -> Path:
 
 def _project(tmp_path: Path, lock_confirmation: str = "manual", *, assign: dict | None = None,
              families: dict | None = None):
-    fx = make_project(tmp_path / "p", n_cases=1, budgets=BUDGETS, lock_confirmation=lock_confirmation)
+    fx = make_project(tmp_path / "p", n_cases=1, budgets=BUDGETS, measured=True, lock_confirmation=lock_confirmation)
     _user_catalog(FAMILIES if families is None else families)
     app = fx.app()
     app.project_service.set_material_families(ASSIGN if assign is None else assign)
@@ -256,7 +257,7 @@ def test_auto_lock_held_rejected_agent_write_nothing_manual_approval_writes(tmp_
 
 
 def test_preauthorized_approval_writes_nothing(tmp_path):
-    fx = make_project(tmp_path / "p", n_cases=1, budgets=BUDGETS)
+    fx = make_project(tmp_path / "p", n_cases=1, budgets=BUDGETS, measured=True)
     make_preauthorized(fx, allow_warnings=True)
     _user_catalog(FAMILIES)
     app = fx.app()
@@ -333,7 +334,7 @@ def test_overlong_or_deeply_nested_line_is_skipped_alone(tmp_path, monkeypatch):
     import ap_pkg_matfit.application.knowledge_service as ks
 
     fam = "polymer.local_syn_emc"
-    fx = make_project(tmp_path / "p", n_cases=1, budgets=BUDGETS)
+    fx = make_project(tmp_path / "p", n_cases=1, budgets=BUDGETS, measured=True)
     _user_catalog(FAMILIES)
     app = fx.app()
     for i, x in enumerate((1.7e4, 1.8e4, 1.9e4)):
@@ -372,7 +373,7 @@ def _team_override(tmp_path: Path, typical: float) -> Path:
 
 
 def _priority_setup(tmp_path):
-    fx = make_project(tmp_path / "p", n_cases=1, budgets=BUDGETS)
+    fx = make_project(tmp_path / "p", n_cases=1, budgets=BUDGETS, measured=True)
     _team_override(tmp_path, 15000.0)
     _user_catalog(overrides={"polymer.emc": {"params": {"static_e": {"typical": 25000.0, "src": ["syn_src"]}}}})
     app = fx.app()
@@ -427,7 +428,7 @@ def test_k2_proposal_hook_uses_history_first(tmp_path):
 def test_k3_fixed_value_hook_uses_history(tmp_path):
     """K3 `FitAdvisor`의 고정값이 기준값 다음으로 이력 중앙값을 쓴다(K3가 병합된 뒤 실행)."""
     fit_mod = pytest.importorskip("ap_pkg_matfit.application.fit_advisor")
-    fx = make_project(tmp_path / "p", n_cases=1, budgets=BUDGETS)
+    fx = make_project(tmp_path / "p", n_cases=1, budgets=BUDGETS, measured=True)
     _user_catalog(FAMILIES)
     app = fx.app()
     app.project_service.set_material_families(ASSIGN)

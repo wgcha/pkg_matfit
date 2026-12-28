@@ -17,6 +17,7 @@ from ap_pkg_matfit.application import plan_builder as PB
 from ap_pkg_matfit.application import project_templates as T
 from ap_pkg_matfit.application.dupont_fit import OVERWRITES, DupontFit, dupont_fit_for
 from ap_pkg_matfit.application.events import RunStatus
+from ap_pkg_matfit.application.example_mark import CARD_NOTE, DEMO_TEXT
 from ap_pkg_matfit.application.speed_plan import RATES, choose_speed, speed_choices
 from ap_pkg_matfit.application.speed_scope import speed_scope
 from ap_pkg_matfit.application.tape_impact_recipes import TAPE_IMPACT_LINK
@@ -98,14 +99,15 @@ def test_the_card_says_where_it_holds(one):
     """재료카드 주석, 승인 카드, 리포트, 에이전트 요약이 같은 내용을 알리고, 주석이 있어도 물성 카드로 등록된다."""
     assert speed_scope(one.plan) == SCOPE
     card = (one.run / "publish" / "material.k").read_text(encoding="utf-8")
-    assert card.splitlines()[1] == "$ SINGLE SPEED 3 m/s - NO RATE TERMS"
+    assert card.splitlines()[1:3] == [f"$ {CARD_NOTE}", "$ SINGLE SPEED 3 m/s - NO RATE TERMS"]
     assert SCOPE in (one.run / "publish" / "approved_material.json").read_text(encoding="utf-8")
     assert SCOPE in (one.run / "publish" / "report.html").read_text(encoding="utf-8")
     digest = one.app.run_reader.stage_digest(one.rid, "card")
     assert "SINGLE_SPEED" in digest["flags"] and digest["notes"][0] == SCOPE
     got = one.app.approval_service.approved_card(one.rid)
     entries = one.app.material_cards.register_approved(got.data, one.rid, dict(got.fit_values), dict(got.notes))
-    assert sorted((e.kind, e.notes) for e in entries) == [("raw", SCOPE), ("value", "")]      # 테이프(점착 요소)와 창판(맞추지 않았다)
+    assert sorted((e.kind, e.notes) for e in entries) == [
+        ("raw", f"{DEMO_TEXT} / {SCOPE}"), ("value", DEMO_TEXT)]              # 테이프(점착 요소)와 창판(맞추지 않았다)
 
 
 # ---------------------------------------------------------------- 컴파일

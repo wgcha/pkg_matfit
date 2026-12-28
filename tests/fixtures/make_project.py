@@ -154,7 +154,8 @@ def truth_curve(app: App, package: PackageSpec, case: CaseSpec, params: Paramete
 def make_project(tmp_path: Path, true_params: Mapping[str, float] | None = None, n_cases: int = 2,
                  budgets: tuple[int, int] = (30, 24), validation: bool = True, *,
                  parallel_impact: bool = False, lock_confirmation: str = "auto",
-                 optimizer: str = "lhs_search@1") -> ProjectFixture:
+                 optimizer: str = "lhs_search@1", measured: bool = False) -> ProjectFixture:
+    """`measured`: 곡선에 가상 표시를 하지 않는다(실제 시험 데이터처럼 다룬다)."""
     truth = dict(TRUE_PARAMS if true_params is None else true_params)
     root = Path(tmp_path) / "proj"
     fx = ProjectFixture(root, RECIPE_PATH, truth, FakeClock(), Sleeper())
@@ -175,7 +176,7 @@ def make_project(tmp_path: Path, true_params: Mapping[str, float] | None = None,
         params = base.merged(ParameterSet.of({k: v for k, v in truth.items() if k in keys}))
         c = truth_curve(app, package, case, params)
         reps = [CurveSeries(c.x, c.y * s, c.x_kind, c.y_kind, c.x_unit, c.y_unit, source_sha256=None,
-                            synthetic=True, label=f"r{i + 1:02d}") for i, s in enumerate((0.99, 1.01))]
+                            synthetic=not measured, label=f"r{i + 1:02d}") for i, s in enumerate((0.99, 1.01))]
         ps._register_dataset(case.case_id, reps, BandSpec())
     (root / "recipes").mkdir(exist_ok=True)
     (root / RECIPE_PATH).write_text(recipe_text(n_cases, budgets, validation, parallel_impact=parallel_impact,

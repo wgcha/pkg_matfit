@@ -56,6 +56,6 @@ class LsDynaMatExporter:  # MatExporter
         text = bundle.text
         if note:                                               # 인코더가 쓴 첫 줄(`$# matfit …`) 바로 아래
             head, _, body = text.partition("\n")
-            text = f"{head}\n$ {note}\n{body}"
+            text = "\n".join((head, *(f"$ {line}" for line in note.split("\n")), body))
         return self._files.write_bytes_atomic(f"{target.path}/{CARD_FILE}", text.encode("utf-8"),
                                               kind="lsdyna_material_card")

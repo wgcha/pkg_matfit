@@ -17,6 +17,7 @@ from . import estimate_check
 from ._codec import decode
 from ._snapshot import POLICY_DIR, load_plan, run_dir  # noqa: F401  (POLICY_DIR: 기존 공개 이름 유지)
 from .events import MessageCode, NewEvent, RunStatus
+from .example_mark import DEMO_TEXT, is_example
 from .ports import Clock, ProfileCatalog, ProjectFiles, RunStore, RunUpdate
 from .recipe_compiler import RunPlan
 from .registry import Registry
@@ -65,12 +66,14 @@ class ApprovedCard:
     """승인·발행된 물성 카드(`publish/material.k`) 바이트(19b §8.1, 재료카드 라이브러리 등록용).
     `fit_values` = 같은 결정의 승인 물성(`publish/approved_material.json`, 발행 매니페스트 sha 확인) 파라미터
     `<재료 키>.<이름>` — 카드에 E가 하나만 남는 정적·동적 E를 라이브러리에 함께 보관한다(단계 27 결정 1). 못 읽으면 빈 값.
-    `notes` = (재료 키, 라이브러리 메모에 남길 글): 한 속도 카드면 어느 속도에서 맞는지(`speed_scope.material_notes`)."""
+    `notes` = (재료 키, 라이브러리 메모에 남길 글): 예제 결과라는 표시, 한 속도 카드면 어느 속도에서 맞는지
+    (`speed_scope.material_notes`). `example` = 예제 결과(라이브러리 이름에도 표시한다)."""
     run_id: str
     decision_id: str
     data: bytes
     fit_values: tuple[tuple[str, float], ...] = ()
     notes: tuple[tuple[str, str], ...] = ()
+    example: bool = False
 
 
 NO_APPROVED_CARD = "승인 뒤 내보낸 물성 카드가 없습니다 — [승인] 뒤 [물성 카드 내보내기]를 먼저 누르세요"
@@ -208,6 +211,8 @@ class ApprovalService:
         for g in (decode(GateDecision, g) for g in frozen.get("gate_decisions", [])):
             if g.outcome == "continue_with_warning":
                 out += [f"{g.stage_id}:{r.code}:{r.case_id}" for r in g.reasons]
+        if is_example(self._files, plan):
+            out.append(DEMO_TEXT)
         if scope := speed_scope(plan):
             out.append(scope)
         return out + list(estimate_check.run_notes(self._files, run_id, plan))
@@ -293,10 +298,16 @@ class ApprovalService:
             raise MatfitError(ErrorCode.APPROVAL_DENIED, f"{NO_APPROVED_CARD} (내보낸 뒤 material.k가 바뀜)",
                               detail=(("reason", "CARD_CHANGED"),)) from e
         try:
-            notes = material_notes(self._plan(rid))
+            plan = self._plan(rid)
         except MatfitError:                                       # 메모는 보조다: 계획을 읽지 못해도 카드는 쓸 수 있다
-            notes = ()
-        return ApprovedCard(rid, latest.decision_id, data, self._approved_values(rid, listed, latest, current), notes)
+            notes, example = {}, False
+        else:
+            notes, example = dict(material_notes(plan)), is_example(self._files, plan)
+        if example:
+            materials = {k.partition(".")[0] for k, _v in plan.baseline.values}
+            notes = {m: " / ".join(filter(None, (DEMO_TEXT, notes.get(m)))) for m in materials}
+        return ApprovedCard(rid, latest.decision_id, data, self._approved_values(rid, listed, latest, current),
+                            tuple(sorted(notes.items())), example)
 
     def _approved_values(self, run_id: str, listed: list, latest: ApprovalDecision, result_hash: str
                          ) -> tuple[tuple[str, float], ...]:

@@ -32,6 +32,7 @@ from .approval_service import (
 from .package_import import package_mesh_loader
 from .evaluations import ModelBuilder, _mid_card_context
 from .events import TERMINAL, MessageCode, NewEvent, RunStatus
+from .example_mark import CARD_NOTE, is_example
 from .ports import Archiver, Clock, MatExporter, ProfileCatalog, ProjectFiles, ReportRenderer, RunStore, RunUpdate
 from .project_service import load_observation
 from .recipe_compiler import RunPlan, StagePlan
@@ -162,19 +163,6 @@ class PublishService:
             raw = self._files.read_bytes(f"{run_dir(run_id)}/{rd}/lsdyna_check.json", item.get("sha256"))
             out.append(decode(StageCheck, json.loads(raw)))
         return tuple(out)
-
-    def _is_demo(self, solver_ref: str, inputs: Sequence[ArtifactRef]) -> bool:
-        """Mock 솔버이거나 관측 데이터 메타에 synthetic=true가 있으면 데모 데이터."""
-        if solver_ref.startswith("mock"):
-            return True
-        for r in inputs:
-            try:
-                meta = self._files.read_json(r.path)
-            except Exception:  # noqa: BLE001 - 표시 보조 정보
-                continue
-            if isinstance(meta, dict) and meta.get("synthetic"):
-                return True
-        return False
 
     def __init__(self, files: ProjectFiles, store: RunStore, registry: Registry, catalog: ProfileCatalog,
                  clock: Clock, renderer: ReportRenderer, exporter: MatExporter, archiver: Archiver,
@@ -327,13 +315,14 @@ class PublishService:
                 warnings.append("plausibility:unphysical:material.k를 만들지 않음(물리 한계 밖 값)")
         checks = self._lsdyna_checks(run_id, plan, frozen)
         inputs = sorted({r.path: r for st in plan.stages for r in st.observations}.values(), key=lambda r: r.path)
+        demo = is_example(self._files, plan)
         model = self._registry.get("material", plan.material_model_ref)
         roles = {s.name: s.role for s in model.parameters()}  # type: ignore[attr-defined]
         data = ReportData(
             run_id=run_id, status_label=label, run_status=state.status.value,  # type: ignore[arg-type]
             stages=stages, ranks=ranks, approval=decision, inputs=tuple(inputs), warnings=tuple(warnings),
             units=plan.units, roles=tuple(sorted((k, roles.get(k.partition(".")[2], "")) for k, _ in plan.units)),
-            demo=self._is_demo(plan.profile.solver_ref, inputs), lsdyna_checks=checks, plausibility=pr,
+            demo=demo, lsdyna_checks=checks, plausibility=pr,
             given=_given_tape_values(self._files, plan), validation=self._validation(run_id, plan, jobs))
         target = WorkspaceRef(f"{rd}/{PUBLISH_DIR}")
         written: list[ArtifactRef] = list(self._renderer.render(data, target))
@@ -343,7 +332,8 @@ class PublishService:
         card_solver = next((_CARD_OUTPUTS[o] for o in plan.publish.outputs if o in _CARD_OUTPUTS), None)
         if approved is not None and card_solver is not None:
             ctx = _card_context(plan, card_solver)
-            written.append(self._exporter.write(approved, ctx, target, card_note(plan)))
+            note = "\n".join(filter(None, (CARD_NOTE if demo else "", card_note(plan))))
+            written.append(self._exporter.write(approved, ctx, target, note))
         elif self._files.exists(card_rel) and self._remove is not None:
             self._remove(card_rel)   # 승인 철회(보류·반려) 뒤 이전 발행 카드 제거
         if approved is not None:

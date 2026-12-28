@@ -402,14 +402,14 @@ def test_copy_project_card_repairs_only_damage(env):
 
 # ---------------------------------------------------------------- 7. 합성 데이터 + 비합성 프로필
 
-def test_synthetic_data_not_compared_on_strict_profile(env):
+def test_synthetic_data_on_strict_profile_is_compared_with_a_note(env):
     app = env.app()
     rid = app.verify.submit(_study(env, ("b_front",), VerifyVariant("base", "기본", A)), profile_id="mock_strict")
     app.worker.run_once()
     assert app.run_service.status(rid).status == RunStatus.SUCCEEDED
     c = app.verify.result(rid).cells[0]
-    assert c.note == SYNTHETIC_NOTE and c.observed == () and c.diff_pct == () and dict(c.metrics)["max_load"]
-    assert [x.source for x in app.verify.cell_curves(rid, "b_front")] == ["sim"]
+    assert c.note == SYNTHETIC_NOTE and c.observed and c.diff_pct and dict(c.metrics)["max_load"]
+    assert {x.source for x in app.verify.cell_curves(rid, "b_front")} > {"sim"} and app.verify.result(rid).demo
 
 
 def test_demo_counts_only_compared_data(env):

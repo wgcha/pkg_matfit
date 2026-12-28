@@ -57,7 +57,7 @@ from .recipe_compiler import RecipeCompiler
 from .recipe_links import SnapshotKey, link_for, plan_link_snapshots, plan_order, snapshots_by_key
 from .registry import Registry
 
-SYNTHETIC_NOTE = "가상 시험 데이터: 이 솔버 실행 설정에서는 비교 안 함"
+SYNTHETIC_NOTE = "가상 시험 데이터(예제)와 비교: 실제 시험값이 아님"
 QC_FAIL_NOTE = "장비 QC 실패 데이터"
 
 # card_id → (card.json 항목, card.k 텍스트). 덮어쓰기 카드를 읽는다(§2.2).
@@ -393,11 +393,10 @@ class VerifyCompiler:
             return None, ""
         if not isinstance(meta, dict):
             return None, ""
-        if meta.get("synthetic") and not profile.synthetic_allowed:
-            return None, SYNTHETIC_NOTE
         qc = meta.get("qc")
-        note = QC_FAIL_NOTE if isinstance(qc, dict) and qc.get("verdict") == "fail" else ""
-        return ArtifactRef(c.dataset_id, rel, "dataset_meta", 1, sha256_bytes(data)), note
+        notes = ((SYNTHETIC_NOTE, bool(meta.get("synthetic")) and not profile.synthetic_allowed),
+                 (QC_FAIL_NOTE, isinstance(qc, dict) and qc.get("verdict") == "fail"))
+        return ArtifactRef(c.dataset_id, rel, "dataset_meta", 1, sha256_bytes(data)), "; ".join(n for n, on in notes if on)
 
     def _cell(self, vp: VerifyVariantPlan, manifest: ProjectManifest, c: CaseSpec, study: VerifyStudy,
               profile: ExecutionProfile, warnings: tuple[str, ...]

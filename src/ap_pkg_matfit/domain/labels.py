@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from typing import Mapping
 
-# 결과·리포트·화면 배너가 함께 쓰는 가상 데이터 안내(한 곳에서만 정한다)
-DEMO_TEXT = "시험용 데이터(가상 솔버·가상 시험 데이터) — 실제 물성 아님"
+# 결과·리포트·화면 배너·재료카드 메모가 함께 쓰는 예제 표시(한 곳에서만 정한다)
+DEMO_TEXT = "예제 결과(가상 시험 데이터·가상 솔버) — 실제 물성 아님"
 
 RUN_STATUS_KO: Mapping[str, str] = {
     "queued": "대기 중", "running": "실행 중", "waiting_license": "라이선스 대기",

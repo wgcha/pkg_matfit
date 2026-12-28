@@ -67,7 +67,7 @@ class ExecutionProfile:
     license_wait_s: float = 60.0                       # 10 ≤ 값 ≤ 600 (설계서 §11-2)
     license_max_retries: int = 10
     lease_s: float = 60.0
-    synthetic_allowed: bool = False
+    synthetic_allowed: bool = False                    # False = 가상 시험 데이터를 이 설정으로 맞추면 검사에서 경고한다(막지 않는다)
     # 솔버 로그에서 라이선스 부족을 판별하는 정규식(비0 종료일 때 local_process가 사용)
     license_patterns: tuple[str, ...] = DEFAULT_LICENSE_PATTERNS
     # GPU Dyna(solver_mode="gpu", 이슈 #34). 기본값이면 JSON·해시에서 빠진다(예전 프로필·계획 해시 불변).

@@ -17,14 +17,18 @@ from ap_pkg_matfit.application.curve_table import TableMapping
 from ap_pkg_matfit.application.dupont_fit import clear_curves
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.example_loads import SCATTER, answer_guide
+from ap_pkg_matfit.application.example_mark import CARD_NOTE
 from ap_pkg_matfit.application.first_specimens import add_test
 from ap_pkg_matfit.application.recipe_links import link_for
-from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+from ap_pkg_matfit.bootstrap import AppOverrides, build_app, user_settings_dir
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import package_test_issue
+from ap_pkg_matfit.domain.labels import DEMO_TEXT
 from ap_pkg_matfit.domain.package_import import PartLink
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from tests.fixtures.approval_helpers import decision
+from tests.fixtures.fake_lsdyna_any import register_fake
 from tests.fixtures.make_project import FakeClock, Sleeper, submit_and_run
 from tests.fixtures.package_models import synthetic_package_bytes
 
@@ -45,9 +49,10 @@ def test_every_test_tab_is_covered():
 
 
 def _open(root: Path):  # noqa: ANN202
-    app = build_app(root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False,
+    clock = FakeClock()
+    app = build_app(root, "mock_test", AppOverrides(clock=clock, sleep=Sleeper(), launch_worker=False,
                                                     library_root=root.parent / "library"))
-    return SimpleNamespace(root=root, app=app, ps=app.project_service, links=app.recipe_links, ex=app.example_loads)
+    return SimpleNamespace(root=root, app=app, clock=clock, ps=app.project_service, links=app.recipe_links, ex=app.example_loads)
 
 
 def _method(e, tab: str) -> tuple[str, str, tuple[str, ...]]:  # noqa: ANN001
@@ -308,18 +313,25 @@ def test_a_stage_that_has_cases_is_left_alone(tmp_path):
         assert e.ex.info(case_id) is not None
 
 
-def _fit(e, test_id: str, keys: tuple[str, ...]):  # noqa: ANN001, ANN202
-    """4번 탭의 새 단계와 같은 계획(자동으로 고른 케이스, 적응형 탐색, 권장 평가 수)을 돌린다 → (상태, 찾은 값)."""
+def _run(e, test_id: str, keys: tuple[str, ...], profile: str = "mock_test", **stage):  # noqa: ANN001, ANN003, ANN202
+    """4번 탭의 새 단계와 같은 계획(자동으로 고른 케이스, 적응형 탐색, 권장 평가 수)을 돌린다 → 실행 ID."""
     m, clear = e.ps.load(), clear_curves(e.ps)
     cases = PB.fit_cases(m, test_id, clear=clear)
-    recipe, issues = PB.draft_recipe(m, [PB.StageDraft("stage1", test_id, cases, keys, lock_output="found")], recipe_id="try", base=None,
-                                     execution_profile="mock_test", package_id=PB.plan_target(m, (test_id,), cases),
+    recipe, issues = PB.draft_recipe(m, [PB.StageDraft("stage1", test_id, cases, keys, lock_output="found", **stage)], recipe_id="try",
+                                     base=None, execution_profile=profile, package_id=PB.plan_target(m, (test_id,), cases),
                                      adaptive=True, created_by="test", clear=clear)
     assert not issues
+    if profile != "mock_test":
+        recipe["stages"][0]["gate"]["policy"] = "continue_with_warning"      # '기준 미달 시' = '경고만 하고 계속'
     path = e.root / "recipes" / f"{recipe['id']}.yaml"
     path.parent.mkdir(exist_ok=True)
     path.write_text(PB.recipe_yaml(recipe), encoding="utf-8")
-    run = submit_and_run(e.app, f"recipes/{path.name}")
+    return submit_and_run(e.app, f"recipes/{path.name}")
+
+
+def _fit(e, test_id: str, keys: tuple[str, ...]):  # noqa: ANN001, ANN202
+    """시험용 가상 솔버로 돌린다 → (상태, 찾은 값)."""
+    run = _run(e, test_id, keys)
     lock = e.root / "runs" / run / "results" / "stage1" / "locked_material.json"
     assert lock.exists(), e.app.run_service.status(run)
     return e.app.run_service.status(run).status, dict(json.loads(lock.read_text(encoding="utf-8"))["values"]["values"])
@@ -367,14 +379,65 @@ def test_both_sides_of_an_impact_test_are_the_same_material(blank, sides, answer
     assert all(second.values[k] == v for k, v in first.values.items())
 
 
-@pytest.mark.parametrize(("tab", "test_id", "keys"), [
+USUAL_KEYS = [
     ("tape", "tape.static@1", ("tape.coh_t0", "tape.coh_g1c", "tape.coh_s0", "tape.coh_g2c")),
     ("tape_impact", "tape.impact@1", ("tape.coh_t0", "tape.coh_g1c")),
     ("tape_shear", "tape.shear@1", ("tape.coh_s0", "tape.coh_g2c")),
     ("compression", "compression.static@1", ("metal.sigma_y", "metal.etan")),
     ("compression", "compression.impact@1", ("metal.sigma_y", "metal.etan")),
-])
+]
+
+
+@pytest.mark.parametrize(("tab", "test_id", "keys"), USUAL_KEYS)
 def test_the_plan_of_every_test_passes_with_its_usual_keys(project, tab, test_id, keys):
     """4번 탭이 기본으로 고르는 케이스와 변수로 합격한다."""
     status, _found = _fit(project(tab), test_id, keys)
     assert status == RunStatus.SUCCEEDED
+
+
+# ---------------------------------------------------------------- 실제 솔버로(가짜 LS-DYNA 명령)
+
+@pytest.fixture
+def dyna(tmp_path, monkeypatch) -> str:  # noqa: ANN001
+    """이 PC에 등록한 실제 솔버 실행 설정. 명령은 덱을 읽고 결과 파일을 쓰는 가짜 LS-DYNA다."""
+    monkeypatch.setenv("AP_PKG_MATFIT_MACHINE_PROFILE", str(register_fake(tmp_path)))
+    return "local_dyna"
+
+
+@pytest.mark.parametrize(("tab", "test_id", "keys"), [("bending", "bending.3point@1", ("emc.static_e",)),
+                                                      ("impact", "impact.chit@1", ("emc.static_e",)), *USUAL_KEYS])
+def test_every_example_is_solved_by_a_real_solver(project, dyna, tab, test_id, keys):
+    """등록한 실제 솔버 설정으로 덱을 쓰고 풀어 시험 곡선과 견준다(가상 데이터라는 까닭으로 멈추지 않는다)."""
+    e = project(tab)
+    run = _run(e, test_id, keys, dyna, max_evaluations=len(keys) + 1)
+    states = [j.state for j in e.app.worker.store.load(run).jobs]
+    assert states and set(states) == {"finished"}, states
+    html = (e.root / "runs" / run / "publish" / "report.html").read_text(encoding="utf-8")
+    assert DEMO_TEXT in html
+
+
+def test_a_result_of_the_example_is_marked_up_to_the_card_library(project, dyna):
+    """승인·내보내기·라이브러리 등록까지 막히지 않고, 결과가 남는 곳마다 예제 표시가 있다."""
+    e = project("bending")
+    run = _run(e, "bending.3point@1", ("emc.static_e",), dyna, max_evaluations=2)
+    assert e.app.run_service.status(run).status == RunStatus.COMPLETED_WITH_WARNINGS
+    svc = e.app.approval_service
+    svc.record(run, decision(e.app, run, "approved", e.clock))
+    e.app.publish_service.publish(run)
+    pub = e.root / "runs" / run / "publish"
+    assert f"$ {CARD_NOTE}" in (pub / "material.k").read_text(encoding="ascii").splitlines()[:4]
+    assert DEMO_TEXT in json.loads((pub / "approved_material.json").read_text(encoding="utf-8"))["warnings"]
+    card = svc.approved_card(run)
+    entries = e.app.material_cards.register_approved(card.data, run, dict(card.fit_values), dict(card.notes), example=card.example)
+    assert {x.name.split("_fit_")[0] for x in entries} == {"die_예제", "emc_예제"}
+    assert all(DEMO_TEXT in x.notes for x in entries)
+
+
+def test_values_found_from_virtual_data_stay_out_of_the_fit_history(project):
+    """가상 데이터로 맞춘 값이 다른 과제의 시작값 제안에 섞이지 않는다."""
+    e = project("bending")
+    e.ps.set_material_families({"emc": "polymer.emc"})
+    run = _run(e, "bending.3point@1", ("emc.static_e",))
+    svc = e.app.approval_service
+    assert svc.record(run, decision(e.app, run, "approved", e.clock)).verdict == "approved"
+    assert not (user_settings_dir() / "knowledge" / "history.jsonl").exists()

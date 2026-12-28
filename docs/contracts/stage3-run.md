@@ -206,7 +206,7 @@ class RecipeCompiler:
     def compile(self, recipe: RecipeSpec, profile: ExecutionProfile, *, recipe_sha256: str,
                 mode: Literal["recipe","model_only"] = "recipe", case_ids: Sequence[str] = ()) -> RunPlan
 ```
-컴파일 검사(모두 모아 `MatfitError(INVALID_INPUT, issues=…)`, 단일 원인 코드가 있으면 그 코드): 미등록 플러그인 `NOT_FOUND`; 케이스 없음; 케이스 `test_id` ≠ 단계 `test`; `TestDefinition.validate` Issue; `material_keys`가 모델 파라미터가 아니거나 role이 단계와 안 맞음(Stage에 lock_from 없으면 static, 있으면 dynamic); 단계 ID 중복; `lock_from` 내부 참조가 **선행** 단계의 `outputs.lock`이 아님; `project:` Lock 파일 없음·sha256 불일치 `HASH_MISMATCH`; Lock 키와 동적 키 겹침 `KEY_OVERLAP`; 솔버 조합 Issue; fit 케이스 관측 데이터셋 없음; 관측 `synthetic`인데 `profile.synthetic_allowed=False`; 검증 케이스가 피팅 케이스와 겹침; 필수 QC 실패. 단계 seed = `derive_seed(recipe.seed, stage_id)`, `batch_size` 기본 = `profile.max_parallel_jobs`. model_only는 `case_ids`(없으면 모든 단계 케이스)의 `kind="model"` 행만 만든다.
+컴파일 검사(모두 모아 `MatfitError(INVALID_INPUT, issues=…)`, 단일 원인 코드가 있으면 그 코드): 미등록 플러그인 `NOT_FOUND`; 케이스 없음; 케이스 `test_id` ≠ 단계 `test`; `TestDefinition.validate` Issue; `material_keys`가 모델 파라미터가 아니거나 role이 단계와 안 맞음(Stage에 lock_from 없으면 static, 있으면 dynamic); 단계 ID 중복; `lock_from` 내부 참조가 **선행** 단계의 `outputs.lock`이 아님; `project:` Lock 파일 없음·sha256 불일치 `HASH_MISMATCH`; Lock 키와 동적 키 겹침 `KEY_OVERLAP`; 솔버 조합 Issue; fit 케이스 관측 데이터셋 없음; 관측 `synthetic`인데 `profile.synthetic_allowed=False`(2026-12-28부터 오류가 아니라 경고); 검증 케이스가 피팅 케이스와 겹침; 필수 QC 실패. 단계 seed = `derive_seed(recipe.seed, stage_id)`, `batch_size` 기본 = `profile.max_parallel_jobs`. model_only는 `case_ids`(없으면 모든 단계 케이스)의 `kind="model"` 행만 만든다.
 
 ### `application/evaluations.py` (공용 모델·평가 실행기, README §6.1)
 ```python
