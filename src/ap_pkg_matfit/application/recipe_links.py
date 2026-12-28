@@ -616,6 +616,17 @@ class RecipeLinkService:
         """`methods_for`의 시험 레시피가 있는 모델 탭의 이름(같은 순서, 겹치지 않게)."""
         return tuple(dict.fromkeys(tab for tab, _m in self._aimed(package)))
 
+    def recipe_tabs(self) -> tuple[str, ...]:
+        """시험 레시피가 하나라도 있는 모델 탭 키(카탈로그 순서). 목록을 읽을 수 없는 종류는 뺀다."""
+        have = set()
+        for kind, svc in self._services.items():
+            try:
+                if callable(getattr(svc, "methods", None)) and svc.methods():  # type: ignore[attr-defined]
+                    have.add(kind)
+            except (MatfitError, OSError, ValueError):
+                continue
+        return tuple(dict.fromkeys(k.model_tab for k in TEST_KINDS.all() if k.recipe_link in have))
+
     def _aimed(self, package: "PackageSpec") -> Iterator[tuple[str, str]]:
         """이 시편을 대상으로 켠 시험 레시피의 (모델 탭 이름, 방법 ID)."""
         tabs = {k.recipe_link: k.model_tab_label for k in TEST_KINDS.all() if package_test_issue(package, k.test_id) is None}

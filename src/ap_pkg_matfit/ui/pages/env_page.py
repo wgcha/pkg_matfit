@@ -1,4 +1,4 @@
-"""환경 탭: 프로젝트·프로필 선택·환경 점검, 최근 프로젝트(고정 + 최근 10), 템플릿으로 새 프로젝트,
+"""환경 탭: 프로젝트·프로필 선택·환경 점검, 최근 프로젝트(고정 + 최근 10), 새 프로젝트(빈 프로젝트 또는 예시),
 솔버 실행 프로필(머신 프로필 등록·수정·삭제, 목록에서 선택), 고급(작업당 코어 ncpu·최대 동시 작업 수·적응형 탐색,
 [설정 저장] 하나로 실행 설정과 레시피 최적화기를 함께 저장), 시험기·지그 라이브러리, 재료카드 라이브러리(단계 18)."""
 from __future__ import annotations
@@ -29,6 +29,8 @@ from ap_pkg_matfit.ui.widgets import check_icon
 PROFILES = ("local_dyna", "local_dyna_mpp", "mock_test")
 ADAPTIVE_KEY = "optimizer.adaptive"
 PIN_ROLE = Qt.UserRole + 1       # 최근 목록 항목: 고정 여부
+BLANK = "빈 프로젝트"
+BLANK_HINT = "만들면 2. 모델에서 어떤 시험을 할지 고릅니다. 예시는 가상 데이터가 들어 있어 기능을 먼저 돌려 볼 때 고르세요."
 EXISTS_ROLE = Qt.UserRole + 2    # 최근 목록 항목: project.json 존재 여부(없으면 열기 불가)
 
 
@@ -101,14 +103,17 @@ class EnvPage(QWidget):
         rl.addLayout(rrow)
         rl.addWidget(self.recent_message)
 
-        # ---- 템플릿
-        self.template_combo = QComboBox()
-        for t in project_templates.list_templates():
-            self.template_combo.addItem(t.title, t.template_id)
-            self.template_combo.setItemData(self.template_combo.count() - 1, t.description, Qt.ToolTipRole)
-        self.template_hint = QLabel("")
-        self.template_hint.setWordWrap(True)
-        theme.muted(self.template_hint)
+        # ---- 새 프로젝트: 이름과 위치만 있으면 된다. 시험은 2. 모델에서 더한다. 예시 데이터가 든 프로젝트는 고를 때만
+        self.example_combo = QComboBox()
+        self.example_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)   # 긴 예시 이름이 카드를 넓히지 않게
+        self.example_combo.setMinimumContentsLength(12)
+        self.example_combo.addItem(BLANK, "")
+        for t in project_templates.example_templates():
+            self.example_combo.addItem(t.title, t.template_id)
+            self.example_combo.setItemData(self.example_combo.count() - 1, t.description, Qt.ToolTipRole)
+        self.new_hint = QLabel("")
+        self.new_hint.setWordWrap(True)
+        theme.muted(self.new_hint)
         self.new_location = QLineEdit(str(Path(app.project_root).parent))   # 기본: 지금 프로젝트의 상위 폴더
         self.new_location.setPlaceholderText("새 프로젝트 폴더를 만들 위치(상위 폴더)")
         self.new_location.setToolTip("이 위치 아래에 ID 이름의 폴더를 만듭니다. 없는 폴더면 함께 만듭니다.")
@@ -122,15 +127,14 @@ class EnvPage(QWidget):
         self.new_target.setTextInteractionFlags(Qt.TextSelectableByMouse)
         theme.muted(self.new_target)
         self.create_btn = QPushButton("새 프로젝트 만들기")
-        self.create_btn.setToolTip("위치 아래에 ID 이름의 폴더를 만들고, 고른 템플릿으로 프로젝트를 만든 뒤 엽니다.")
+        self.create_btn.setToolTip("위치 아래에 ID 이름의 폴더를 만들고, 그 안에 프로젝트를 만든 뒤 엽니다.")
         theme.set_role("primary", self.create_btn)
-        self.template_message = QLabel("")
-        self.template_message.setWordWrap(True)
-        theme.muted(self.template_message)
-        tpl, tl = theme.card("템플릿으로 새 프로젝트", spacing=6)
+        self.new_message = QLabel("")
+        self.new_message.setWordWrap(True)
+        theme.muted(self.new_message)
+        tpl, tl = theme.card("새 프로젝트", spacing=6)
         tform = QFormLayout()
         tform.setVerticalSpacing(6)
-        tform.addRow("템플릿", self.template_combo)
         frow = QHBoxLayout()
         frow.addWidget(self.new_location, 1)
         frow.addWidget(self.new_browse)
@@ -138,10 +142,11 @@ class EnvPage(QWidget):
         tform.addRow("ID", self.new_id)
         tform.addRow("이름", self.new_name)
         tform.addRow("만들 폴더", self.new_target)
+        tform.addRow("예시(선택)", self.example_combo)
         tl.addLayout(tform)
-        tl.addWidget(self.template_hint)
+        tl.addWidget(self.new_hint)
         tl.addWidget(self.create_btn)
-        tl.addWidget(self.template_message)
+        tl.addWidget(self.new_message)
 
         # ---- 점검 항목
         checklist, cl = theme.card("점검 항목", "솔버 실행 설정이 이 컴퓨터에서 실행 가능한지 항목별로 확인합니다.")
@@ -272,8 +277,8 @@ class EnvPage(QWidget):
         self.new_browse.clicked.connect(self._choose_new_folder)
         self.new_location.textChanged.connect(lambda _t: self._update_new_target())
         self.new_id.textChanged.connect(lambda _t: self._update_new_target())
-        self.create_btn.clicked.connect(self.create_from_template)
-        self.template_combo.currentIndexChanged.connect(self._template_hint)
+        self.create_btn.clicked.connect(self.create_project)
+        self.example_combo.currentIndexChanged.connect(self._show_new_hint)
         self.profile_combo.currentTextChanged.connect(lambda _t: self.load_overrides())
         self.profile_combo.activated.connect(lambda _i: self.set_project_profile())
         self.save_btn.clicked.connect(self.save_settings)
@@ -281,7 +286,7 @@ class EnvPage(QWidget):
         self.solver_profiles.use_requested.connect(self.use_profile)
         self.solver_profiles.changed.connect(self.refresh_profiles)
         self.refresh()
-        self._template_hint()
+        self._show_new_hint()
         self._update_new_target()
 
     # ---------------------------------------------------------------- 기본
@@ -481,12 +486,12 @@ class EnvPage(QWidget):
         if it is not None and self._settings is not None and it.data(EXISTS_ROLE):
             self.project_open_requested.emit(str(it.data(Qt.UserRole)))
 
-    # ---------------------------------------------------------------- 템플릿
-    def _template_hint(self, *_a) -> None:  # noqa: ANN002
-        tid = self.template_combo.currentData()
-        t = next((t for t in project_templates.list_templates() if t.template_id == tid), None)
-        if t is not None:
-            self.template_hint.setText(f"{t.description} · 케이스 {len(t.cases)}개 · recipes/{t.template_id}.yaml")
+    # ---------------------------------------------------------------- 새 프로젝트
+    def _show_new_hint(self, *_a) -> None:  # noqa: ANN002
+        """고른 것의 설명 한 줄: 빈 프로젝트면 다음에 할 일, 예시면 그 내용."""
+        tid = self.example_combo.currentData()
+        t = next((t for t in project_templates.example_templates() if t.template_id == tid), None)
+        self.new_hint.setText(BLANK_HINT if t is None else f"{t.description} · 케이스 {len(t.cases)}개 · recipes/{t.template_id}.yaml")
 
     def _choose_new_folder(self) -> None:
         start = self.new_location.text().strip() or str(Path(self._app.project_root).parent)
@@ -500,31 +505,33 @@ class EnvPage(QWidget):
         self.new_target.setText(t or "위치(전체 경로)와 ID를 넣으면 만들 폴더가 여기 보입니다.")
         self.new_target.setToolTip(t or "")
 
-    def create_from_template(self) -> str | None:
-        """위치 아래에 ID 이름의 폴더를 만들고(없으면 상위 폴더까지) 템플릿 프로젝트를 만든 뒤 열기를 요청한다.
+    def create_project(self) -> str | None:
+        """위치 아래에 ID 이름의 폴더를 만들고(없으면 상위 폴더까지) 빈 프로젝트나 고른 예시 프로젝트를 만든 뒤 열기를 요청한다.
         만든 폴더 경로를 돌려준다. 폴더 규칙은 `application/project_folder.py`."""
         if self._factory is None:
-            self.template_message.setText("이 창에서는 새 프로젝트를 만들 수 없습니다(바탕화면의 프로그램 아이콘으로 실행하세요).")
+            self.new_message.setText("이 창에서는 새 프로젝트를 만들 수 없습니다(바탕화면의 프로그램 아이콘으로 실행하세요).")
             return None
         pid = self.new_id.text().strip()
         try:
             target = project_folder.target_dir(self.new_location.text(), pid)
         except Exception as e:  # noqa: BLE001
-            self.template_message.setText(describe_error(e))
+            self.new_message.setText(describe_error(e))
             return None
         made = not target.exists()
         try:
             project_folder.make_dir(target)
             new_app = self._factory(target)
-            project_templates.create_project(new_app.project_service, str(self.template_combo.currentData()), pid,
-                                             self.new_name.text().strip() or pid, self.profile_id() or "local_dyna",
-                                             links=new_app.recipe_links)
+            name, profile = self.new_name.text().strip() or pid, self.profile_id() or "local_dyna"
+            if example := str(self.example_combo.currentData()):
+                project_templates.create_project(new_app.project_service, example, pid, name, profile, links=new_app.recipe_links)
+            else:
+                new_app.project_service.init_project(pid, name, profile)
         except Exception as e:  # noqa: BLE001
             left = f" — 폴더 {target}가 일부 만들어졌을 수 있습니다." if made and target.exists() else ""
-            self.template_message.setText(describe_error(e) + left)
+            self.new_message.setText(describe_error(e) + left)
             return None
         folder = str(target)
-        self.template_message.setText(f"만들었습니다: {folder}")
+        self.new_message.setText(f"만들었습니다: {folder}")
         self.project_open_requested.emit(folder)
         return folder
 

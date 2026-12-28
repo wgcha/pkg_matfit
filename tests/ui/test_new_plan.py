@@ -34,13 +34,14 @@ def _read(root, rel="recipes/plan.yaml"):  # noqa: ANN001, ANN202
     return yaml.safe_load((root / rel).read_text(encoding="utf-8"))
 
 
-def test_bending_only_project_makes_saves_and_runs_a_new_plan(make_window, no_plan):
+def test_project_without_a_plan_makes_saves_and_runs_a_new_plan(make_window, no_plan):
     win, st = _stage(make_window, no_plan.app())
     assert st.profile_combo.count() == 0 and st.save_path.text() == ""
     st.add_btn.click()
     assert st.save_path.text() == "recipes/plan.yaml" and st.profile_combo.currentData() == "mock_test"
-    (row,) = st.model.rows
-    assert row.test == "bending.3point@1" and row.cases
+    row, impact = st.model.rows                                      # 케이스가 있는 시험을 잇는다: 정적 → 충격
+    assert row.test == "bending.3point@1" and row.cases and row.material_keys
+    assert impact.test == "impact.compact@1" and impact.cases and impact.lock_from == f"{row.stage_id}.{row.lock_output}"
     assert st.apply_pick(0, row.cases, (KEY,)) and not st.keys_warn.isVisible()
     st.save_btn.click()
     assert st.verdict.text() == "검사 통과", st.result_label.text()
@@ -89,6 +90,7 @@ def test_target_of_a_new_plan_follows_the_test(make_window, tmp_path):
 def test_unfinished_new_plan_says_what_is_missing_in_plain_words(make_window, no_plan):
     _win, st = _stage(make_window, no_plan.app())
     st.add_btn.click()
+    st.apply_pick(0, st.model.rows[0].cases, ())                      # 채워 준 피팅 변수를 모두 끔
     st.save_btn.click()
     texts = [st.issue_table.item(r, 1).text() for r in range(st.issue_table.rowCount())]
     assert texts == ["피팅 변수(material_keys) 값이 하나 이상 있어야 합니다"]

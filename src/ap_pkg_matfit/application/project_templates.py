@@ -521,6 +521,12 @@ def list_templates() -> tuple[ProjectTemplate, ...]:
     return _build("local_dyna")
 
 
+def example_templates() -> tuple[ProjectTemplate, ...]:
+    """예시 데이터까지 든 템플릿: 화면의 '예시로 시작'에 내는 것. 나머지는 빈 프로젝트에서 시험을 더하면 같은 상태가 되어 화면에는
+    내지 않는다(에이전트 도구 `project_create`와 시험이 쓴다)."""
+    return tuple(t for t in list_templates() if t.curves)
+
+
 def create_project(service: ProjectService, template_id: str, project_id: str, name: str,
                    profile: str = "local_dyna", *, links: "RecipeLinkService | None" = None,
                    rig_source: Path | None = None, rigs: "RigService | None" = None) -> ProjectManifest:

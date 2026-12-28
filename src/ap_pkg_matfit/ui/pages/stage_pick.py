@@ -16,7 +16,7 @@
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -133,17 +133,20 @@ class StagePickDialog(QDialog):
                  advise: Callable[[tuple[str, ...], tuple[str, ...]], Any] | None = None,
                  coupons: Mapping[str, str] | None = None,
                  judge: Callable[[tuple[str, ...]], Sequence[CaseSenses]] | None = None,
-                 speed_note: Callable[[Sequence[CaseSenses]], str] | None = None) -> None:
+                 speed_note: Callable[[Sequence[CaseSenses]], str] | None = None,
+                 steady: Collection[str] = ()) -> None:
         """statuses = 케이스 → 시험 레시피 상태 글(`case_status`, 없으면 `recipe_status`), case_packages = 케이스 →
         시편 PKG, packages = 프로젝트 PKG(거름 콤보), plan_package = 계획 PKG(거름 기본값),
         advise = (고른 케이스, 후보 키) → `FitAdvice`([변수 추천], 없으면 시험 기본 키만 체크),
         coupons = 테이프 케이스 → 시편 종류("dcb"|"enf"|"frame"), judge = 케이스 → 곡선으로 정할 수 있는 변수(배경 스레드에서
-        부른다), speed_note = 고른 케이스와 검증 역할 케이스의 판정 → 속도 수준이 하나뿐이면 경고."""
+        부른다), speed_note = 고른 케이스와 검증 역할 케이스의 판정 → 속도 수준이 하나뿐이면 경고,
+        steady = 탄성계수가 속도에 따라 변하지 않는 재료(충격 시험의 기본 변수에서 뺀다, `recommended_keys`)."""
         super().__init__(parent)
         self._test = test
         self._advise = advise
         self.advice: Any = None
         self._options = tuple(options)
+        self._steady = frozenset(steady)
         link = link_for(test)
         self._noun = noun = link.noun if link is not None else "PKG"
         self._tape = noun != "PKG"
@@ -161,7 +164,7 @@ class StagePickDialog(QDialog):
         self._texts: dict[str, str] = {}
         self._heads: dict[str, str] = {}        # "케이스  ·  PKG" (다른 PKG 표시는 PKG 바로 뒤)
         self.setWindowTitle(f"{stage_id} · 케이스·피팅 변수")
-        self.suggested = recommended_keys(test, options, self._coupon_kinds(picked_cases))
+        self.suggested = recommended_keys(test, options, self._coupon_kinds(picked_cases), self._steady)
         if not picked_keys:                  # 처음 고를 때는 시험에 맞춘 제안을 기본 체크로
             picked_keys = self.suggested
         self.resize(980, 560)                # 1280×720 창 안에 들어가는 크기
@@ -298,7 +301,7 @@ class StagePickDialog(QDialog):
     def _cases_changed(self) -> None:
         self.apply_filter(hide=False)
         if self._tape:
-            self.suggested = recommended_keys(self._test, self._options, self._coupon_kinds(self.checked_cases()))
+            self.suggested = recommended_keys(self._test, self._options, self._coupon_kinds(self.checked_cases()), self._steady)
             self._start_judge()
             self._show_notes()
 

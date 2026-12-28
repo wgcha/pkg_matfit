@@ -3,11 +3,16 @@ from __future__ import annotations
 import dataclasses
 import json
 
+import numpy as np
 import pytest
 import yaml
 
+from ap_pkg_matfit.application.project_service import EROSION_PARAMS
 from ap_pkg_matfit.application.recipe_compiler import RecipeCompiler
+from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain.curves import AxisKind, BandSpec, CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.files.recipe_io import load_recipe_text
@@ -142,3 +147,36 @@ def test_project_lock_missing_or_hash_mismatch(proj):
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("{}", encoding="utf-8")
     _fails(proj, lock_ref("project:library/lock_x.json#sha256=" + "0" * 64), ErrorCode.HASH_MISMATCH)
+
+
+def _failure_notes(app, values, mutate=None):  # noqa: ANN001
+    """기준값을 바꾼 프로젝트로 컴파일했을 때 '점수를 내지 못하고 멈춥니다' 경고."""
+    project = dataclasses.replace(app.project_service.load(), baseline=ParameterSet.of(values))
+    catalog = FileProfileCatalog(app.project_root)
+    compiler = RecipeCompiler(app.registry, project, catalog, LocalProjectFiles(app.project_root))
+    compiler.compile(_spec(mutate), catalog.execution("mock_test"), recipe_sha256="0" * 64)
+    return [(w.path, w.message) for w in compiler.warnings if "점수를 내지 못하고" in w.message]
+
+
+def test_a_bending_stage_without_failure_values_is_told(proj):
+    """굽힘은 파손 변위도 견준다: 재료에 파손 값이 없으면 모든 후보가 계산 못 함으로 끝난다. 충격 단계는 해당 없다."""
+    app = proj[0].app()
+    values = app.project_service.load().baseline.as_dict()
+    assert _failure_notes(app, values) == []
+    bare = {k: v for k, v in values.items() if k.partition(".")[2] not in EROSION_PARAMS}
+    [(path, message)] = _failure_notes(app, bare)
+    assert path == "stages[0].material_keys" and "재료 die, emc" in message and "인장 파단변형률" in message
+
+
+def test_bending_data_without_a_failure_is_told(tmp_path):
+    """시험 데이터의 하중이 떨어지지 않으면 파손 변위를 견줄 수 없다."""
+    fx = make_project(tmp_path, budgets=(4, 3))
+    app = fx.app()
+    ps = app.project_service
+    values = ps.load().baseline.as_dict()
+    x = np.linspace(0.0, 1.0, 60)
+    rising = CurveSeries(x, 100.0 * x, AxisKind.DISPLACEMENT, AxisKind.FORCE, U.LENGTH, U.FORCE, source_sha256=None,
+                         synthetic=True, label="r01")
+    ps._register_dataset("bend_a_front", [rising], BandSpec())  # noqa: SLF001
+    [(path, message)] = _failure_notes(app, values)
+    assert path == "stages[0].cases" and "bend_a_front" in message and "3. 시험 케이스·데이터" in message

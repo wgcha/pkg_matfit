@@ -32,7 +32,7 @@ def test_the_kind_differs_from_the_normal_test_only_where_the_direction_matters(
     assert {f.name for f in fields(k) if getattr(k, f.name) != getattr(TAPE_IMPACT, f.name)} == {
         "test_id", "label", "model_tab", "model_tab_label", "jig_kind", "default_jig", "input_panel", "recipe_link", "load_defaults",
         "fit_keys", "objective", "gate_profile", "unseen_keys", "unseen_reason", "speed_values",
-        "curve_label", "first_specimens", "slow_base_unseen", "slow_base_reason", "lowpass_hz"}
+        "curve_label", "first_specimens", "first_recipe", "slow_base_unseen", "slow_base_reason", "lowpass_hz"}
     assert set(k.fit_keys[0]) == set(TAPE_IMPACT.unseen_keys) and set(k.unseen_keys) == set(TAPE_IMPACT.fit_keys[0])
     catalog = FileProfileCatalog(tmp_path)
     assert catalog.objective(k.objective).lowpass_hz == k.lowpass_hz == 5000 and k.role_metric in catalog.gate(k.gate_profile, "stop").required_metrics

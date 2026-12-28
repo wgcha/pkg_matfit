@@ -2,6 +2,7 @@
 수동 Lock 확정 버튼, 최근 프로젝트·템플릿, 단위 표기, 폰트 경고 없음."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -292,7 +293,7 @@ def test_env_tab_recent_projects_template_and_advanced(make_window, project, tmp
         env.advanced_message.text()
     assert "adaptive_lhs@3" in (project.root / project.recipe_path).read_text(encoding="utf-8")
     assert "실행 설정" in env.advanced_message.text() and "탐색 방법" in env.advanced_message.text()
-    # 템플릿으로 새 프로젝트(app_factory가 있는 창에서만)
+    # 새 프로젝트(app_factory가 있는 창에서만)
     win2 = MainWindow(app, poll_interval_ms=50,
                       app_factory=lambda p: build_app(p, "mock_test", AppOverrides(launch_worker=False)))
     try:
@@ -305,32 +306,34 @@ def test_env_tab_recent_projects_template_and_advanced(make_window, project, tmp
         e2.new_location.setText(str(where))
         e2.new_id.setText("tpl_demo")
         assert e2.new_target.text() == str(target)                          # 만들 폴더 미리보기(위치\\ID)
-        e2.template_combo.setCurrentIndex(e2.template_combo.findData("bending_3point"))
-        assert e2.create_from_template() == str(target), e2.template_message.text()
+        assert e2.example_combo.currentText() == "빈 프로젝트"                 # 이름과 위치만으로 만든다
+        assert e2.create_project() == str(target), e2.new_message.text()
         assert got == [str(target)] and (target / "project.json").is_file()
-        assert (target / "recipes" / "bending_3point.yaml").is_file()
+        made = json.loads((target / "project.json").read_text(encoding="utf-8"))
+        assert made["packages"] == made["cases"] == [] and made["default_profile"] == e2.profile_id()
+        assert not list((target / "recipes").glob("*.yaml"))
         assert sorted(p.name for p in where.iterdir()) == ["tpl_demo"]       # 위치에는 새 폴더 하나만
-        assert e2.create_from_template() is None and "이미 프로젝트" in e2.template_message.text()
+        assert e2.create_project() is None and "이미 프로젝트" in e2.new_message.text()
         same = tmp_path / "pkg_same"                                         # 미리 만든 같은 이름 빈 폴더 → 겹치지 않음
         same.mkdir()
         e2.new_location.setText(str(same))
         e2.new_id.setText("pkg_same")
         assert e2.new_target.text() == str(same)
-        assert e2.create_from_template() == str(same), e2.template_message.text()
+        assert e2.create_project() == str(same), e2.new_message.text()
         assert (same / "project.json").is_file() and not (same / "pkg_same").exists()
         busy = tmp_path / "busy"                                             # 비어 있지 않은 폴더는 그대로 둔다
         (busy / "keep").mkdir(parents=True)
         e2.new_location.setText(str(tmp_path))
         e2.new_id.setText("busy")
-        assert e2.create_from_template() is None and "비어 있지 않습니다" in e2.template_message.text()
+        assert e2.create_project() is None and "비어 있지 않습니다" in e2.new_message.text()
         assert [p.name for p in busy.iterdir()] == ["keep"]
         e2.new_location.setText(str(target))                                 # 프로젝트 안 위치 → 거절
         e2.new_id.setText("inner")
-        assert e2.create_from_template() is None and "프로젝트 폴더 안" in e2.template_message.text()
+        assert e2.create_project() is None and "프로젝트 폴더 안" in e2.new_message.text()
         assert not (target / "inner").exists()
     finally:
         win2.close()
-    assert env.create_from_template() is None and "만들 수 없습니다" in env.template_message.text()
+    assert env.create_project() is None and "만들 수 없습니다" in env.new_message.text()
 
 
 def test_mpl_font_family_has_only_installed_fonts():

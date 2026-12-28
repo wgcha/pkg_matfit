@@ -177,7 +177,7 @@ class MainWindow(QMainWindow):
         self.pages["model"].cases_changed.connect(lambda: (self.pages["data"].refresh_cases(),
                                                            self.pages["stage"].cases_changed()))
         # 2단계 [+ 시험]이 함께 만든 시편(추가한 시험 탭이 보이므로 상태 줄에 알린다)
-        self.pages["model"].test_added.connect(lambda text: self.statusBar().showMessage(text))
+        self.pages["model"].test_added.connect(lambda text: self.statusBar().showMessage(text, 15000))
         # 재료카드 관리는 1. 환경 한 곳: 2단계 카드 고르기 창 [라이브러리 열기] → 그 하위 탭(PKG 편집은 그대로)
         self.pages["model"].card_library_requested.connect(self.open_card_library)
         # 라이브러리에서 이름·숨김·가져오기가 바뀜 → PKG 재료 표의 카드 이름만 다시 읽음(저장 전 편집 그대로)
@@ -204,6 +204,8 @@ class MainWindow(QMainWindow):
         self._external_timer.start()
         self.help_window: HelpWindow | None = None           # 처음 열 때 만든다
         self.help_tips = HelpTips(self)                      # 말풍선 설명(기능 설명과 같은 자료)
+        if not self.pages["model"].test_tabs.shown:          # 시험이 없는 새 프로젝트: 어떤 시험을 할지 묻는 자리에서 시작한다
+            self.tabs.setCurrentWidget(self.pages["model"])
 
     # ---------------------------------------------------------------- 외부 변경 감지(단계 20 A2 §9.6.3)
 

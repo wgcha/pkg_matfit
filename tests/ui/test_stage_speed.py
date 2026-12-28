@@ -172,6 +172,7 @@ def test_ids_stay_unique_and_the_base_is_the_slowest(app, make_window, seed):
         page.table.selectRow(rng.randrange(max(len(page.model.rows), 1)))
         combo = page.speed_combo
         if op == "add" or not page.speed_row.isVisible():
+            op = "add"                                                                  # 고르기 대신 단계를 넣었다
             page.add_stage()
         elif op == "remove" and len(page.model.rows) > 1:
             page.remove_stage()
@@ -237,11 +238,23 @@ def test_what_cannot_be_chosen_tells_why(app, make_window):
     assert not combo.model().item(last).isEnabled() and combo.itemData(last, Qt.ToolTipRole) == NEED_SPEEDS
 
 
-def test_a_new_stage_starts_with_one_speed(app, make_window):
+def test_a_new_plan_starts_with_one_speed(app, make_window):
+    """새 계획의 초안은 한 속도 카드다. 정적 곡선은 빼 두었다가 속도 항까지를 고르면 바탕으로 들어온다. 시험을 바꿔도 한 속도에서 시작한다."""
     win = make_window(app)
     page = win.pages["stage"]
     page.add_stage()
-    assert page.speed_row.isHidden()                                                    # 정적 단계만 있다
+    row, = page.model.rows
+    assert (row.test, row.cases, row.material_keys, row.lock_from) == ("tape.impact@1", ("frame_3",), STATIC_KEYS, "")
+    assert page.speed_combo.currentText() == "한 속도 카드 · 3 m/s"
+    assert "테이프 정적 곡선은 속도 칸에서 '속도 항까지'를 고르면 함께 씁니다." in page.message.text()
+    _pick(page, "속도 항까지")
+    static, fast = page.model.rows
+    assert (static.test, static.cases) == ("tape.static@1", ("dcb_1", "enf_1"))
+    assert (fast.cases, fast.material_keys, fast.lock_from) == (("frame_2", "frame_3"), RATE_KEYS, f"{static.stage_id}.{static.lock_output}")
+    _pick(page, "한 속도 카드 · 3 m/s")
+    combo = page.table.cellWidget(0, SP.C_TEST)
+    combo.setCurrentIndex(combo.findData("tape.static@1"))
+    assert page.speed_row.isHidden() and page.model.rows[0].cases == ("dcb_1", "enf_1")
     combo = page.table.cellWidget(0, SP.C_TEST)
     combo.setCurrentIndex(combo.findData("tape.impact@1"))
     assert page.model.rows[0].cases == ("frame_3",) and page.speed_combo.currentText() == "한 속도 카드 · 3 m/s"

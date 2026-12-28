@@ -341,6 +341,8 @@ def test_the_screen_keeps_answering_while_estimating(screen, qapp):
     d = np.linspace(0.0, 10.0, 2000)
     register(screen.app, "dcb_1", d, np.interp(d, x, y) + 0.01 * y.max() * np.random.default_rng(1).normal(size=d.size))
     screen.table.refresh_estimate()
+    for _ in range(3):
+        qapp.processEvents()            # 창을 열며 밀린 그래프 그리기를 먼저 끝낸다(추정과 무관한데 첫 간격에 들어간다)
     gaps = []
 
     def look(dlg):

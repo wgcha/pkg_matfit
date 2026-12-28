@@ -310,7 +310,7 @@ UI는 `application`·`App` 속성(포트 타입)만 호출하고 파일을 직�
 
 | 탭(`MainWindow.tab_keys`) | 위젯 | 호출 |
 | --- | --- | --- |
-| `env` "1. 환경" | 프로필 선택(기본 `local_dyna`, `local_dyna_mpp` 포함), 최근 프로젝트(10), 템플릿으로 새 프로젝트, **고급** 서브탭: ncpu·최대 동시 작업 수·adaptive 체크·레시피 저장 | `check_environment`, `user_settings`, `project_templates.create_project`, `save_execution_overrides`, `save_recipe` |
+| `env` "1. 환경" | 프로필 선택(기본 `local_dyna`, `local_dyna_mpp` 포함), 최근 프로젝트(10), 새 프로젝트(위치·ID·이름, 예시는 선택), **고급** 서브탭: ncpu·최대 동시 작업 수·adaptive 체크·레시피 저장 | `check_environment`, `user_settings`, `ProjectService.init_project`(예시를 고르면 `project_templates.create_project`), `save_execution_overrides`, `save_recipe` |
 | `model` "2. PKG·지그 모델" | 기존 `ModelPage` 확장: 길이·폭, 층 표(1~10행: 이름·두께·재료 키·모드 콤보 4종), 시험 종류별 지그(span·R·load span·충격 R·질량·속도·임팩터 재질), **[치수 적용·모델 생성]**, 3D·단면 뷰어 | `update_package`, `set_jig_overrides`, `set_impactor`, `update_case`(load), `RunService.submit(model_only)` |
 | `data` "3. 시험 케이스·데이터" (`pages/test_data_page.py`) | 케이스 목록 추가·복제·삭제, CSV 등록, 인코딩/구분자 표시, 열·단위·부호 매핑, 추천 끝점, 끝점 스핀박스, 미리보기(유효 구간 실선·잘린 구간 점선, 실패점 표시) | `preview_table`, `import_table`, `add_case`/`copy_case`/`delete_case` |
 | `stage` "4. 절차(Stage)" (`pages/stage_page.py`) | Stage 편집기(행: ID·시험·케이스·피팅 키·평가 횟수·게이트·직렬/병렬·lock 확정 auto/manual), Wave 미리보기, 기존 `FitPage`를 "단독 Stage 실행" 영역으로 포함 | `ui/stage_model.py` → `save_recipe` → `validate_recipe`, `recipe_compiler.stage_waves` |

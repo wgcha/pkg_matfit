@@ -158,7 +158,7 @@ class ProjectOpener:
         profile = self.profile
 
         def factory(root: Path) -> App:
-            """템플릿 새 프로젝트용(worker 없이 프로젝트 파일만 만든다)."""
+            """새 프로젝트용(worker 없이 프로젝트 파일만 만든다)."""
             return build_app(Path(root), profile, AppOverrides(launch_worker=False, lock_label="gui"))
 
         win = MainWindow(new_app, app_factory=factory)

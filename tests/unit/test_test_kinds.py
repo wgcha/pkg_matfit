@@ -170,8 +170,9 @@ def test_infer_tests_same_as_old():
     def old(ids, enabled):
         found = {k for k, (_n, pre) in OLD_MODEL_TESTS.items() if any(i.startswith(pre) for i in ids)}
         found |= set(enabled) & set(OLD_MODEL_TESTS)
-        return tuple(k for k in OLD_MODEL_TESTS if k in found) if found else (
-            *OLD_MODEL_TESTS, "tape", "tape_impact", "tape_shear", "compression")      # 빈 프로젝트 = 전부
+        if ids and not found:                # 모르는 시험뿐인 프로젝트 = 전부
+            return (*OLD_MODEL_TESTS, "tape", "tape_impact", "tape_shear", "compression")
+        return tuple(k for k in OLD_MODEL_TESTS if k in found)             # 새 프로젝트 = 없음(화면이 묻는다)
 
     class M:
         def __init__(self, ids, enabled):

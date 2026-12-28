@@ -44,9 +44,13 @@ def test_without_a_plan_the_run_button_says_why(make_window, tmp_path):
     assert not page.model.rows and not page.run_btn.isEnabled() and page.run_btn.toolTip() == SP.NO_PLAN_TIP
     page.add_btn.click()                                                    # 새 계획: 단계가 생기면 켜진다
     assert page.run_btn.isEnabled() and page.run_btn.toolTip() == SP.RUN_TIP
+    assert len(page.model.rows) == 2                                        # 굽힘 → 충격: 케이스가 있는 시험마다 한 단계
     page.table.selectRow(0)
     page.remove_stage()
-    assert not page.run_btn.isEnabled()
+    assert page.run_btn.isEnabled()                                         # 단계가 남아 있는 동안은 켜져 있다
+    page.table.selectRow(0)
+    page.remove_stage()
+    assert not page.model.rows and not page.run_btn.isEnabled() and page.run_btn.toolTip() == SP.NO_PLAN_TIP
 
 
 def test_two_plan_files_wait_for_a_choice(make_window, tmp_path):

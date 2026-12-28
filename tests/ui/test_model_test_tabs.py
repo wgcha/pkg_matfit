@@ -25,6 +25,11 @@ def _visible(page):
     return [t.tabText(i) for i in range(t.count()) if t.isTabVisible(i)]
 
 
+def _offers(page) -> list[str]:
+    """[+ 시험] 메뉴의 항목(더할 시험, 뺄 시험. 구분선 제외)."""
+    return [a.text() for a in page.test_tabs.menu.actions() if not a.isSeparator()]
+
+
 def test_infer_tests_from_cases_and_recipes(tmp_path):
     m = _app(tmp_path, "bending_3point").project_service.load()
     assert infer_tests(m) == ("bending",)
@@ -32,7 +37,10 @@ def test_infer_tests_from_cases_and_recipes(tmp_path):
     empty = type(m).__new__(type(m))
     object.__setattr__(empty, "cases", ())
     object.__setattr__(empty, "enabled_tests", ())
-    assert infer_tests(empty) == ("bending", "impact", "tape", "tape_impact", "tape_shear", "compression")   # 알 수 없는(빈) 프로젝트는 전부 보인다
+    assert infer_tests(empty) == ()                          # 새 프로젝트: 화면이 어떤 시험을 할지 묻는다
+    assert infer_tests(empty, recipe_tabs=("impact",)) == ("impact",)                       # 시험 레시피만 있어도 그 시험은 보인다
+    unknown = infer_tests(empty, ["stages:\n  - id: x\n    test: foo@1\n"])
+    assert unknown == ("bending", "impact", "tape", "tape_impact", "tape_shear", "compression")   # 모르는 시험뿐이면 전부 보인다
 
 
 def test_template_decides_visible_tabs(tmp_path):
@@ -50,8 +58,7 @@ def test_bending_project_hides_impact_and_plus_enables_it(tmp_path, make_window)
     page = make_window(app).pages["model"]
     assert _visible(page) == ["시편 설계", "3점굽힘"]
     assert page.test_tabs.button.isVisibleTo(page)
-    assert [a.text() for a in page.test_tabs.menu.actions()] == ["소형충격", "테이프 정적", "테이프 고속",
-                                                                  "테이프 고속 전단", "압축"]
+    assert _offers(page) == ["소형충격", "테이프 정적", "테이프 고속", "테이프 고속 전단", "압축"]     # 케이스가 있는 굽힘은 뺄 수 없다
     page.test_tabs.menu.actions()[0].trigger()
     assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격"]
     assert page.sub_tabs.currentIndex() == page.impact_tab_index
@@ -61,11 +68,11 @@ def test_bending_project_hides_impact_and_plus_enables_it(tmp_path, make_window)
     page.test_tabs.menu.actions()[0].trigger()
     page.test_tabs.menu.actions()[0].trigger()
     assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격", "테이프 정적", "테이프 고속"]
-    assert [a.text() for a in page.test_tabs.menu.actions()] == ["테이프 고속 전단", "압축"]
+    assert _offers(page) == ["테이프 고속 전단", "압축", "소형충격 빼기", "테이프 정적 빼기", "테이프 고속 빼기"]
     page.test_tabs.menu.actions()[0].trigger()
     page.test_tabs.menu.actions()[0].trigger()
     assert _visible(page) == ["시편 설계", "3점굽힘", "소형충격", "테이프 정적", "테이프 고속", "테이프 고속 전단", "압축"]
-    assert not page.test_tabs.button.isVisibleTo(page)       # 더 켤 시험이 없으면 버튼도 숨김
+    assert _offers(page) == ["소형충격 빼기", "테이프 정적 빼기", "테이프 고속 빼기", "테이프 고속 전단 빼기", "압축 빼기"]
 
 
 def test_tape_template_opens_with_its_own_tab(tmp_path, make_window):
