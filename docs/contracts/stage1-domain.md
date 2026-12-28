@@ -313,7 +313,7 @@ class GateDecision:
     reasons: tuple[GateReason, ...]; result_hash: str; lock_allowed: bool
 def check_gate(result: StageResult, policy: GatePolicy) -> GateDecision
 ```
-최적 후보의 케이스별 평가로 사유를 모은다. 사유 없음 → `passed`. `NO_VALID_CANDIDATE` → 항상 `stop`. 정책 `stop`이고 사유 있음 → `stop`. 정책 `continue_with_warning`이면 모든 사유 code가 `preapproved_warnings`에 있을 때만 `continue_with_warning`, 아니면 `stop`. `lock_allowed = outcome != "stop"`. `not_evaluated`는 통과로 치지 않는다.
+최적 후보의 케이스별 평가로 사유를 모은다. 사유 없음 → `passed`. `NO_VALID_CANDIDATE` → 항상 `stop`. 정책 `stop`이고 사유 있음 → `stop`. 정책 `continue_with_warning`이면 모든 사유 code가 `preapproved_warnings`(비면 `SHORTFALL_CODES` = `NO_VALID_CANDIDATE`를 뺀 다섯 사유 전부)에 있을 때만 `continue_with_warning`, 아니면 `stop`. (개정 2026-12-28: 내장 게이트 프로필은 모두 빈 목록이라 전에는 '경고만 하고 계속'을 골라도 늘 멈췄다) `lock_allowed = outcome != "stop"`. `not_evaluated`는 통과로 치지 않는다.
 
 ## 2. 다른 단계와 공유하는 DTO
 
@@ -332,7 +332,7 @@ def check_gate(result: StageResult, policy: GatePolicy) -> GateDecision
 | `tests/unit/test_materials_lock.py` | `ParameterSet` 정렬·병합; 정적 해시 결정적; `verify_lock` 값 변경 → `LOCK_MISMATCH`; Stage 2 키 겹침 → `KEY_OVERLAP`; `merge_with_lock` 결과에 lock 값 고정; 게이트 stop이면 `make_lock` 거부 |
 | `tests/unit/test_objectives.py` | 상대오차·verdict 경계(5%, 10%); R² 완전일치 1.0; 겹침 부족 → not_evaluated; 채널 없음 → not_evaluated; 파손 일치/불일치 loss |
 | `tests/unit/test_compare_rank.py` | 일치·역전 1건; `abs(A−B)/max(A,B)=0.03` → tie, 0.031 → 비교 가능; 해석 동률 → tie; 누락 → undetermined; 비교 가능 0 → `not_evaluated` |
-| `tests/unit/test_gate.py` | 통과; stop 정책 실패; 사전 승인 경고만 → `continue_with_warning`; 미승인 사유 섞임 → stop; 유효 후보 없음 → stop; `lock_allowed` |
+| `tests/unit/test_gate.py` | 통과; stop 정책 실패; 사전 승인 경고만 → `continue_with_warning`; 미승인 사유 섞임 → stop; 빈 목록 + `continue_with_warning` → 미달 사유 모두 넘김; 유효 후보 없음 → stop; `lock_allowed` |
 
 ## 4. 완료 기준
 

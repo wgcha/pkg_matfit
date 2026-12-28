@@ -906,10 +906,8 @@ class RecipeCompiler:
                 if len(lower) == len(st.material_keys) else None
             objective = lookup(lambda: self._catalog.objective(st.objective), f"{path}.objective")
             gate = lookup(lambda: self._catalog.gate(st.gate.profile, st.gate.policy), f"{path}.gate")
-            if gate is not None:
+            if gate is not None:     # '경고만 하고 계속'이 넘기는 미달 사유는 `check_gate`가 정한다(실제·가상 데이터 같음)
                 gate = replace(gate, policy=st.gate.policy)
-                if gate.policy == "continue_with_warning" and cases and all(c.case_id in virtual_cases for c in cases):
-                    gate = replace(gate, preapproved_warnings=example_mark.GATE_WARNINGS)
             if mode == "recipe" and objective is not None and judges_failure(objective):
                 breakable = set(materials) - {m for m, md in modes if md in ("elastic", "plastic")}     # 이 모델들은 파손 값을 쓰지 않는다
                 if not raw_names and {f"{m}.{n}" for m in breakable for n in EROSION_PARAMS}.isdisjoint(

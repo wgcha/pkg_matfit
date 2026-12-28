@@ -7,7 +7,6 @@ import numpy as np
 import pytest
 import yaml
 
-from ap_pkg_matfit.application.example_mark import GATE_WARNINGS
 from ap_pkg_matfit.application.project_service import EROSION_PARAMS, dataset_meta_path
 from ap_pkg_matfit.application.recipe_compiler import RecipeCompiler
 from ap_pkg_matfit.domain import units as U
@@ -126,21 +125,23 @@ def test_virtual_data_on_a_real_solver_is_one_warning(proj):
     assert all(c.case_id in warning.message for st in plan.stages for c in st.cases)
 
 
-def test_virtual_data_may_go_on_after_a_failed_gate(proj):
-    """가상 데이터만 맞추는 단계에서는 '경고만 하고 계속'이 합격 기준 미달을 넘긴다. 실제 데이터의 기준(넘길 사유 없음)은 그대로다."""
+def test_warn_and_continue_is_the_same_for_real_and_virtual_data(proj):
+    """'경고만 하고 계속'은 데이터 종류와 상관없이 같은 합격 기준을 쓴다: 계획은 고른 정책만 담고, 넘길 미달 사유는 `check_gate`가
+    정한다(전에는 가상 데이터만 넘기도록 계획에 사유를 채웠고, 실제 데이터는 '경고만 하고 계속'을 골라도 멈췄다)."""
     def passes(d) -> None:  # noqa: ANN001
         d["stages"][0]["gate"]["policy"] = "continue_with_warning"
 
-    def allowed() -> list[tuple[str, ...]]:
-        return [st.gate.preapproved_warnings for st in _compile(proj, passes).stages if st.gate is not None]
-    assert allowed() == [GATE_WARNINGS, ()]                                  # 둘째 단계의 정책은 '멈춤'이다
+    def gates() -> list[tuple[str, tuple[str, ...]]]:
+        return [(st.gate.policy, st.gate.preapproved_warnings) for st in _compile(proj, passes).stages if st.gate is not None]
+    virtual = gates()
+    assert virtual == [("continue_with_warning", ()), ("stop", ())]          # 둘째 단계의 정책은 '멈춤'이다
     root = proj[0].root
     case = _compile(proj).stages[0].cases[0]
     meta = root / dataset_meta_path(case.dataset_id)
     before = meta.read_bytes()
     try:
         meta.write_text(json.dumps({**json.loads(before), "synthetic": False}), encoding="utf-8")
-        assert allowed() == [(), ()]                                         # 실제 데이터가 하나라도 섞이면 넘기지 않는다
+        assert gates() == virtual
     finally:
         meta.write_bytes(before)
 

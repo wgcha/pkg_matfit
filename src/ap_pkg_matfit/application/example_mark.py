@@ -13,10 +13,6 @@ from ap_pkg_matfit.domain.labels import DEMO_TEXT
 
 from .ports import ProjectFiles
 
-# 가상 데이터만 맞추는 단계에서 '기준 미달 시'가 '경고만 하고 계속'이면 넘어가는 미달 사유(풀린 후보가 하나도 없으면 늘 멈춘다). 내장
-# 합격 기준은 실제 데이터의 미달을 넘기지 않지만(`preapproved_warnings`가 비어 있다), 예제는 실제 솔버로 정답을 되찾는다고 볼 수 없어 뒤
-# 단계와 승인까지 써 보려면 넘어갈 수 있어야 한다
-GATE_WARNINGS = ("METRIC_FAIL", "METRIC_NOT_EVALUATED", "R2_BELOW", "R2_NOT_EVALUATED", "FAILURE_MISMATCH")
 CARD_NOTE = "EXAMPLE RUN (VIRTUAL TEST DATA OR MOCK SOLVER) - NOT REAL MATERIAL VALUES"      # 솔버 입력 파일은 영문만
 
 
@@ -45,4 +41,4 @@ def is_example(files: ProjectFiles, plan: Any) -> bool:
         files, dict.fromkeys(r.path for st in plan.stages for r in st.observations))
 
 
-__all__ = ["CARD_NOTE", "DEMO_TEXT", "GATE_WARNINGS", "compile_warning", "is_example", "is_virtual"]
+__all__ = ["CARD_NOTE", "DEMO_TEXT", "compile_warning", "is_example", "is_virtual"]

@@ -1,6 +1,6 @@
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.objectives import (
-    Evaluation, GatePolicy, MetricResult, check_gate,
+    SHORTFALL_CODES, Evaluation, GatePolicy, MetricResult, check_gate,
 )
 from ap_pkg_matfit.domain.results import StageResult
 
@@ -75,3 +75,18 @@ def test_failure_mismatch_and_required_metrics():
 def test_required_metric_absent_is_not_pass():
     d = check_gate(res([ev()]), pol(required_metrics=("stiffness",)))
     assert d.outcome == "stop" and d.reasons[0].code == "METRIC_NOT_EVALUATED"
+
+
+def test_warn_and_continue_without_a_list_passes_every_shortfall():
+    """'경고만 하고 계속'을 고른 단계: 게이트 프로필에 넘길 사유가 따로 없으면(내장 기준 전부) 미달 사유를 모두 넘긴다."""
+    e = Evaluation("c1", (mr(20.0), mr(None, "stiffness")), 0.5, False, "evaluated", 0.1)
+    d = check_gate(res([e, ev(r2=None, case="c2")]),
+                   pol("continue_with_warning", min_r2=0.9, require_failure_match=True))
+    assert {r.code for r in d.reasons} == set(SHORTFALL_CODES)
+    assert d.outcome == "continue_with_warning" and d.lock_allowed
+
+
+def test_warn_and_continue_still_stops_without_a_solved_candidate():
+    d = check_gate(res([], best=None, status="no_valid_candidate"), pol("continue_with_warning"))
+    assert d.outcome == "stop" and not d.lock_allowed and d.reasons[0].code == "NO_VALID_CANDIDATE"
+
