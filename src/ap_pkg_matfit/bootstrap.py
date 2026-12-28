@@ -34,6 +34,7 @@ from ap_pkg_matfit.application.registry import Registry
 from ap_pkg_matfit.application.bend_recipes import BEND_LINK, BendRecipeService
 from ap_pkg_matfit.application.cohesive_check import CohesiveCheckService
 from ap_pkg_matfit.application.compression_recipes import COMPRESSION_LINK, CompressionRecipeService
+from ap_pkg_matfit.application.example_loads import ExampleLoadService
 from ap_pkg_matfit.application.material_card_library import MaterialCardLibrary
 from ap_pkg_matfit.application.recipe_library import RecipeLibraryService
 from ap_pkg_matfit.application.recipe_library_store import LOCK_REL as RECIPE_LIBRARY_LOCK_REL
@@ -85,7 +86,7 @@ from ap_pkg_matfit.infrastructure.solvers.lsdyna.cohesive_check import LsDynaCoh
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import LsDynaRigIO
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import Mat024ErosionEncoder
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.provider import LsDynaProvider
-from ap_pkg_matfit.infrastructure.solvers.mock import MockOptions, MockSolverProvider
+from ap_pkg_matfit.infrastructure.solvers.mock import MockOptions, MockSolverProvider, mock_response, payload_curves
 from ap_pkg_matfit.infrastructure.storage.sqlite_runs import SqliteRunStore
 from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
 from ap_pkg_matfit.plugins.optimizers.adaptive_lhs import AdaptiveLhsFactory
@@ -164,6 +165,7 @@ class App:
     knowledge: KnowledgeService | None = None   # 단계 22 K1: 재료 계열 카탈로그·물리 타당성 판정
     recipe_library: RecipeLibraryService | None = None  # 단계 25: 시험 레시피 전역 라이브러리(같은 루트의 test_recipes/)
     version_guard: ProjectVersionGuard | None = None   # 버전 기록·백업·더 새 버전 프로젝트 저장 막기
+    example_loads: ExampleLoadService | None = None    # 기능을 시험해 볼 예제 하중·예제 시험 데이터(가상 곡선)
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -329,6 +331,9 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     # 시험 레시피 전역 라이브러리(단계 25): 시험기 라이브러리와 같은 루트. 확정 서비스는 links에서 찾는다
     recipe_library = RecipeLibraryService(_recipe_library_store(library_files, ov.lock_label, clock), links, rigs,
                                           projects)
+    # 예제 하중·시험 데이터: 곡선은 시험용 가상 솔버로 계산한다
+    examples = ExampleLoadService(files, registry, catalog, projects, links,
+                                  lambda case, snapshot: payload_curves(mock_response(case, snapshot), synthetic=True))
     approvals = ApprovalService(files, store, registry, catalog, clock)
     encoder = Mat024ErosionEncoder()
     exporter = LsDynaMatExporter(files, lambda ref: registry.get("material", ref),  # type: ignore[arg-type,return-value]
@@ -367,7 +372,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                                     renderer=HtmlReportRenderer(files)),
                run_reader=reader, line_appender=lines, clock=clock,
                agent_journal=AgentJournal(files, lines, clock), project_lock=lock, project_files=files,
-               knowledge=knowledge, recipe_library=recipe_library, version_guard=version_guard)
+               knowledge=knowledge, recipe_library=recipe_library, version_guard=version_guard, example_loads=examples)
 
 
 def backup_settings_on_update() -> Path | None:

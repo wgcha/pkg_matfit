@@ -189,6 +189,7 @@ class MethodFlow:
         self.loads.attach_combo(self.link_kind, self._condition_items, self._condition_packages,
                                 self._default_condition)
         load_tab, self.load_save_btn, self.load_message = load_tab_widgets(self.loads)
+        self.example_btn = self.loads.example_btn        # 저장 줄에 있어 도움말이 이 이름으로 찾는다
         self.add_tab("loads", load_tab)
         self.applies = AppliesTable(noun=n, empty=self.applies_empty)
         self.applies.set_applies = self._set_applies
@@ -206,6 +207,8 @@ class MethodFlow:
         self.loads.edited.connect(self._loads_edited)
         self.loads.cases_changed.connect(lambda _cid="": self._cases_changed(True))
         self.loads.assigned.connect(lambda _cid: self._cases_changed(False))
+        if self._ctx.reload_project is not None:
+            self.loads.materials_filled.connect(self._ctx.reload_project)
         self.load_save_btn.clicked.connect(self.save_loads)
         self.applies.changed.connect(self._applies_saved)
         self.applies.package_selected.connect(self.show_package)

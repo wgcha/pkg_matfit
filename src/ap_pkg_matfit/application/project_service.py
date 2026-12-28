@@ -631,12 +631,13 @@ class ProjectService:
         except MatfitError as e:
             self.last_load_gap = e.message
 
-    def add_example_curves(self, case_id: str, curves: Sequence[CurveSeries]) -> ObservationSet:
-        """템플릿의 예시 곡선(계산으로 만든 것, `synthetic=True`)을 데이터로 등록하고 하중을 맞춘다. 가상 표시가 없는 곡선은
+    def add_example_curves(self, case_id: str, curves: Sequence[CurveSeries],
+                           import_meta: Mapping[str, object] | None = None) -> ObservationSet:
+        """예시 곡선(계산으로 만든 것, `synthetic=True`)을 데이터로 등록하고 하중을 맞춘다. 가상 표시가 없는 곡선은
         받지 않는다: 이 데이터는 실제 솔버 실행 설정이 거절해야 한다."""
         if not curves or not all(c.synthetic for c in curves):
             raise _invalid("예시 곡선에는 가상 데이터 표시(synthetic)가 있어야 합니다", "curves")
-        obs = self._register_dataset(case_id, curves, BandSpec())
+        obs = self._register_dataset(case_id, curves, BandSpec(), import_meta=import_meta)
         self.apply_auto_end_time(case_id)
         return obs
 
@@ -1574,7 +1575,8 @@ class ProjectService:
                      update_end_time: bool = True, append: bool = False) -> ObservationSet:
         """시험 표 파일을 케이스 데이터셋으로 등록한다. append=True면 기존 반복 곡선 뒤에 덧붙인 새 데이터셋을,
         False면 새 파일만으로 된 데이터셋을 만들어 케이스에 연결한다(이전 데이터셋 파일은 지우지 않는다).
-        복제로 다른 케이스의 데이터셋을 공유 중인 케이스는 append여도 새 파일만으로 된 데이터셋을 만든다.
+        복제로 다른 케이스의 데이터셋을 공유 중인 케이스와 예제 데이터(`example_loads`)가 든 케이스는 append여도 새 파일만으로 된
+        데이터셋을 만든다.
         등록한 뒤 하중(종료 시간·속도)을 데이터에 맞추지 못하면 등록은 그대로 끝내고 이유를 `last_load_gap`에 남긴다.
         충격 기록(`TestKind.impact_record`)에서 사용자가 고쳐야 할 것은 `last_data_notes`에 남긴다."""
         self.last_load_gap, self.last_data_notes = "", ()
@@ -1622,13 +1624,15 @@ class ProjectService:
 
     def _appended(self, case_id: str, new: list[CurveSeries], new_refs: list[ArtifactRef],
                   info: dict[str, object]) -> tuple[list[CurveSeries], list[ArtifactRef], dict[str, object]]:
-        """기존 데이터셋 곡선 + 새 곡선(replicate r{n+1}..로 재명명). 데이터셋이 없으면 새 곡선만."""
+        """기존 데이터셋 곡선 + 새 곡선(replicate r{n+1}..로 재명명). 데이터셋이 없거나 예제(가상) 데이터면 새 곡선만."""
         import json
 
         case = self.load().case(case_id)
         if case is None or case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
             return new, new_refs, info
         meta = json.loads(self._files.read_bytes(dataset_meta_path(case.dataset_id)))
+        if (meta.get("import") or {}).get("example") is not None:
+            return new, new_refs, info
         old = list(self.dataset_curves(case_id))
         hashes = list(meta.get("source_hashes", ()))
         if len(hashes) == len(old):          # 밴드 출처 해시는 정렬 집합이라 순서 대응은 필요 없다

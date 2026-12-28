@@ -239,3 +239,25 @@ def test_from_a_blank_project_to_a_finished_run(tmp_path, make_window, pump):
     worker.start()
     assert pump(lambda: not worker.is_alive(), 100)
     assert app.run_service.status(run_id).status == "succeeded"
+
+
+@pytest.mark.parametrize("key", TABS)
+def test_example_loads_lead_to_a_checked_plan(blank, make_window, pump, key):
+    """시험 파일이 없어도: 시험을 더하고 확정한 뒤 [예제 하중 추가], 4번 탭 [+ 단계 추가]와 [저장]이면 검사를 통과한 계획이 된다."""
+    win = make_window(blank)
+    page = win.pages["model"]
+    page.test_tabs.choices[key].click()
+    panel = page.test_panels[key]
+    panel.confirm_btn.click()
+    assert pump(lambda: not panel.task_busy(), 60), panel.message.text()
+    panel.show_tab("loads")
+    panel.loads.example_btn.click()
+    assert blank.project_service.load().cases, panel.load_message.text()
+    stage = _go(win, "stage")
+    stage.add_btn.click()
+    assert stage.model.rows and all(r.cases and r.material_keys for r in stage.model.rows), stage.message.text()
+    stage.profile_combo.setCurrentIndex(stage.profile_combo.findData("mock_test"))        # 가상 데이터는 가상 솔버로만 맞춘다
+    stage.save_btn.click()
+    notes = [stage.issue_table.item(r, 1).text() for r in range(stage.issue_table.rowCount())]
+    assert stage.verdict.text() == "검사 통과", notes
+    assert not [n for n in notes if "점수를 내지 못하고" in n]

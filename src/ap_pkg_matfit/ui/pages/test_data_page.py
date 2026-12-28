@@ -14,11 +14,13 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QModelIndex, QSize, Qt, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout,
-                               QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QSplitter,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
+                               QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QSplitter,
                                QStyleOptionViewItem, QTableWidgetItem, QTabWidget, QWidget)
 
 from ap_pkg_matfit.application.curve_table import TableMapping, monotonic_end_index
+from ap_pkg_matfit.application.example_loads import ExampleInfo, answer_guide, answer_text, filled_text
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import COMPRESSION_TESTS, TAPE_TESTS, is_specimen
 from ap_pkg_matfit.domain.test_kinds import TAPE_SHEAR, TEST_KINDS
 from ap_pkg_matfit.ui import theme
@@ -219,6 +221,7 @@ class TestDataPage(QWidget):
         self._mapping_loading = False
         self.view_mode = "empty"                 # 그래프 상태: registered(등록됨) | preview(미등록 미리보기) | empty
         self._registered: tuple = ()
+        self._example: ExampleInfo | None = None        # 고른 케이스의 데이터가 예제 데이터면 그 정답
 
         # ---- 케이스
         # 케이스(하중 조건) 추가·삭제는 2. 모델 > 시험 탭 > 케이스별 하중에서 한다. 여기는 그 목록에 데이터를 할당한다.
@@ -253,6 +256,10 @@ class TestDataPage(QWidget):
         self.path_edit.setPlaceholderText("시험 CSV/TXT 파일 (CP949·UTF-8, 쉼표·탭·공백 자동 인식)")
         self.browse_btn = QPushButton("찾아보기...")
         self.browse_btn.setToolTip("파일을 여러 개 고르면(동일 조건 반복 시험) 한 번에 등록합니다.")
+        self.example_btn = QPushButton("예제 데이터 넣기")     # 실제 시험 데이터가 없는 케이스에서만 보인다
+        self.example_btn.setToolTip("기능을 시험해 볼 가상 시험 데이터를 이 케이스의 하중(속도·질량)으로 만들어 넣습니다. 실제 시험값이 "
+                                    "아니며, 실제 파일을 등록하면 지워집니다.")
+        self.example_btn.setVisible(False)
         self._sources: list[str] = []           # 등록할 파일(첫 파일로 미리보기)
         self.files_label = QLabel("")
         theme.muted(self.files_label)
@@ -285,6 +292,7 @@ class TestDataPage(QWidget):
         self.message = _WrapLabel()
         theme.muted(self.message)
         self.view_badge = QLabel("")             # 그래프가 등록된 데이터인지 새 파일 미리보기인지
+        theme.set_badge(self.view_badge, "neutral")     # 만들 때 배지로 둬야 처음 보일 때부터 안쪽 여백이 있다
         self.view_badge.setVisible(False)
         self.canvas, self.figure = make_canvas(6, 3.4)
         draw_trim_preview(self.figure, None, None, 0, 0, None)
@@ -306,6 +314,7 @@ class TestDataPage(QWidget):
         frow.setSpacing(6)
         frow.addWidget(self.path_edit, 1)
         frow.addWidget(self.browse_btn)
+        frow.addWidget(self.example_btn)
         dl.addLayout(frow)
         dl.addWidget(self.files_label)
         dl.addWidget(self.sniff_label)
@@ -356,6 +365,7 @@ class TestDataPage(QWidget):
 
         self.browse_btn.clicked.connect(self._browse)
         self.path_edit.editingFinished.connect(self._path_typed)
+        self.example_btn.clicked.connect(lambda: self.fill_example())
         self.import_btn.clicked.connect(lambda: self.import_selected())
         self.replace_btn.clicked.connect(self.replace_selected)
         self.end_spin.valueChanged.connect(lambda _v: self._redraw())
@@ -401,7 +411,9 @@ class TestDataPage(QWidget):
         for r, c in enumerate(cases):
             end_t = dict(c.load).get("end_time")
             owner = self.shared_from(c.case_id)
-            data = f"원본 케이스와 같은 데이터 사용({owner})" if owner else (c.dataset_id or "")[:16] or "없음"
+            example = self.example_info(c.case_id)
+            data = (f"원본 케이스와 같은 데이터 사용({owner})" if owner else "예제" if example is not None
+                    else (c.dataset_id or "")[:16] or "없음")
             status = self._status[c.case_id]
             vals = (c.case_id, _test_short(c.test_id), "피팅" if c.role == "fit" else "검증",
                     data, "" if end_t is None else f"{end_t:.4g}", status_display(status))
@@ -420,6 +432,8 @@ class TestDataPage(QWidget):
                     it.setToolTip(f"{owner}의 시험 데이터({c.dataset_id})를 그대로 씁니다(케이스 복사). 이 케이스에 "
                                   "데이터를 등록하면 원본과 분리된 새 시험 데이터를 만듭니다.")
                     it.setForeground(QColor("#b26a00"))
+                elif col == C_DATA and example is not None:
+                    it.setToolTip(f"예제 데이터(가상 곡선, 실제 시험값 아님)\n{answer_text(example, c.test_id)}")
                 if col == C_RECIPE and needs_confirm(status):
                     it.setForeground(QColor(theme.WARNING))
                 t.setItem(r, col, it)
@@ -533,6 +547,37 @@ class TestDataPage(QWidget):
         except Exception:  # noqa: BLE001 - 표시는 보조
             return None
 
+    def example_info(self, case_id: str) -> ExampleInfo | None:
+        """케이스의 데이터가 [예제 데이터 넣기]·[예제 하중 추가]로 만든 것이면 그 정답, 아니면 None."""
+        service = getattr(self._app, "example_loads", None)
+        try:
+            return service.info(case_id) if service is not None else None
+        except Exception:  # noqa: BLE001 - 표시는 보조
+            return None
+
+    def fill_example(self) -> bool:
+        """[예제 데이터 넣기]: 고른 케이스에 그 하중으로 만든 가상 시험 데이터를 넣는다."""
+        cid = self.case_id()
+        if not cid:
+            return False
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            done = self._app.example_loads.fill(cid)
+        except MatfitError as e:
+            todo = e.code == ErrorCode.INVALID_STATE         # 오류가 아니라 먼저 할 일(시험 레시피 확정)
+            self.message.setText(e.message if todo else describe_error(e))
+            theme.set_tone(self.message, "warning" if todo else "danger")
+            return False
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._drop_file()
+        self.refresh_cases(cid)
+        self.show_registered(cid)
+        if done.materials:
+            self.message.setText(f"{self.message.text()}\n재료 표의 빈칸에 시작값을 넣었습니다: {filled_text(done.materials)}.")
+        self.project_changed.emit()
+        return True
+
     def case_id(self) -> str | None:
         r = self.case_table.currentRow()
         if r < 0 or self.case_table.item(r, 0) is None:
@@ -565,6 +610,7 @@ class TestDataPage(QWidget):
             except Exception:  # noqa: BLE001 - 데이터셋 없음 = 미등록
                 curves = ()
         self._registered = curves
+        self._example = self.example_info(case_id) if case_id and curves else None
         self.view_mode = "registered" if curves else "empty"
         self.end_spin.setEnabled(False)
         self._sync_buttons(False)
@@ -577,7 +623,9 @@ class TestDataPage(QWidget):
 
     def _sync_buttons(self, can_import: bool) -> None:
         """등록된 케이스면 기본 동작이 [이 케이스에 추가], 교체는 [교체...](확인 창)."""
-        has = bool(self._registered)
+        has = bool(self._registered) and self._example is None      # 예제 데이터에는 덧붙이지 않는다(서비스도 같은 규칙)
+        self.example_btn.setVisible(getattr(self._app, "example_loads", None) is not None and self.case_id() is not None
+                                    and (not self._registered or self._example is not None))
         self.import_btn.setText("이 케이스에 추가" if has and can_import else "데이터 등록")
         self.import_btn.setEnabled(can_import)
         self.replace_btn.setVisible(has and can_import)
@@ -746,14 +794,20 @@ class TestDataPage(QWidget):
 
     def _redraw(self) -> None:
         cid = self.case_id() or ""
+        self.message.setToolTip("")
         if self.view_mode != "preview":
             curves = self._registered if self.view_mode == "registered" else ()
             ds = ""
             if curves:
                 case = self._app.project_service.load().case(cid)
                 ds = (case.dataset_id or "")[:16] if case is not None else ""
-                self._set_view_badge(f"등록됨 · {cid} · 곡선 {len(curves)}개 · 시험 데이터 {ds}", "success")
-                self.message.setText("이 케이스에 등록된 데이터입니다. 새 파일을 고르면 미리보기(미등록)로 바뀝니다.")
+                if self._example is not None and case is not None:
+                    self._set_view_badge(f"예제 데이터(가상) · {cid} · 곡선 {len(curves)}개", "info")
+                    self.message.setText(f"실제 시험값이 아닌 가상 곡선입니다. {answer_guide(self._example, case.test_id)}")
+                    self.message.setToolTip(answer_text(self._example, case.test_id))
+                else:
+                    self._set_view_badge(f"등록됨 · {cid} · 곡선 {len(curves)}개 · 시험 데이터 {ds}", "success")
+                    self.message.setText("이 케이스에 등록된 데이터입니다. 새 파일을 고르면 미리보기(미등록)로 바뀝니다.")
                 theme.set_tone(self.message, "")
             else:
                 self._set_view_badge(f"미등록 · {cid}" if cid else "", "neutral")
@@ -799,9 +853,10 @@ class TestDataPage(QWidget):
 
     def import_selected(self, append: bool | None = None) -> None:
         """기본: 등록된 케이스면 기존 곡선에 추가, 아니면 새로 등록. append=False = 교체(확인은 호출자)."""
+        example = self._example is not None          # 예제 데이터는 실제 파일로 바꾼다(섞지 않음, 서비스도 같은 규칙)
         if append is None:
-            append = bool(self._registered)
-        n_old = len(self._registered)
+            append = bool(self._registered) and not example
+        n_old = 0 if example else len(self._registered)
         cid = self.case_id()
         owner = self.shared_from(cid) if cid else None
         if owner:                  # 원본 데이터 공유 중: 덧붙이지 않고 이 케이스용 새 데이터셋(서비스도 같은 규칙)
@@ -829,23 +884,28 @@ class TestDataPage(QWidget):
         ends = f"파일 {len(self._sources)}개(추천 끝점)" if many else f"끝점 {self.end_spin.value()}"
         how = (f"추가(기존 {n_old}개 + 새 {len(self._sources) if many else 1}개)" if append and n_old else
                f"교체(기존 {n_old}개)" if n_old else
-               f"새 시험 데이터로 등록({owner}와 공유하던 데이터에서 분리)" if owner else "등록")
+               f"새 시험 데이터로 등록({owner}와 공유하던 데이터에서 분리)" if owner else
+               "등록(예제 데이터는 뺌)" if example else "등록")
         failed = f" · 파손 관측 {'예' if obs.failure_observed else '아니오'}" if self._failure_shown() else ""
         self.message.setText(f"{how} 완료: {cid} ← 시험 데이터 {obs.dataset_id[:16]} · {ends}{failed}"
                              + ("" if gap or end_t is None else f" · 해석 종료 시간 {end_t:.4g} s")
                              + (" · [산포 분석] 탭에서 대표 커브를 만들 수 있습니다." if many else "")
                              + "".join(f"\n⚠ {n}" for n in notes))
         msg = self.message.text()
-        self.path_edit.clear()                   # 등록한 파일은 내려놓는다(다른 케이스 클릭 때 다시 겹치지 않게)
-        self._set_files([])
-        self._shown_path = ""
-        self.preview = None
+        self._drop_file()                        # 등록한 파일은 내려놓는다(다른 케이스 클릭 때 다시 겹치지 않게)
         self.refresh_cases(cid)
         self.show_registered(cid)
         self._load_gap = (cid, msg) if gap else None
         self.message.setText(f"{msg}\n⚠ 하중은 아직 데이터에 맞추지 못해 예전 값 그대로입니다: {gap}" if gap else msg)
         theme.set_tone(self.message, "warning" if gap or notes else "success")
         self.project_changed.emit()
+
+    def _drop_file(self) -> None:
+        """고른 파일과 그 미리보기를 내려놓는다."""
+        self.path_edit.clear()
+        self._set_files([])
+        self._shown_path = ""
+        self.preview = None
 
 
 __all__ = ["TestDataPage", "draw_registered", "draw_trim_preview"]
