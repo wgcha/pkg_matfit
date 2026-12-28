@@ -10,6 +10,7 @@ from typing import Any
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from ap_pkg_matfit.application.dupont_layout import SHEAR
+from ap_pkg_matfit.application.first_specimens import SHEAR_FRAME
 from ap_pkg_matfit.domain.dupont_shear_geometry import MAKE_FRAME, MIN_RISE_MM, suits
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages import tape_impact_panel as normal
@@ -26,8 +27,6 @@ FIXES: Mapping[str, tuple[str | None, str | None, str]] = {
     "penetration": ("jig", "supports.span_mm", "부품이 겹친 채 시작합니다 — 받침 중심 간격과 팁 지름, 위치를 확인하세요."),
 }
 DESIGN_HINT = f"창판이 지그 위로 {MIN_RISE_MM:g} mm 이상 나오는 전단용 시편이 없습니다. {MAKE_FRAME}"
-# 시편 설계에 새로 여는 전단용 시편: (ID, 처음 치수). 나머지는 새 듀폰 프레임과 같다
-NEW_SPECIMEN = ("dupont_shear", {"tape_a_mm": 23.0, "tape_b_mm": 23.0, "panel_shift_b_mm": 5.0})
 # 팁이 지그나 받침을 먼저 때린다는 글의 칸
 RISE_PATHS = (".frame.panel_shift_b_mm", ".spec.specimen_offset_b_mm", ".spec.supports.span_mm", ".spec.supports.thickness_mm")
 
@@ -58,7 +57,7 @@ class TapeShearPanel(TapeImpactPanel):
 
     def new_specimen(self) -> tuple[str, Mapping[str, float]] | None:
         """시편 설계 탭으로 갈 때 새로 만들 시편. 쓸 시편이 있으면 None(그 시편을 연다)."""
-        return None if self.usable_packages() else NEW_SPECIMEN
+        return None if self.usable_packages() else SHEAR_FRAME
 
     def refresh_steps(self) -> None:
         """쓸 시편이 없거나 팁이 지그를 먼저 때릴 배치면 확정하기 전에 안내 띠로 알린다."""
