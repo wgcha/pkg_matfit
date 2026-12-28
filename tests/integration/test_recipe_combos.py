@@ -83,9 +83,9 @@ def _add(app, case: CaseSpec) -> None:  # noqa: ANN001
 
 
 def _dataset(app, case_id: str) -> None:  # noqa: ANN001
-    """반복 2개(같은 합성 F–δ) 데이터셋: 레시피(recipe) 모드 컴파일의 관측 검사를 통과시킨다."""
+    """반복 2개(같은 합성 F–δ, 끝에서 파손) 데이터셋: 레시피(recipe) 모드 컴파일의 관측 검사를 통과시킨다."""
     i = np.arange(21, dtype=np.float64)
-    curves = [CurveSeries(i * 0.0625, i * 2.5, AxisKind.DISPLACEMENT, AxisKind.FORCE, "mm", "N", source_sha256=None,
+    curves = [CurveSeries(i * 0.0625, np.where(i < 20, i * 2.5, 0.0), AxisKind.DISPLACEMENT, AxisKind.FORCE, "mm", "N", source_sha256=None,
                           synthetic=True, label=f"r{k:02d}") for k in (1, 2)]
     app.project_service._register_dataset(case_id, curves, BandSpec())  # noqa: SLF001 - 시험 보조
 
