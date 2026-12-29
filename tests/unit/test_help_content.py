@@ -100,9 +100,21 @@ def test_guide_links_use_page_keys():
     guide = hc._read("guide.yaml")
     steps = guide["steps"] + guide["more"]
     assert {s["tab"] for s in steps} <= keys
-    html = hc.guide_html()
-    assert all(f'href="tab:{s["tab"]}"' in html and s["title"] in html for s in steps)
-    assert all(hc._p(q) in html and hc._p(a) in html for s in guide["more"] for row in s["notes"] for q, a in row.items())
+    topics = {t.key: t for t in hc.guide_topics()}
+    assert len(topics) == len(hc.guide_topics()) == len(steps) + 2            # 한눈에 보기·막혔을 때
+    for s in steps:
+        html = topics[s.get("key", s["tab"])].html
+        assert f'href="tab:{s["tab"]}"' in html and s["title"] in html and all(hc._p(t) in html for t in s["do"])
+        assert all(hc._p(q) in html and hc._p(a) in html for row in s.get("notes", ()) for q, a in row.items())
+    assert all(hc._p(q) in topics["faq"].html for row in guide["faq"] for q in row)
+    assert all(f'href="topic:{s["tab"]}"' in topics["start"].html for s in guide["steps"])
+
+
+def test_guide_topics_are_grouped_and_do_not_point_above_or_below():
+    """같은 묶음은 목록에서 이어져 있고, 주제가 따로 보이므로 다른 주제를 '위'·'아래'로 가리키지 않는다."""
+    groups = [t.group for t in hc.guide_topics()]
+    assert [g for i, g in enumerate(groups) if i == 0 or groups[i - 1] != g] == [hc.BASIC, "시험별 안내", hc.OTHER]
+    assert not [t.key for t in hc.guide_topics() for w in ("위와 같", "(위의", "(아래의") if w in t.html]
 
 
 def test_bubble_escapes_and_marks_example():

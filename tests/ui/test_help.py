@@ -181,6 +181,23 @@ def test_search_and_open_tab_link(window, qapp):
     assert window.tabs.currentWidget() is window.pages["report"]
 
 
+def test_guide_shows_one_topic_from_the_list(window, qapp):
+    """왼쪽 목록에서 고른 주제만 보인다. 묶음 제목은 고를 수 없고, '한눈에 보기'의 단계를 누르면 그 주제로 간다."""
+    from PySide6.QtCore import QUrl
+
+    window.show_help(GUIDE)
+    hw, nav = window.help_window, window.help_window.topic_list
+    rows = {nav.item(r).data(Qt.UserRole): r for r in range(nav.count()) if nav.item(r).data(Qt.UserRole)}
+    assert nav.currentItem().text() == "한눈에 보기" and "[환경 점검]을 눌러" not in hw.guide.toPlainText()
+    heads = [nav.item(r) for r in range(nav.count()) if r not in rows.values()]
+    assert len(heads) == 3 and not any(h.flags() & Qt.ItemIsSelectable for h in heads)
+    nav.setCurrentRow(rows["new_rig"])
+    text = hw.guide.toPlainText()
+    assert "새 시험기 ID" in text and "막혔을 때" not in text and "압축 시편" not in text
+    hw.guide.anchorClicked.emit(QUrl("topic:env"))
+    assert nav.currentRow() == rows["env"] and "[환경 점검]을 눌러" in hw.guide.toPlainText()
+
+
 def test_help_window_closes_with_main_window(window, qapp):
     window.show_help()
     hw = window.help_window
