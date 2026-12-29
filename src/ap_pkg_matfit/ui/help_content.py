@@ -56,6 +56,17 @@ class Release:
     changes: tuple[tuple[str, str], ...]  # (종류: 추가·개선·수정, 글)
 
 
+@dataclass(frozen=True, slots=True)
+class GuideTopic:
+    key: str                              # 단계 = MainWindow.pages 키, 그 밖 = guide.yaml `more`의 key·"start"·"faq"
+    label: str                            # 왼쪽 목록 글
+    group: str                            # 왼쪽 목록 묶음 제목
+    html: str
+
+
+BASIC, OTHER = "기본 순서", "그 밖에"        # `more`의 group은 guide.yaml에 적는다
+
+
 def caption(text: str) -> str:
     """머리글·탭 글자 비교용: 줄바꿈·단위([mm])·개수((3))를 뺀다."""
     return re.sub(r"\s*\(\d+\)$", "", _UNIT.sub("", text.replace("\n", " "))).strip()
@@ -183,34 +194,53 @@ def search_html(query: str) -> str:
     return "".join(parts) or f'<p style="color:{MUTED};">\'{escape(query)}\'에 맞는 기능 설명이 없습니다.</p>'
 
 
-def guide_html() -> str:
-    """간단 사용 가이드: 순서 띠 → 단계(할 일·결과·[이 탭 열기]) → 시험 종류별로 다른 점(`more`) → 막혔을 때."""
-    g = _read("guide.yaml")
+def _open_tab(tab: str) -> str:
+    return (f' &nbsp;<a href="tab:{escape(tab)}" style="font-size:small; font-weight:normal; color:{ACCENT};">'
+            "이 탭 열기</a>")
+
+
+def _todo(rows: Iterable[str]) -> str:
+    return "<ol>" + "".join(f'<li style="margin-bottom:5px;">{_p(t)}</li>' for t in rows) + "</ol>"
+
+
+def _answers(rows: Iterable[Mapping[str, str]], width: int) -> str:
+    return '<table width="100%" cellspacing="0" cellpadding="7">' + "".join(
+        f'<tr><td width="{width}%" valign="top" style="border-top:1px solid {LINE};"><b>{_p(q)}</b></td>'
+        f'<td valign="top" style="border-top:1px solid {LINE};">{_p(a)}</td></tr>'
+        for x in rows for q, a in x.items()) + "</table>"
+
+
+def _overview(g: Mapping[str, Any]) -> str:
+    """'한눈에 보기': 소개 → 순서 띠 → 단계마다 하는 일과 끝난 모습. 띠와 표에서 그 단계 주제로 간다(`topic:<key>`)."""
+    def go(s: Mapping[str, Any], text: str) -> str:
+        return f'<a href="topic:{escape(s["tab"])}" style="color:{ACCENT}; text-decoration:none;">{text}</a>'
+    steps = list(enumerate(g["steps"], start=1))
     arrow = f'<td width="3%" align="center" valign="middle" style="color:{MUTED};">→</td>'
     flow = arrow.join(f'<td width="14%" align="center" bgcolor="{SOFT}" style="padding:7px 4px;">'
-                      f'<b style="color:{ACCENT};">{k}</b><br>{escape(s["short"])}</td>'
-                      for k, s in enumerate(g["steps"], start=1))
-    out = [f'<h2 style="color:{INK};">{escape(g["title"])}</h2><p>{_p(g["intro"])}</p>',
-           f'<table width="100%" cellspacing="0" cellpadding="2"><tr>{flow}</tr></table>']
+                      + go(s, f'<b>{k}</b><br>{escape(s["short"])}') + "</td>" for k, s in steps)
+    rows = "".join(f'<tr><td width="42%" valign="top" style="border-top:1px solid {LINE};"><b>'
+                   + go(s, f'{k}. {escape(s["title"])}') + "</b></td>"
+                   f'<td valign="top" style="border-top:1px solid {LINE};">{_p(s["done"])}</td></tr>' for k, s in steps)
+    return (f'<h2 style="color:{INK};">{escape(g["title"])}</h2><p style="margin-bottom:14px;">{_p(g["intro"])}</p>'
+            f'<table width="100%" cellspacing="0" cellpadding="2"><tr>{flow}</tr></table><p></p>'
+            f'<table width="100%" cellspacing="0" cellpadding="7"><tr><td style="color:{MUTED};">할 일</td>'
+            f'<td style="color:{MUTED};">여기까지 되면 다음으로</td></tr>{rows}</table>')
 
-    def todo(s: dict[str, Any]) -> str:
-        return "<ol>" + "".join(f"<li>{_p(t)}</li>" for t in s["do"]) + "</ol>"
 
-    def link(s: dict[str, Any]) -> str:
-        return (f' &nbsp;<a href="tab:{escape(s["tab"])}" style="font-size:small; font-weight:normal; color:{ACCENT};">'
-                "이 탭 열기</a></h3>")
-
-    def answers(rows: list[dict[str, str]], width: int) -> str:
-        return '<table width="100%" cellspacing="0" cellpadding="7">' + "".join(
-            f'<tr><td width="{width}%" valign="top" style="border-top:1px solid {LINE};"><b>{_p(q)}</b></td>'
-            f'<td valign="top" style="border-top:1px solid {LINE};">{_p(a)}</td></tr>'
-            for x in rows for q, a in x.items()) + "</table>"
-    for k, s in enumerate(g["steps"], start=1):
-        out.append(f'<h3 style="margin-top:20px;"><span style="color:{ACCENT};">{k}.</span> {escape(s["title"])}{link(s)}'
-                   f'{todo(s)}<p style="color:{MUTED};"><b>여기까지 되면</b>&nbsp; {_p(s["done"])}</p>')
-    head = f'<h3 style="color:{ACCENT}; margin-top:22px;">'
-    out += [f'{head}{escape(s["title"])}{link(s)}<p>{_p(s["text"])}</p>{todo(s)}{answers(s["notes"], 20)}' for s in g["more"]]
-    return "".join([*out, f"{head}막혔을 때</h3>", answers(g["faq"], 34)])
+@lru_cache(maxsize=1)
+def guide_topics() -> tuple[GuideTopic, ...]:
+    """간단 사용 가이드의 주제(왼쪽 목록 순서): 한눈에 보기·단계 1~6 → 시험별 안내와 그 밖(`more`) → 막혔을 때."""
+    g = _read("guide.yaml")
+    head = f'<h2 style="color:{INK};">'
+    out = [GuideTopic("start", "한눈에 보기", BASIC, _overview(g))]
+    out += [GuideTopic(s["tab"], f'{k}. {s["short"]}', BASIC,
+                       f'{head}<span style="color:{ACCENT};">{k}.</span> {escape(s["title"])}{_open_tab(s["tab"])}</h2>'
+                       f'{_todo(s["do"])}<p style="color:{MUTED};"><b>여기까지 되면</b>&nbsp; {_p(s["done"])}</p>')
+            for k, s in enumerate(g["steps"], start=1)]
+    out += [GuideTopic(s["key"], s["short"], s["group"],
+                       f'{head}{escape(s["title"])}{_open_tab(s["tab"])}</h2><p>{_p(s["text"])}</p>{_todo(s["do"])}'
+                       f'{_answers(s["notes"], 24)}') for s in g["more"]]
+    return (*out, GuideTopic("faq", "막혔을 때", OTHER, f'{head}막혔을 때</h2>{_answers(g["faq"], 36)}'))
 
 
 def changelog_html() -> str:
@@ -224,5 +254,5 @@ def changelog_html() -> str:
     return "".join(out)
 
 
-__all__ = ["HelpGroup", "HelpItem", "HelpTab", "Release", "all_items", "bubble_html", "caption", "changelog_html",
-           "feature_tabs", "features_html", "guide_html", "items_by_id", "last_update", "releases", "search_html"]
+__all__ = ["GuideTopic", "HelpGroup", "HelpItem", "HelpTab", "Release", "all_items", "bubble_html", "caption", "changelog_html",
+           "feature_tabs", "features_html", "guide_topics", "items_by_id", "last_update", "releases", "search_html"]
