@@ -1252,11 +1252,11 @@ tabs:
       ex: 시험기 파일을 받기 전에 조건을 먼저 만들어 볼 때
     - id: [ChitPanel.import_btn, RigBox.import_btn]
       title: 시험기 .k 라이브러리에 등록
-      text: 시험기 모델 파일을 이 PC의 라이브러리에 넣고 바로 씁니다.
+      text: 시험기 모델 파일을 이 PC의 라이브러리에 넣고 이 칸에서 고릅니다. 이미 만든 시험 레시피의 시험기는 바뀌지 않으니, 등록한 뒤 [새로 만들기]로 새 시험 레시피를 만드세요. 파일 준비와 순서는 [도움말]의 간단 사용 가이드 › '새 시험기 등록하기'에 있습니다.
       ex: 한 번 등록하면 다른 프로젝트에서도 고를 수 있습니다.
     - id: [ChitPanel.rig_id_edit, RigBox.rig_id_edit]
       title: 새 시험기 ID
-      text: 등록할 시험기의 이름입니다. 비우면 파일 이름을 씁니다.
+      text: 등록할 시험기의 이름입니다. 영문 소문자와 숫자, _, -로 적고, 비우면 파일 이름을 씁니다. 이미 있거나 뺀 적이 있는 이름은 쓸 수 없습니다.
       ex: drop_rig_v2
     - id: [ChitPanel.part_table, RigBox.part_table]
       title: 시험기 파트 표
