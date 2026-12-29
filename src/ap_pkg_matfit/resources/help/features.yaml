@@ -1363,6 +1363,18 @@ tabs:
       title: 홈 폭 a
       text: 받침판 홈의 폭입니다. 패키지보다 넓어야 합니다.
       ex: 30 mm
+    - id: [ChitPanel.spins.supports.e_mpa, ChitPanel.spins.plate.e_mpa]
+      title: 받침 탄성계수 E
+      text: "PCB를 받치는 지그(굽힘은 양쪽 지지대, 압축은 받침판)의 강성입니다. 처음 값은 시험기 파일의 재료 카드(*MAT_ELASTIC)이고, 카드가 없으면 알루미늄입니다."
+      ex: 알루미늄 70000 MPa, 강철 약 200000 MPa
+    - id: [ChitPanel.spins.supports.nu, ChitPanel.spins.plate.nu]
+      title: 받침 포아송비 ν
+      text: 지지대·받침판 재료의 포아송비입니다.
+      ex: "알루미늄 0.33, 강철 0.3"
+    - id: [ChitPanel.spins.supports.rho, ChitPanel.spins.plate.rho]
+      title: 받침 밀도 ρ
+      text: 지지대·받침판 재료의 밀도입니다. 단위는 g/cm³입니다.
+      ex: "알루미늄 2.7, 강철 7.85"
     - id: [ChitPanel.spins.placement.offset_a_mm, ChitPanel.spins.placement.offset_b_mm]
       title: 패키지 위치
       text: 패키지를 장착 중심에서 옮긴 거리입니다.

@@ -177,7 +177,6 @@ def _chit_labels() -> dict[str, ValueLabel]:
     out = {f"rig.{k}": v for k, v in RIG_LABELS.items()}
     out |= {f"{c}.load_type": ValueLabel("하중 조건", choices=chit_model.LOAD_LABELS),
             f"{c}.side": ValueLabel("방향", choices=chit_model.SIDE_LABELS)}
-    moved = {"pcb.e_mpa": "pcb.material.e_mpa", "pcb.nu": "pcb.material.nu", "pcb.rho": "pcb.material.rho"}
     for key, f in chit_model.FIELDS.items():
         if key in chit_model.FRICTION_KEYS:
             continue
@@ -185,14 +184,10 @@ def _chit_labels() -> dict[str, ValueLabel]:
         unit = " [mm]" if key.endswith("_mm") and "[" not in name else ""
         # 표에서는 값만 보이므로 입력 칸 안내("(0=끔)")를 값 글로 옮긴다
         bare = re.sub(r" \(0=[^)]*\)", "", name) + unit
-        scale = chit_model.RHO_SCALE if key == "pcb.rho" else 1.0
         off = re.search(r"\(0=([^)]*)\)", f.label)
-        out[f"{c}.{moved.get(key, key)}"] = ValueLabel(bare, scale, {0: off[1]} if off else {},
-                                                       off[1] if off else NO_VALUE)
-    for group, title in (("supports", "지그 지지 L/R"), ("plate", "받침판")):
-        out |= {f"{c}.{group}": ValueLabel(title), f"{c}.{group}.material.e_mpa": ValueLabel(f"{title} E [MPa]"),
-                f"{c}.{group}.material.nu": ValueLabel(f"{title} ν"),
-                f"{c}.{group}.material.rho": ValueLabel(f"{title} ρ [g/cm³]", chit_model.RHO_SCALE)}
+        out[chit_model.value_path(key)] = ValueLabel(bare, chit_model.value_scale(key), {0: off[1]} if off else {},
+                                                     off[1] if off else NO_VALUE)
+    out |= {f"{c}.supports": ValueLabel("지그 지지 L/R"), f"{c}.plate": ValueLabel("받침판")}
     for (_k, label, none), key in zip(_FRICTION, chit_model.FRICTION_KEYS):
         out[f"{c}.{key}"] = ValueLabel(label, none=none)
     out |= {

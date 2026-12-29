@@ -150,16 +150,25 @@ class Field:
     integer: bool = False
 
 
+# 탄성 재료 값(E·ν·ρ)을 칸으로 두는 묶음: 지그 지지·받침판·PCB(`ElasticSpec`)
+ELASTIC_GROUPS = ("supports", "plate", "pcb")
+_ELASTIC_NAMES = ("e_mpa", "nu", "rho")
+
+
 def value_path(key: str) -> str:
     """폼 칸 키 → 방법 값의 경로(`application.method_fields`)."""
     group, _, name = key.partition(".")
-    return f"chit.pcb.material.{name}" if group == "pcb" and name in ("e_mpa", "nu", "rho") else f"chit.{key}"
+    return f"chit.{group}.material.{name}" if group in ELASTIC_GROUPS and name in _ELASTIC_NAMES else f"chit.{key}"
+
+
+def value_scale(key: str) -> float:
+    """저장 단위 → 화면 단위 배율(밀도만 t/mm³ → g/cm³)."""
+    return RHO_SCALE if key.endswith(".rho") else 1.0
 
 
 def _f(key: str, label: str, decimals: int = 3, integer: bool = False) -> Field:
     """숫자 칸. 범위는 도구와 같은 `METHOD_RULES`의 값을 화면 단위로."""
-    scale = RHO_SCALE if key == "pcb.rho" else 1.0
-    lo, hi = (round(v * scale, 6) for v in METHOD_RULES[RIG_LINK_KIND].limits[value_path(key)])
+    lo, hi = (round(v * value_scale(key), 6) for v in METHOD_RULES[RIG_LINK_KIND].limits[value_path(key)])
     return Field(key, label, lo, hi, decimals, integer)
 
 
@@ -168,11 +177,13 @@ GROUPS: tuple[tuple[str, str, tuple[Field, ...]], ...] = (
     ("supports", "지그 지지 L/R [mm]", (
         _f("supports.thickness_mm", "두께"), _f("supports.width_mm", "폭 a"),
         _f("supports.length_mm", "길이 b"), _f("supports.span_mm", "간격(중심)"),
-        _f("supports.offset_a_mm", "오프셋 a"), _f("supports.offset_b_mm", "오프셋 b"))),
+        _f("supports.offset_a_mm", "오프셋 a"), _f("supports.offset_b_mm", "오프셋 b"),
+        _f("supports.e_mpa", "E [MPa]", 0), _f("supports.nu", "ν"), _f("supports.rho", "ρ [g/cm³]"))),
     ("plate", "받침판 [mm]", (
         _f("plate.thickness_mm", "두께"), _f("plate.size_a_mm", "크기 a"),
         _f("plate.size_b_mm", "크기 b"), _f("plate.offset_a_mm", "오프셋 a"),
-        _f("plate.offset_b_mm", "오프셋 b"), _f("plate.groove_width_mm", "홈 폭 a"))),
+        _f("plate.offset_b_mm", "오프셋 b"), _f("plate.groove_width_mm", "홈 폭 a"),
+        _f("plate.e_mpa", "E [MPa]", 0), _f("plate.nu", "ν"), _f("plate.rho", "ρ [g/cm³]"))),
     ("pcb", "PCB [mm]", (
         _f("pcb.thickness_mm", "두께"), _f("pcb.size_a_mm", "크기 a"), _f("pcb.size_b_mm", "크기 b"),
         _f("pcb.offset_a_mm", "오프셋 a"), _f("pcb.offset_b_mm", "오프셋 b"),
@@ -233,9 +244,8 @@ def to_values(draft: RigRecipeDraft) -> dict[str, Any]:
         v[f"plate.{k}"] = float(getattr(p, k))
     for k in ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm"):
         v[f"pcb.{k}"] = float(getattr(c.pcb, k))
-    v["pcb.e_mpa"] = float(c.pcb.material.e_mpa)
-    v["pcb.nu"] = float(c.pcb.material.nu)
-    v["pcb.rho"] = float(c.pcb.material.rho) * RHO_SCALE
+    for group, m in (("supports", s.material), ("plate", p.material), ("pcb", c.pcb.material)):
+        v |= {f"{group}.e_mpa": float(m.e_mpa), f"{group}.nu": float(m.nu), f"{group}.rho": float(m.rho) * RHO_SCALE}
     v["placement.offset_a_mm"] = float(c.placement.offset_a_mm)
     v["placement.offset_b_mm"] = float(c.placement.offset_b_mm)
     for k in ("diameter_mm", "length_mm", "initial_gap_mm", "offset_a_mm", "offset_b_mm"):
@@ -283,16 +293,18 @@ def apply_values(draft: RigRecipeDraft, values: Mapping[str, Any]) -> RigRecipeD
     def pk(obj: Any, group: str, names: Sequence[str]) -> dict[str, Any]:
         return {n: _pick(values, old, f"{group}.{n}", getattr(obj, n)) for n in names}
 
-    supports = replace(s, **pk(s, "supports", ("thickness_mm", "width_mm", "length_mm", "span_mm",
-                                              "offset_a_mm", "offset_b_mm")))
-    plate = replace(p, pocket=bool(values.get("plate.pocket", p.pocket)),
+    def elastic(m: ElasticSpec, group: str) -> ElasticSpec:
+        rho = _pick(values, old, f"{group}.rho", m.rho * RHO_SCALE)
+        return ElasticSpec(_pick(values, old, f"{group}.e_mpa", m.e_mpa), _pick(values, old, f"{group}.nu", m.nu),
+                           m.rho if rho == m.rho * RHO_SCALE else float(rho) / RHO_SCALE)
+
+    supports = replace(s, material=elastic(s.material, "supports"),
+                       **pk(s, "supports", ("thickness_mm", "width_mm", "length_mm", "span_mm", "offset_a_mm",
+                                            "offset_b_mm")))
+    plate = replace(p, material=elastic(p.material, "plate"), pocket=bool(values.get("plate.pocket", p.pocket)),
                     **pk(p, "plate", ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm",
                                       "groove_width_mm")))
-    pm = c.pcb.material
-    rho = _pick(values, old, "pcb.rho", pm.rho * RHO_SCALE)
-    mat = ElasticSpec(_pick(values, old, "pcb.e_mpa", pm.e_mpa), _pick(values, old, "pcb.nu", pm.nu),
-                      pm.rho if rho == pm.rho * RHO_SCALE else float(rho) / RHO_SCALE)
-    pcb = replace(c.pcb, material=mat if mat != pm else pm,
+    pcb = replace(c.pcb, material=elastic(c.pcb.material, "pcb"),
                   **pk(c.pcb, "pcb", ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm")))
     rot = int(values.get("placement.rotation_deg", c.placement.rotation_deg))
     placement = replace(c.placement, rotation_deg=90 if rot == 90 else 0,  # type: ignore[arg-type]
@@ -350,13 +362,14 @@ def check_values(values: Mapping[str, Any]) -> list[tuple[str, str]]:
             "mesh.fixture_size_mm", "mesh.pcb_size_mm", "mesh.pkg_size_mm", "mesh.pkg_max_size_n_mm",
             "mesh.tip_axial_size_mm", "pcb.e_mpa", "pcb.rho"]
     if load == "bending":
-        need += ["supports.thickness_mm", "supports.width_mm", "supports.length_mm", "supports.span_mm"]
+        need += ["supports.thickness_mm", "supports.width_mm", "supports.length_mm", "supports.span_mm",
+                 "supports.e_mpa", "supports.rho"]
     else:
-        need += ["plate.thickness_mm", "plate.size_a_mm", "plate.size_b_mm"]
+        need += ["plate.thickness_mm", "plate.size_a_mm", "plate.size_b_mm", "plate.e_mpa", "plate.rho"]
     for k in need:
         v = values.get(k)
         if v is None or not math.isfinite(float(v)) or float(v) <= 0:
-            out.append((k, f"{FIELDS[k].label}은(는) 0보다 커야 합니다"))
+            out.append((k, f"{field_label(k)}은(는) 0보다 커야 합니다"))
     if load == "bending":
         if float(values.get("supports.span_mm", 0)) <= float(values.get("supports.width_mm", 0)):
             out.append(("supports.span_mm", "지지 간격은 지지 폭보다 커야 합니다(두 지지가 겹침)"))

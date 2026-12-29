@@ -98,3 +98,17 @@ def test_chit_diagram_explains_position_fields(make_window):
     assert "후면 굽힘" in chit.diagram.view_titles()[1]
     chit.diagram.grab()
 
+
+@pytest.mark.parametrize("load,groups", [("compression", ("plate", "pcb")), ("bending", ("supports", "pcb"))])
+def test_chit_diagram_explains_material_fields(qapp, load, groups):
+    """지그·PCB의 E·ν·ρ 칸: 설명 줄이 있고, 누르면 그 부품이 강조돼 그림이 달라진다."""
+    d = ChitDiagram()
+    d.resize(640, 280)
+    d.set_mode(load, False)
+    d.set_focus_key("")
+    plain = d.grab().toImage()
+    for group in groups:
+        for name in ("e_mpa", "nu", "rho"):
+            d.set_values({f"{group}.{name}": 0.3})
+            d.set_focus_key(f"{group}.{name}")
+            assert "재료의" in d.describe(f"{group}.{name}") and d.grab().toImage() != plain

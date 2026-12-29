@@ -400,6 +400,40 @@ def test_friction_edit_needs_reconfirm_only_for_that_method(qapp, tmp_path, pump
         p.close()
 
 
+def test_plate_material_fields_reach_the_confirmed_deck(qapp, tmp_path, pump):
+    """받침판 E·ν·ρ 칸: 고치면 재확정이 필요하고, 확정하면 모델 파일의 받침판 재료 카드가 그 값이다. 지지는 굽힘에서만 보인다."""
+    app, p = _combo_panel(tmp_path)
+    _confirm(app)
+    p.reload_project()
+    combo = f"{CHIT_METHOD_ID}--pkg_a"
+    try:
+        p.show_tab("jig")
+        keys = [f"plate.{k}" for k in ("e_mpa", "nu", "rho")]
+        assert [p.spins[k].value() for k in keys] == [70000.0, 0.33, 2.7]           # 처음 값(시험기에 재료 카드 없음)
+        assert all(p.spins[k].isVisible() for k in keys) and not p.spins["supports.e_mpa"].isVisible()
+        assert p.state_badge.text() == "확정됨 · 2/2"
+        for key, text in zip(keys, ("200000", "0.3", "7.85")):
+            _spin(p.spins[key], text)
+        assert p.state_badge.text() == "미저장"
+        _press(p.generate_btn)                                      # 미리보기가 저장한다 → 다시 확정 필요
+        _idle(p, pump)
+        assert p.state_badge.text() == "다시 확정 필요", p.message.text()
+        _press(p.confirm_btn)
+        _idle(p, pump)
+        assert p.state_badge.text() == "확정됨 · 2/2", p.message.text()
+        cards = set()
+        for f in (f for f in tmp_path.rglob("model.k") if combo in f.parts):        # 앞 확정본과 새 확정본
+            lines = f.read_text(encoding="utf-8").splitlines()
+            row = lines[lines.index("matfit_bending_jig", lines.index("*MAT_ELASTIC_TITLE")) + 2]
+            cards.add(tuple(float(row[k:k + 10]) for k in (10, 20, 30)))
+        assert cards == {(2.7e-9, 70000.0, 0.33), (7.85e-9, 200000.0, 0.3)}
+        p.set_load("bending", "front")
+        assert p.spins["supports.e_mpa"].isVisible() and not p.spins["plate.e_mpa"].isVisible()
+    finally:
+        p.wait()
+        p.close()
+
+
 # ---------------------------------------------------------------- 적용 PKG: Space 체크, 케이스 있는 PKG 빼기 거절
 
 def test_applies_space_toggles_and_refuses_pkg_with_cases(qapp, tmp_path):

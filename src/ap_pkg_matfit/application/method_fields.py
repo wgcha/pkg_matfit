@@ -178,9 +178,9 @@ def _rig_limits() -> dict[str, tuple[float, float]]:
               "pcb": ("thickness_mm", "size_a_mm", "size_b_mm"), "placement": (), "tip": ("diameter_mm", "length_mm")}
     out = {f"chit.{g}.{k}": size for g, names in blocks.items() for k in names}
     out |= {f"chit.{g}.offset_{ab}_mm": offset for g in blocks for ab in "ab"}
-    out |= {"chit.pcb.material.e_mpa": (0.0, 1.0e7), "chit.pcb.material.nu": (0.0, 0.499),
-            "chit.pcb.material.rho": (0.0, 1.0e-7), "chit.tip.cap_radius_mm": _TIP_CAP_LIMITS,
-            "chit.tip.initial_gap_mm": (0.0, 100.0)}
+    out |= {f"chit.{g}.material.{k}": lim for g in ("supports", "plate", "pcb")
+            for k, lim in (("e_mpa", (0.0, 1.0e7)), ("nu", (0.0, 0.499)), ("rho", (0.0, 1.0e-7)))}
+    out |= {"chit.tip.cap_radius_mm": _TIP_CAP_LIMITS, "chit.tip.initial_gap_mm": (0.0, 100.0)}
     out |= {f"chit.mesh.{k}": mesh for k in ("fixture_size_mm", "pcb_size_mm", "pkg_size_mm", "tip_axial_size_mm",
                                              "tip_cap_size_mm", "tip_front_size_mm")}
     out |= {"chit.mesh.pkg_max_size_n_mm": (0.0, 10.0), "chit.mesh.tip_cap_angle_deg": _TIP_ANGLE_LIMITS,

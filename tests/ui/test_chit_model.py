@@ -1,6 +1,8 @@
 """CHIT 화면 보조(Qt 없음): 폼 값 ↔ 초안 왕복과 표시용 배열."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -48,6 +50,30 @@ def test_changed_values_reach_draft(drafts):
     again = cm.to_values(out)
     assert again["supports.span_mm"] == pytest.approx(30.0)
     assert not cm.same_values(again, cm.to_values(bend))
+
+
+@pytest.mark.parametrize("group", ["supports", "plate", "pcb"])
+def test_fixture_material_fields(drafts, group):
+    """지그 지지·받침판도 PCB처럼 E·ν·ρ를 칸으로 고친다: 그 부품의 재료만 바뀌고 안 고친 값은 원래 값 그대로."""
+    _app, comp, bend = drafts
+    d = bend if group == "supports" else comp
+    old = getattr(d.chit, group).material
+    vals = cm.to_values(d)
+    assert (vals[f"{group}.e_mpa"], vals[f"{group}.nu"], vals[f"{group}.rho"]) == (old.e_mpa, old.nu, old.rho * 1e9)
+    out = cm.apply_values(d, {**vals, f"{group}.e_mpa": 2.0e5, f"{group}.rho": 7.85})
+    new = getattr(out.chit, group).material
+    assert new == type(old)(2.0e5, old.nu, pytest.approx(7.85e-9))
+    assert replace(out.chit, **{group: replace(getattr(out.chit, group), material=old)}) == d.chit
+    assert cm.apply_values(d, {**vals, f"{group}.nu": 0.3}).chit != d.chit
+    title = cm.field_label(f"{group}.e_mpa")
+    assert cm.check_values({**vals, f"{group}.e_mpa": 0.0}) == [(f"{group}.e_mpa", f"{title}은(는) 0보다 커야 합니다")]
+
+
+def test_hidden_fixture_is_not_checked(drafts):
+    """하중 조건이 쓰지 않아 칸이 숨은 지그의 재료는 입력 검사에서 막지 않는다."""
+    _app, comp, bend = drafts
+    assert cm.check_values({**cm.to_values(comp), "supports.e_mpa": 0.0}) == []
+    assert cm.check_values({**cm.to_values(bend), "plate.rho": 0.0}) == []
 
 
 def test_check_values_flags_bad_input(drafts):
