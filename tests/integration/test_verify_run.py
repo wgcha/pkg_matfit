@@ -757,12 +757,13 @@ def test_unreadable_verify_snapshot_skips_publish(env):
 # test_v1_migration_decks가 본다. std·combo 값은 그대로.
 # 2026-12-21: CHIT PCB 기본 물성 Al → PCB 대표값(DEFAULT_PCB_ELASTIC)으로 chit_recipe·chit_model_only·combo 값을 다시 쟀다.
 # 2026-12-29: 시험기 밑면 구속(`RigInterface.base_fix`, rig_fixed.k의 *BOUNDARY_SPC_NODE)으로 같은 세 값을 다시 쟀다. 구속을 빼면 앞의 값이 나온다.
+# 같은 날 밑면 절점을 세트로 묶으면서(*BOUNDARY_SPC_SET, `RigInterface.base_sets`) 같은 세 값을 한 번 더 쟀다.
 MAIN_PLAN_HASHES = {
     "std_recipe": "963f68a4e7c01afae51a2d6b53fe35d61e31b593285aeaad882324a78f9b841c",
     "std_model_only": "c9797ddf4964c64446171fc19fd81de210b234c63687e16b85ffb89d889105d0",
-    "chit_recipe": "f01ca8045dcbe3bb9bebcf84de551090b8c64d8d376c9fa8952628bad1f30a1c",
-    "chit_model_only": "5f168b6814e3b3f0a1bacbdca90ab70410f8e4584f0b87990c4812504f2ac36b",
-    "combo_model_only": "cfff6d15208611cf7c5b9149944e070e0f2bbcd752371cb339c1878bf870b97e",
+    "chit_recipe": "9e35025473e1e7fd27a8612fb735175dcd1b5229bfaca2f4234abf4d26351718",
+    "chit_model_only": "9a3c32fe693e472e111e899c0181c734d0c94fea56131c4b6ea7393752118a7e",
+    "combo_model_only": "74036bd5244392a86059fa61dd06d5721d449332a420ee4311c0a4c776ac9a33",
 }
 
 

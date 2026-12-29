@@ -133,7 +133,7 @@ def test_only_what_the_check_needs_is_added_to_the_deck(written):
     roles = suggest_roles(source.parts)
     config = TOOL.with_base_fix(RigConfig("r", source.sha256, roles, TOOL.default_interface(source, roles)), source, (rig,))
     fixed, _ = writer.write_fixed(rig, {}, config)
-    assert b"*BOUNDARY_SPC_NODE" in fixed                     # 검사 덱도 시험기 밑면을 고정한다
+    assert b"*BOUNDARY_SPC_SET" in fixed                     # 검사 덱도 시험기 밑면을 고정한다
     used = (written / "fast" / "rig_fixed.k").read_bytes()
     ((old, new),) = [(a, b) for a, b in zip(fixed.splitlines(), used.splitlines(), strict=True)
                      if a != b and not a.startswith(b"$")]

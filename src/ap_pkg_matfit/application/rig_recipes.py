@@ -28,7 +28,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec, is_imported
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
 from ap_pkg_matfit.domain.mesh import CheckResult, MeshResult
-from ap_pkg_matfit.domain.rig import RigConfig, RigPart, RigScene, rig_config_issues
+from ap_pkg_matfit.domain.rig import RigConfig, RigPart, RigScene, rig_config_issues, used_ids
 from ap_pkg_matfit.domain.rig_surface import boundary_scene
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -305,10 +305,10 @@ class RigRecipeService(RigMethodStore[RigMethod, RigRecipe]):
         asm = build_assembly(draft.rig, fixed, draft.chit, pkg)
         if is_imported(pkg):          # 단계 9: 가져온 패키지 원본 메쉬
             from .package_import import load_package_mesh
-            mesh, ids = mesh_chit(asm, draft.chit.mesh, draft.ids, rec.model.id_use, fixed, package=pkg,
+            mesh, ids = mesh_chit(asm, draft.chit.mesh, draft.ids, used_ids(rec.model, draft.rig), fixed, package=pkg,
                                   chit=draft.chit, imported_mesh=load_package_mesh(self._files, pkg))
         else:
-            mesh, ids = mesh_chit(asm, draft.chit.mesh, draft.ids, rec.model.id_use, fixed, package=pkg)
+            mesh, ids = mesh_chit(asm, draft.chit.mesh, draft.ids, used_ids(rec.model, draft.rig), fixed, package=pkg)
         scene = self._rigs.scene(rec.model.rig_id)
         return ChitPreview(draft, asm, mesh, ids, mesh.checks, scene, bool(mesh.ok), tuple(fixed),
                            chit_warnings(draft.chit, pkg))
@@ -341,7 +341,7 @@ class RigRecipeService(RigMethodStore[RigMethod, RigRecipe]):
         recipe = RigRecipe(
             recipe_id=recipe_id, recipe_hash=h, rig=draft.rig, rig_fixed_sha256=fixed_sha,
             rig_has_mesh=bool(rec.model.has_mesh), rig_standin=bool(rec.model.standin),
-            rig_parts=tuple(fixed), rig_id_use=tuple(rec.model.id_use), package=pkg, package_geometry_hash=pgh,
+            rig_parts=tuple(fixed), rig_id_use=used_ids(rec.model, draft.rig), package=pkg, package_geometry_hash=pgh,
             chit=draft.chit, ids=preview.ids, mesh_fingerprint=preview.mesh.fingerprint(),
             mesh_checks=tuple(preview.checks), model_sha256="", method_id=method_id,
         )

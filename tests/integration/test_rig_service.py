@@ -123,7 +123,7 @@ def test_set_interface(svc):
             s.set_interface("r1", itf)
         assert e.value.code == ErrorCode.INVALID_INPUT
     new = RigInterface("+z", 10007, (1.0, 2.0, 3.0), ForceChannelSpec("tip", 0, "z", -1.0))
-    kept = dataclasses.replace(new, base_fix=base.base_fix)                  # 밑면 구속은 시험기 원본에서 정해진 값 그대로
+    kept = dataclasses.replace(new, base_fix=base.base_fix, base_sets=base.base_sets)      # 밑면 구속은 시험기 원본에서 정해진 값 그대로
     assert s.set_interface("r1", new).config.interface == kept
     assert s.get("r1").config.interface == kept
 
@@ -174,18 +174,21 @@ def test_import_with_include(svc, tmp_path):
 FIX = ((10007, "slide"), (6534842, "all"))
 
 
-def _forget_base_fix(path: Path) -> None:
-    """밑면 구속이 생기기 전에 저장한 설정 모양으로 되돌린다."""
+def _forget_base_fix(path: Path, keys: tuple[str, ...] = ("base_fix", "base_sets")) -> None:
+    """밑면 구속(또는 그 세트 번호)이 생기기 전에 저장한 설정 모양으로 되돌린다."""
     doc = json.loads(path.read_text(encoding="utf-8"))
-    del doc["config"]["interface"]["base_fix"]
+    for key in keys:
+        del doc["config"]["interface"][key]
     path.write_text(json.dumps(doc), encoding="utf-8")
 
 
-def test_base_fix_reaches_rigs_saved_before_it_existed(svc):
+@pytest.mark.parametrize("keys", [("base_fix", "base_sets"), ("base_sets",)])
+def test_base_fix_reaches_rigs_saved_before_it_existed(svc, keys):
     s, root = svc
     rec = s.import_rig(STANDIN, "r1")
-    assert rec.config.interface.base_fix == FIX
-    _forget_base_fix(root / rig_json_path("r1"))
+    top = max(x.sid for x in rec.model.sets)
+    assert (rec.config.interface.base_fix, rec.config.interface.base_sets) == (FIX, (top + 1, top + 2))
+    _forget_base_fix(root / rig_json_path("r1"), keys)
     old = (root / rig_json_path("r1")).read_bytes()
     assert s.get("r1") == rec and RigService(LocalProjectFiles(root), LsDynaRigIO()).get("r1") == rec
     assert (root / rig_json_path("r1")).read_bytes() == old                      # 읽기만으로는 쓰지 않는다
@@ -198,7 +201,7 @@ def test_rig_with_its_own_spc_is_left_alone(svc, tmp_path, keyword):
     card = f"{keyword}\n         1         0         1         1         1         1         1         1\n*END\n".encode()
     src.write_bytes(STANDIN.read_bytes().removesuffix(b"*END\n") + card)
     rec = s.import_rig(src, "own")
-    assert rec.config.interface.base_fix == () and s.get("own") == rec
+    assert rec.config.interface.base_fix == rec.config.interface.base_sets == () and s.get("own") == rec
     assert "base_fix" not in (root / rig_json_path("own")).read_text(encoding="utf-8")
     out, _ = LsDynaRigIO().write_fixed(*s.source("own"), rec.config)
     assert out.upper().count(b"*BOUNDARY_SPC") == 1 and card.removesuffix(b"*END\n") in out

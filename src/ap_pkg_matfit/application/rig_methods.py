@@ -37,7 +37,7 @@ def rig_config_change(cur: "RigConfig | None", old: "RigConfig") -> str | None:
     if cur.interface.mount_pid != old.interface.mount_pid or \
             tuple(cur.interface.mount_center) != tuple(old.interface.mount_center):
         diffs.append("장착 파트")
-    if cur.interface.base_fix != old.interface.base_fix:
+    if (cur.interface.base_fix, cur.interface.base_sets) != (old.interface.base_fix, old.interface.base_sets):
         diffs.append("밑면 고정")
     if tuple(cur.roles) != tuple(old.roles):
         diffs.append("파트 역할")
