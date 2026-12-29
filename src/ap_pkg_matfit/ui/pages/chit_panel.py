@@ -221,7 +221,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             box = QGroupBox(title)
             form = QFormLayout(box)
             form.setVerticalSpacing(4)
-            form.setHorizontalSpacing(8)
+            form.setHorizontalSpacing(5)     # 'ρ [g/cm³]' 칸이 두 열에 있어도 1280×720에서 팁 열이 더 밀려나지 않게
             if gk == "tip":                  # 재질을 먼저 고른다(밀도 → 계산 질량)
                 form.addRow("재질", self.tip_mat_combo)
             for f in fields:
