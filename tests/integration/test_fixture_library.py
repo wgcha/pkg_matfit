@@ -139,7 +139,7 @@ def test_base_fix_reaches_overlays_and_project_copies_saved_before_it(env, monke
     for rid, center in (("chit_standin", (1.0, 2.0, 3.0)), ("copy", rigs.get("copy").config.interface.mount_center)):
         itf = rigs.get(rid).config.interface
         assert (itf.base_fix, itf.mount_center) == (fix, center)
-        assert b"*BOUNDARY_SPC_NODE" in io.write_fixed(*rigs.source(rid), rigs.get(rid).config)[0]
+        assert b"*BOUNDARY_SPC_SET" in io.write_fixed(*rigs.source(rid), rigs.get(rid).config)[0]
     # 다른 설정에 맞추기: 구속 칸이 없는 예전 설정도 같은 설정으로 본다
     old = replace(rigs.get("copy").config, interface=replace(rigs.get("copy").config.interface, base_fix=()))
     assert rigs.match_config(old, ()).action == "same" and rigs.apply_config(old, "copy").config.interface.base_fix == fix

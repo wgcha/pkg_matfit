@@ -21,7 +21,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import Geometry, PackageSpec, package_test_issue
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.mesh import CheckResult, MeshResult
-from ap_pkg_matfit.domain.rig import IdUse, RigConfig, RigPart, RigScene, rig_config_issues
+from ap_pkg_matfit.domain.rig import RigConfig, RigPart, RigScene, rig_config_issues, used_ids
 from ap_pkg_matfit.domain.rig_surface import boundary_scene
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.tape_case import GPU_MSG
@@ -411,7 +411,7 @@ class TapeImpactRecipeService(RigMethodStore[TapeImpactMethod, TapeImpactRecipe]
         fixed = tuple(_fixed_parts(self._rigs.get(method.rig.rig_id), method.rig))
         layout = self.layout
         asm = layout.build_assembly(method.rig, fixed, package.frame, spec)
-        mesh, ids = mesh_dupont(layout, asm, method.ids, model.id_use, fixed)
+        mesh, ids = mesh_dupont(layout, asm, method.ids, used_ids(model, method.rig), fixed)
         warnings = tuple(i for i in (*layout.check(package.frame, spec),
                                      *layout.mount_issues(method.rig, fixed, spec, package.frame))
                          if i.severity == "warning")
@@ -448,7 +448,7 @@ class TapeImpactRecipeService(RigMethodStore[TapeImpactMethod, TapeImpactRecipe]
         recipe = self.layout.recipe_type(
             recipe_id=recipe_id, recipe_hash=self.layout.recipe_hash(method.rig, fixed_sha, pgh, spec, ids), rig=method.rig,
             rig_fixed_sha256=fixed_sha, rig_has_mesh=bool(model.has_mesh), rig_standin=bool(model.standin),
-            rig_parts=preview.rig_parts, rig_id_use=tuple[IdUse, ...](model.id_use), package=preview.package,
+            rig_parts=preview.rig_parts, rig_id_use=used_ids(model, method.rig), package=preview.package,
             package_geometry_hash=pgh, spec=spec, ids=ids, mesh_fingerprint=mesh.fingerprint(),
             mesh_checks=preview.checks, model_sha256="", method_id=method.method_id)
         try:

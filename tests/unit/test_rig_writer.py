@@ -7,12 +7,15 @@ from pathlib import Path
 import pytest
 
 import ap_pkg_matfit
+from ap_pkg_matfit.application.rig_service import with_base_fix
+from ap_pkg_matfit.domain.chit_spec import IdPlan
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.rig import (
-    RigConfig, RigInterface, RigMaterial, base_fix_dof, default_base_fix, suggest_roles,
+    IdUse, RigConfig, RigInterface, RigMaterial, base_fix_dof, default_base_fix, free_set_ids, suggest_roles, used_ids,
 )
-from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import LsDynaRigIO, read_rig, split_blocks
+from ap_pkg_matfit.domain.rig_blocks import resolve_ids
+from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import LsDynaRigIO, parse_deck, read_rig, split_blocks
 
 STANDIN = Path(__file__).resolve().parents[1] / "fixtures" / "lsdyna" / "chit_rig_skeleton10.k"   # 대체·삭제 규칙을 보는 10파트 덱(옛 대역 v2)
 REPLACED = (22, 6534843, 6534844, 6534847, 6534850)
@@ -193,16 +196,20 @@ def test_write_model_needs_q4():
         pytest.skip("Q4 chit_deck 병합됨: write_model은 test_lsdyna_chit_deck.py가 검사")
 
 
-# ---------------------------------------------------------------- 밑면 구속(*BOUNDARY_SPC_NODE)
+# ---------------------------------------------------------------- 밑면 구속(*BOUNDARY_SPC_SET)
 
 RIG = Path(ap_pkg_matfit.__file__).parent / "resources" / "rigs" / "chit_standin" / "rig.k"     # 내장 표준 시험기
 SUPPORT_PID, STAGE_PID = 6534842, 10007
 
 
 def _spc(out: bytes) -> dict[int, tuple[int, ...]]:
-    rows = [ln.split() for ln in _block(out, "*BOUNDARY_SPC_NODE").decode().splitlines()[1:] if ln[:1] != "$"]
+    """절점 → 고정 자유도(세트로 묶인 것을 풀어서). 한 절점은 한 세트에만 있어야 한다."""
+    rows = [ln.split() for ln in _block(out, "*BOUNDARY_SPC_SET").decode().splitlines()[1:] if ln[:1] != "$"]
     assert all(int(r[1]) == 0 and len(r) == 8 for r in rows) and len({r[0] for r in rows}) == len(rows)
-    return {int(r[0]): tuple(int(v) for v in r[2:]) for r in rows}
+    sets = {s.sid: s.members for (kind, _sid), s in parse_deck(out, "rig_fixed.k", {}).sets.items() if kind == "node"}
+    pairs = [(n, tuple(int(v) for v in r[2:])) for r in rows for n in sets[int(r[0])]]
+    assert len(dict(pairs)) == len(pairs)
+    return dict(pairs)
 
 
 def _write(data: bytes, axis: str = "-x", roles=None, fix=((STAGE_PID, "slide"), (SUPPORT_PID, "all"))) -> bytes:
@@ -241,6 +248,36 @@ def test_bottom_fix_follows_the_impact_axis_and_roles():
     roles = {**dict(suggest_roles(read_rig(data, "rig.k").model.parts)), STAGE_PID: "drop"}
     assert set(_spc(_write(data, roles=tuple(sorted(roles.items())))).values()) == {(1,) * 6}       # 뺀 파트는 고정하지 않는다
     assert set(_spc(_write(data, fix=((SUPPORT_PID, "slide"), (SUPPORT_PID, "all")))).values()) == {(1,) * 6}    # 겹치면 합친다
+
+
+def test_bottom_faces_are_two_named_sets_and_one_line_each():
+    """덱에서 알아보기: 구속은 파트마다 한 줄, 절점은 이름 붙은 세트. 번호는 시험기 세트 다음이고 저장된 값이 있으면 그것을 쓴다."""
+    data = RIG.read_bytes()
+    out = _write(data)
+    text = _block(out, "*BOUNDARY_SPC_SET").decode()
+    used = {s.sid for s in read_rig(data, "rig.k").model.sets}
+    top = max(used)
+    assert [ln.split() for ln in text.splitlines()[1:] if ln[:1] != "$"] == [
+        [str(top + 1), "0", "0", "1", "1", "1", "1", "1"], [str(top + 2), "0", "1", "1", "1", "1", "1", "1"]]
+    assert f"$ STAGE_BOTTOM_FREE_X: part {STAGE_PID}, z = -38, 60 nodes" in text
+    assert f"$ SUPPORT_BOTTOM_FIX_ALL: part {SUPPORT_PID}, z = -59.733, 110 nodes" in text
+    names = {s.sid: s.name for s in read_rig(out, "rig_fixed.k").model.sets if s.sid not in used}
+    assert names == {top + 1: "STAGE_BOTTOM_FREE_X", top + 2: "SUPPORT_BOTTOM_FIX_ALL"}
+    assert b"*BOUNDARY_SPC_NODE" not in out
+    m = read_rig(data, "rig.k").model
+    itf = RigInterface("-x", 10011, base_fix=((STAGE_PID, "slide"), (SUPPORT_PID, "all")), base_sets=(top + 1, top + 2))
+    assert LsDynaRigIO().write_fixed(data, {}, RigConfig("r", m.sha256, suggest_roles(m.parts), itf))[0] == out
+
+
+def test_added_set_numbers_stay_clear_of_rig_and_generated_parts():
+    assert free_set_ids((7, 21, 9), 2) == (22, 23) and free_set_ids((), 2) == (1, 2) and free_set_ids((5,), 0) == ()
+    assert free_set_ids((1, 3, 99_999_998), 2) == (2, 4)                         # 최대 번호 다음이 8자리를 넘으면 빈 번호
+    m = read_rig(RIG.read_bytes(), "rig.k").model
+    near = replace(m, id_use=tuple(IdUse("set", 7, 9_000_000, 2, (7, 9_000_000)) if u.kind == "set" else u for u in m.id_use))
+    for model, base in ((m, 9_000_001), (near, 10_000_001)):                      # 새로 만드는 파트의 기본 번호는 9,000,001부터
+        config = with_base_fix(RigConfig("r", m.sha256, suggest_roles(m.parts), RigInterface()), model, ())
+        assert resolve_ids(IdPlan(), {"set": 9}, used_ids(model, config)).set == base
+    assert used_ids(m, RigConfig("r", m.sha256, (), RigInterface())) == m.id_use
 
 
 def test_default_bottom_fix_by_part_name():

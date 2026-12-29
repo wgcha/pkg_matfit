@@ -18,7 +18,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.rig import (
     IMPACT_AXES, PART_ROLES, ForceChannelSpec, PartRole, RigConfig, RigInterface, RigMesh, RigModel, RigPart,
-    RigScene, default_base_fix, mount_face, suggest_roles,
+    RigScene, default_base_fix, free_set_ids, mount_face, suggest_roles,
 )
 from ap_pkg_matfit.domain.rig_surface import boundary_scene
 
@@ -131,12 +131,13 @@ def default_interface(model: RigModel, roles: Sequence[tuple[int, PartRole]]) ->
 
 
 def with_base_fix(config: RigConfig, model: RigModel, sources: Iterable[bytes]) -> RigConfig:
-    """밑면 구속(`RigInterface.base_fix`)을 채운 설정. 원본(`sources` = rig.k와 include)에 `*BOUNDARY_SPC`가 있으면 원본의 구속을
+    """밑면 구속(`RigInterface.base_fix`)과 그 절점 세트 번호를 채운 설정. 원본(`sources` = rig.k와 include)에 `*BOUNDARY_SPC`가 있으면 원본의 구속을
     쓰므로 더하지 않는다."""
     fix = default_base_fix(model)
     if not fix or any(_SPC_RE.search(b) for b in sources):
         return config
-    return replace(config, interface=replace(config.interface, base_fix=fix))
+    sets = free_set_ids((i for u in model.id_use if u.kind == "set" for i in u.ids), len(fix))
+    return replace(config, interface=replace(config.interface, base_fix=fix, base_sets=sets))
 
 
 class RigService:
@@ -220,8 +221,9 @@ class RigService:
         return RigRecord(model, self._filled(config, model), ref)
 
     def _filled(self, config: RigConfig, model: RigModel) -> RigConfig:
-        """밑면 구속이 생기기 전에 저장한 설정(예전 프로젝트의 시험기 사본·라이브러리)도 지금 규칙으로 채운다(쓰기 없음)."""
-        if config.interface.base_fix or not default_base_fix(model):
+        """밑면 구속이나 그 세트 번호가 생기기 전에 저장한 설정(예전 프로젝트의 시험기 사본·라이브러리)도 지금 규칙으로 채운다
+        (쓰기 없음)."""
+        if config.interface.base_sets or not default_base_fix(model):
             return config
         if model.sha256 not in self._spc_cache:
             try:
@@ -402,7 +404,8 @@ def apply_interface(rec: RigRecord, interface: RigInterface) -> RigConfig:
     if not (math.isfinite(f.sign) and f.sign != 0.0):
         raise _invalid("힘 부호는 0이 아닌 유한값", "interface.force.sign")
     interface = replace(interface, mount_center=(float(c[0]), float(c[1]), float(c[2])),
-                        base_fix=rec.config.interface.base_fix)         # 시험기 원본에서 정해진 값(설정으로 바꾸지 않는다)
+                        base_fix=rec.config.interface.base_fix,         # 시험기 원본에서 정해진 값(설정으로 바꾸지 않는다)
+                        base_sets=rec.config.interface.base_sets)
     return replace(rec.config, interface=interface)
 
 

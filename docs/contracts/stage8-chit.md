@@ -68,6 +68,7 @@ class ForceChannelSpec: contact: Literal["rig", "tip", "section"] = "rig"; entit
 class RigInterface: impact_axis: ImpactAxis = "-x"; mount_pid: int = 0
                    mount_center: tuple[float, float, float] = (0.0, 0.0, 0.0)   # 전역, n 성분 무시
                    # base_fix: tuple[tuple[int, "all" | "slide"], ...] = ()  (OMIT_DEFAULT) 밑면 구속, 아래 "시험기 밑면 구속"
+                   # base_sets: tuple[int, ...] = ()  (OMIT_DEFAULT) 그 밑면 절점 세트 번호(base_fix 순서)
                    force: ForceChannelSpec = ForceChannelSpec()
 class RigConfig:   rig_id: str; rig_sha256: str; roles: tuple[tuple[int, PartRole], ...]; interface: RigInterface
 DROP_PATTERNS = (r"^PKG", r"^PACKAGE", r"^DIE", r"^EMC", r"^MOLD", r"^SUBSTRATE", r"^SOLDER", r"^UNDERFILL", r"^CHIP")  # 패키지(이슈 #15)
@@ -194,7 +195,7 @@ class RigKeywordIO(Protocol):
 3. `*SET_PART_LIST`에서 제외 PID 삭제, 비면 세트 삭제. `*SET_NODE_LIST`·`*SET_SEGMENT`에서 삭제 절점 항목 제거, 비면 삭제. 삭제·부재 세트(또는 type 3 제외 PID)를 참조하는 `*CONTACT_*`·`*CONSTRAINED_NODAL_RIGID_BODY` 삭제. 요약본의 `391 BGA_BLR`처럼 rig에 없는 파트만 가진 세트도 같은 규칙으로 삭제된다.
 4. `OWNED_KEYWORD_PREFIXES` 블록 삭제(종료 시간·출력은 case.k가 소유). 그 밖 `*CONTROL_*`, 모든 `*MAT_*`·`*SECTION_*`(미사용이어도 무해)는 바이트 그대로.
 5. 삭제는 모두 `RigFixedReport.dropped`에 (종류, ID, 사유)로 남긴다. `roles_hash = content_hash(config.roles)`.
-6. **시험기 밑면 구속**(2026-12-29): `interface.base_fix`의 fixed 파트마다 밑면(전역 z 최소면, 허용차 1e-3 mm) 절점에 `*BOUNDARY_SPC_NODE`를 `*END` 앞에 더한다. all = 6자유도, slide = 충격 축 병진만 0. 겹치는 절점은 자유도를 합쳐 한 줄. 값은 `RigService`가 채운다(이름 SUPPORT = all, STAGE = slide, 강체 재료 제외, 원본·include에 `*BOUNDARY_SPC`가 있으면 비움). 예전에 저장한 설정도 읽을 때 채우고, `set_interface`·설정 맞춤으로는 바뀌지 않는다. 비면 저장·해시·rig_fixed.k가 예전과 같다.
+6. **시험기 밑면 구속**(2026-12-29): `interface.base_fix`의 fixed 파트마다 밑면(전역 z 최소면, 허용차 1e-3 mm) 절점을 이름 붙은 `*SET_NODE_LIST_TITLE`(`SUPPORT_BOTTOM_FIX_ALL`, `STAGE_BOTTOM_FREE_X`)로 묶고 `*BOUNDARY_SPC_SET` 한 줄씩을 `*END` 앞에 더한다. all = 6자유도, slide = 충격 축 병진만 0. 두 파트가 나눠 쓰는 절점은 더 많이 고정하는 세트에만 넣는다. 세트 번호 `interface.base_sets`는 시험기 세트 최대 번호 다음부터이고, 새로 만드는 파트의 번호는 이것도 피한다(`used_ids` → `resolve_ids`·`id_range` 검사). 세트 번호가 없는 설정(절점마다 `*BOUNDARY_SPC_NODE`를 쓰던 첫 판)으로 확정한 레시피는 재확정을 알린다. 값은 `RigService`가 채운다(이름 SUPPORT = all, STAGE = slide, 강체 재료 제외, 원본·include에 `*BOUNDARY_SPC`가 있으면 비움). 예전에 저장한 설정도 읽을 때 채우고, `set_interface`·설정 맞춤으로는 바뀌지 않는다. 비면 저장·해시·rig_fixed.k가 예전과 같다.
 
 **`domain/rig_surface.py`**: `boundary_scene(mesh: RigMesh, pids, max_faces=300_000) -> RigScene` — 요소 면 중 한 번만 나오는 면(정렬 절점 키), tet10은 꼭짓점 4개만. 초과 또는 메쉬 없음 → 파트 bbox 상자만.
 

@@ -62,7 +62,7 @@ from ap_pkg_matfit.domain.materials import MaterialState, ParameterSet  # noqa: 
 from ap_pkg_matfit.domain.mesh import MeshResult  # noqa: E402
 from ap_pkg_matfit.domain.opening import Opening  # noqa: E402
 from ap_pkg_matfit.domain.refs import WorkspaceRef  # noqa: E402
-from ap_pkg_matfit.domain.rig import RigConfig, suggest_roles  # noqa: E402
+from ap_pkg_matfit.domain.rig import RigConfig, suggest_roles, used_ids  # noqa: E402
 from ap_pkg_matfit.domain.rig import frame as rig_axes  # noqa: E402
 from ap_pkg_matfit.domain.rig_blocks import part_volume  # noqa: E402
 from ap_pkg_matfit.domain.specimens import CaseSpec  # noqa: E402
@@ -173,12 +173,12 @@ def confirm(files: LocalProjectFiles, rig: bytes, frame: TapeFrame, spec: Dupont
     fixed, _report = writer.write_fixed(rig, {}, config)
     parts = tuple(p for p in source.parts if dict(roles)[p.pid] == "fixed")
     asm = kind.build_assembly(config, parts, frame, spec)
-    mesh, ids = kind.mesh(asm, IdPlan(), source.id_use, parts)
+    mesh, ids = kind.mesh(asm, IdPlan(), used_ids(source, config), parts)
     package = frame_package("frame_demo", frame)
     rig_sha, package_sha = sha256_bytes(fixed), package_geometry_hash(package)
     recipe = kind.side.recipe_type(
         "check--frame_demo", kind.recipe_hash(config, rig_sha, package_sha, spec, ids), config, rig_sha, True, source.standin,
-        parts, source.id_use, package, package_sha, spec, ids, mesh.fingerprint(), mesh.checks, "", "check")
+        parts, used_ids(source, config), package, package_sha, spec, ids, mesh.fingerprint(), mesh.checks, "", "check")
     model = writer.write_dupont(recipe, mesh, mid_map(frame, recipe))
     recipe = replace(recipe, model_sha256=sha256_bytes(model))
     folder = dupont_deck.recipe_dir(recipe.recipe_id, recipe.recipe_hash, kind.side)
