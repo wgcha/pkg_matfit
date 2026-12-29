@@ -41,10 +41,17 @@ DESCRIPTIONS: Mapping[str, str] = {
 _GROUP = {"supports": "지그 지지", "plate": "받침판", "pcb": "PCB", "placement": "패키지", "tip": "팁"}
 
 
+# 탄성 재료 칸(지지·받침판·PCB) → 설명
+_ELASTIC: Mapping[str, str] = {"e_mpa": "재료의 탄성계수 E [MPa].", "nu": "재료의 포아송비 ν(0 이상 0.5 미만).",
+                               "rho": "재료의 밀도 ρ [g/cm³]."}
+
+
 def describe(key: str) -> str:
     g, _, f = key.partition(".")
     if f in ("offset_a_mm", "offset_b_mm"):
         return f"{_GROUP.get(g, g)} {DESCRIPTIONS[f]}"
+    if f in _ELASTIC:
+        return f"{_GROUP.get(g, g)} {_ELASTIC[f]}"
     return DESCRIPTIONS.get(key, "")
 
 
@@ -86,6 +93,10 @@ class ChitDiagram(VariableDiagram):
     def _rear_bend(self) -> bool:
         return self.load == "bending" and self.values.get("side") == "rear"
 
+    def _material(self, group: str) -> bool:
+        """그 부품의 재료 칸(E·ν·ρ)을 보고 있는가: 부품 테두리를 강조한다."""
+        return self._is(*(f"{group}.{k}" for k in _ELASTIC))
+
     def _active_group(self) -> str:
         g = self.focus_key.partition(".")[0]
         if g in ("supports", "plate", "pcb", "placement", "tip"):
@@ -116,17 +127,20 @@ class ChitDiagram(VariableDiagram):
             span = cw * 0.44
             for sx in (-1, 1):
                 rr = QRectF(fc.x() + sx * span / 2 - cw * 0.04, fc.y() - ch * 0.28, cw * 0.08, ch * 0.56)
-                self._box(p, rr, COL["fixture"], dashed=True, on=self._is("supports.width_mm", "supports.length_mm"))
+                self._box(p, rr, COL["fixture"], dashed=True,
+                          on=self._is("supports.width_mm", "supports.length_mm") or self._material("supports"))
             on = self._is("supports.span_mm")
             self._dim(p, QPointF(fc.x() - span / 2, fc.y() + ch * 0.31), QPointF(fc.x() + span / 2, fc.y() + ch * 0.31),
                       "간격(중심)" + (self._v("supports.span_mm") if on else ""), on, QPointF(0, 10))
         else:
             rr = QRectF(fc.x() - cw * 0.34, fc.y() - ch * 0.30, cw * 0.68, ch * 0.60)
-            self._box(p, rr, COL["fixture"], dashed=True, on=self._is("plate.size_a_mm", "plate.size_b_mm"))
+            self._box(p, rr, COL["fixture"], dashed=True,
+                      on=self._is("plate.size_a_mm", "plate.size_b_mm") or self._material("plate"))
         if self.rig_board:
             self._box(p, pcb, COL["rig"], "시험기 PCB")
         else:
-            self._box(p, pcb, COL["pcb"], "PCB", on=self._is("pcb.size_a_mm", "pcb.size_b_mm"))
+            self._box(p, pcb, COL["pcb"], "PCB",
+                      on=self._is("pcb.size_a_mm", "pcb.size_b_mm") or self._material("pcb"))
         pc = centers["placement"]
         pkg = QRectF(pc.x() - cw * 0.11, pc.y() - ch * 0.10, cw * 0.22, ch * 0.20)
         self._box(p, pkg, COL["pkg"], "패키지")
@@ -205,7 +219,7 @@ class ChitDiagram(VariableDiagram):
             wa = (x1 - x0) * 0.12
             for sx in (-1, 1):
                 self._box(p, QRectF(mid + sx * span / 2 - wa / 2, base - tf, wa, tf), colf,
-                          on=self._is("supports.width_mm"))
+                          on=self._is("supports.width_mm") or self._material("supports"))
             tkey, lab = "supports.thickness_mm", "지지 두께"
             self._dim(p, QPointF(mid - span / 2 - wa / 2 - 10, base), QPointF(mid - span / 2 - wa / 2 - 10, base - tf),
                       "", self._is(tkey))
@@ -213,7 +227,8 @@ class ChitDiagram(VariableDiagram):
                 self._dim(p, QPointF(mid - span / 2, base - 3), QPointF(mid + span / 2, base - 3), "",
                           self._is("supports.span_mm"))         # 지지 블록 높이(글은 위에서 본 면에)
         else:
-            self._box(p, QRectF(x0 + 6, base - tf, (x1 - x0) - 12, tf), colf, on=self._is("plate.size_a_mm"))
+            self._box(p, QRectF(x0 + 6, base - tf, (x1 - x0) - 12, tf), colf,
+                      on=self._is("plate.size_a_mm") or self._material("plate"))
             tkey, lab = "plate.thickness_mm", "받침판 두께"
         rear = self._rear_groove()
         p.setPen(self._pen(self._is(tkey)))
@@ -222,7 +237,7 @@ class ChitDiagram(VariableDiagram):
         tp = 0.9 * u
         pcb_y = base - tf - tp
         self._box(p, QRectF(x0, pcb_y, x1 - x0, tp), COL["rig"] if self.rig_board else COL["pcb"],
-                  on=self._is("pcb.size_a_mm"))
+                  on=self._is("pcb.size_a_mm") or self._material("pcb"))
         p.setPen(self._pen(self._is("pcb.thickness_mm")))
         p.drawText(QPointF(x1 + 8, pcb_y + tp / 2 + 4), "PCB 두께" if not self.rig_board else "시험기 PCB")
         # 패키지

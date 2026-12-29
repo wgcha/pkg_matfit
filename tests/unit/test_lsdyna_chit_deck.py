@@ -21,7 +21,7 @@ from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.chit_geometry import build_assembly, chit_geometry, default_spec
 from ap_pkg_matfit.domain.chit_mesh import part_volume, mesh_chit
 from ap_pkg_matfit.domain.chit_spec import (
-    ChitMeshSpec, ContactOptions, IdPlan, RigRecipe, package_geometry_hash, recipe_hash,
+    ChitMeshSpec, ContactOptions, ElasticSpec, IdPlan, RigRecipe, package_geometry_hash, recipe_hash,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
@@ -165,6 +165,22 @@ def test_all_lines_fit_80_columns(tmp_path, rb):
     for ref in (deck.main, *deck.includes[1:]):
         for ln in (tmp_path / ref.path).read_text(encoding="utf-8").splitlines():
             assert len(ln) <= 80 and "\t" not in ln, (ref.path, ln)
+
+
+@pytest.mark.parametrize("load_type,side,group,parts", [
+    ("compression", "rear", "plate", ("bending_jig",)),
+    ("bending", "front", "supports", ("jig_support_l", "jig_support_r"))])
+def test_fixture_material_is_written(load_type, side, group, parts):
+    """받침(받침판·지지 L/R)의 E·ν·ρ가 그 파트의 *MAT_ELASTIC 카드에만 들어간다."""
+    b = _recipe(load_type, side)
+    spec = b.recipe.chit
+    new = dataclasses.replace(getattr(spec, group), material=ElasticSpec(2.0e5, 0.3, 7.85e-9))
+    recipe = dataclasses.replace(b.recipe, chit=dataclasses.replace(spec, **{group: new}))
+    before, after = (chit_deck.model_text(r, b.mesh, _mid_map(r.ids.mid)).splitlines() for r in (b.recipe, recipe))
+    changed = [i for i, (x, y) in enumerate(zip(before, after)) if x != y]
+    assert len(before) == len(after) and [after[i - 2] for i in changed] == [f"matfit_{n}" for n in parts]
+    for i in changed:
+        assert [float(after[i][k:k + 10]) for k in (10, 20, 30)] == [7.85e-9, 2.0e5, 0.3]
 
 
 def test_model_keywords(rb):
