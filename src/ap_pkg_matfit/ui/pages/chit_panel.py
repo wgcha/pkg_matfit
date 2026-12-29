@@ -232,11 +232,13 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
                     sp.setKeyboardTracking(False)
                 else:
                     sp = self._dspin(f.lo, f.hi, f.decimals)
+                    sp.setSingleStep(f.step)
                 sp.setFixedWidth(FIELD_WIDTH)
                 sp.valueChanged.connect(self._form_changed)
                 self.spins[f.key] = sp
-                form.addRow(f.label, sp)
-                if f.key == "plate.groove_width_mm":        # 홈 켜기는 홈 폭 바로 아래(그 밑은 재료 칸)
+                # '음각 오프셋'은 이 열에서 가장 긴 이름이라 두 줄로 적는다(한 줄이면 열이 넓어져 팁 열이 밀려난다)
+                form.addRow("\n".join(f.label.split()) if f.key == "plate.groove_offset_mm" else f.label, sp)
+                if f.key == "plate.groove_offset_mm":       # 홈 켜기는 홈 치수 바로 아래(그 밑은 재료 칸)
                     form.addRow("", self.pocket_check)
             if gk == "placement":
                 form.addRow("회전", self.rot_combo)
@@ -1012,7 +1014,8 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
                                  "side": self.side_combo.currentData(),
                                  "point.a": self.point_a.value(), "point.b": self.point_b.value()})
         load = self.load_combo.currentData()
-        self.pocket_check.setEnabled(load == "compression" and self.side_combo.currentData() == "rear")
+        for w in (self.pocket_check, self.spins["plate.groove_offset_mm"]):      # 홈은 후면 압축에만 판다
+            w.setEnabled(load == "compression" and self.side_combo.currentData() == "rear")
         problems = cm.check_values(self.values())
         if problems:
             self._say("입력 확인: " + " / ".join(m for _k, m in problems[:3]), "warning")

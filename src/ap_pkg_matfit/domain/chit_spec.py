@@ -49,8 +49,10 @@ class PlateSpec:
     offset_b_mm: float = 0.0
     pocket: bool = True                 # rear에서만 의미: 윗면 홈(패키지가 들어가는 음각)
     pocket_clearance_mm: float = 0.5    # 예전 관통 창 여유(홈 방식에서는 쓰지 않음, 저장 호환용)
-    # 홈 a 폭. 홈은 패키지 a 중심에 두고 b 방향 받침판 전체, 깊이 = 패키지 높이(바닥은 받침판으로 남음)
+    # 홈 a 폭. 홈은 패키지 a 중심에 두고 b 방향 받침판 전체, 깊이 = 패키지 높이 + 음각 오프셋(바닥은 받침판으로 남음)
     groove_width_mm: float = field(default=30.0, metadata={OMIT_DEFAULT: True})
+    # 음각 오프셋: 홈을 패키지 높이보다 더 판 깊이 = 처음에 패키지 윗면과 홈 바닥 사이의 틈(0 = 닿음, 음수 불가)
+    groove_offset_mm: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)

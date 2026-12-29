@@ -257,3 +257,23 @@ def test_rear_clearance_values():
     assert "홈 바닥" not in c.detail                    # 패키지가 홈 바닥에 면 접촉(겹침 아님)
     assert _check(mesh, "penetration").passed
     assert _check(_build("bending", "front")[0], "rear_clearance").value is None
+
+
+@pytest.mark.parametrize("axis", ["-x", "+z"])
+def test_groove_offset_is_meshed_as_a_gap(axis):
+    """음각 오프셋 0.05: 홈 바닥 절점이 패키지 윗면보다 0.05 mm 아래에 있고, 검사는 모두 통과하며 틈을 적는다."""
+    def spec_fn(s):
+        return dataclasses.replace(s, plate=dataclasses.replace(s.plate, groove_offset_mm=0.05))
+    mesh, _, asm, _ = _build("compression", "rear", axis, spec_fn=spec_fn)
+    assert all(c.passed for c in mesh.checks), [c for c in mesh.checks if not c.passed]
+    nodes = to_canonical(axis, asm.origin, mesh.nodes)
+
+    def of(name):
+        return nodes[np.searchsorted(mesh.node_ids, np.unique(
+            mesh.elements[mesh.element_part_ids == _part(mesh, name).part_id]))]
+    plate, pkg = of("bending_jig"), np.vstack([of("die"), of("emc")])
+    lo, hi = pkg.min(axis=0), pkg.max(axis=0)
+    under = np.all((plate[:, 1:] >= lo[1:]) & (plate[:, 1:] <= hi[1:]), axis=1)
+    assert lo[0] - plate[under, 0].max() == pytest.approx(0.05)
+    assert "패키지 윗면과 홈 바닥 틈=0.05" in _check(mesh, "rear_clearance").detail
+    assert "틈" not in _check(_build("compression", "rear", axis)[0], "rear_clearance").detail

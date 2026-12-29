@@ -32,7 +32,7 @@
 - **접촉 블록**(공용 함수 `contact_block(blocks, ta, tb, 지름, 캡 반경)`): 조립 꼭짓점·`chit_warnings`·메쉬 tip_gap·Mock이 같은 함수를 쓴다. 항은 블록 0의 PCB 쪽 면(layer_n[0]) 기준 높이로 비교한다(경고는 PCB 면 n = 0, 조립·Mock은 실제 PCB 면). 최대 항에서 1e-9 mm 안의 항은 동률이고, 동률이면 축을 덮는 블록(d_b ≤ 1e-9)이 먼저, 그다음 작은 인덱스다(0.1 + 0.35와 0.1 + 0.1 + 0.25처럼 끝자리만 다른 높이). 꼭짓점 높이는 동률과 상관없이 최대 항 그대로다.
 - **경고**: 접촉 블록의 d_b > 0이면 severity="warning" "팁이 블록 <name> 모서리에 먼저 닿는다". 새 순수 함수 `chit_warnings(spec, pkg)`가 만들고 컴파일러 CHIT 레시피 연결 검사(`rig_recipes.RigRecipeLink.check_compile`, 경로 `cases.<id>.test_recipe.<issue path>`)가 경고로 넘긴다.
 - **후면 높이**: H = `package_height(pkg)`(최대 윗면). `validate_chit`·`build_assembly`에서 층 두께 합을 쓰는 곳을 `pkg.blocks`일 때만 package_height로 바꾼다.
-  - 홈 깊이 = plate_t − H(사용자 결정 12-14: 홈 깊이 = 총 높이). 가장 높은 블록의 바깥면만 홈 바닥에 닿고 나머지 블록은 떠 있다.
+  - 홈 깊이 = H + `plate.groove_offset_mm`(사용자 결정 12-14: 홈 깊이 = 총 높이, 12-29: 음각 오프셋을 더함, 기본 0), 홈 바닥 n = plate_t − 홈 깊이. 오프셋이 0이면 가장 높은 블록의 바깥면만 홈 바닥에 닿고 나머지 블록은 떠 있다.
   - 홈 폭·위치와 홈 폭 검사는 블록 0 기준 그대로다(위 블록은 블록 0 평면 안이라 항상 홈 안).
   - 후면 굽힘형의 H ≤ 지지 두께 검사와 지지 사이 검사도 그대로다(H만 max top).
 - `chit_geometry()`: 블록이면 layers·layer_z = 블록 0, flexure 두께 = package_height다. `Geometry.blocks`는 ()로 두고 CHIT 블록 정보는 `geo.chit.blocks`에만 둔다.

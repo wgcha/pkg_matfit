@@ -69,6 +69,17 @@ def test_fixture_material_fields(drafts, group):
     assert cm.check_values({**vals, f"{group}.e_mpa": 0.0}) == [(f"{group}.e_mpa", f"{title}은(는) 0보다 커야 합니다")]
 
 
+def test_groove_offset_field(drafts):
+    """음각 오프셋 칸: 0에서 시작하고(음수 없음), 넣은 값이 받침판에만 들어간다."""
+    _app, comp, _bend = drafts
+    vals = cm.to_values(comp)
+    assert vals["plate.groove_offset_mm"] == 0.0 and cm.FIELDS["plate.groove_offset_mm"].lo == 0.0
+    out = cm.apply_values(comp, {**vals, "plate.groove_offset_mm": 0.05})
+    assert out.chit == replace(comp.chit, plate=replace(comp.chit.plate, groove_offset_mm=0.05))
+    assert cm.to_values(out)["plate.groove_offset_mm"] == 0.05
+    assert cm.apply_values(out, vals).chit == comp.chit
+
+
 def test_hidden_fixture_is_not_checked(drafts):
     """하중 조건이 쓰지 않아 칸이 숨은 지그의 재료는 입력 검사에서 막지 않는다."""
     _app, comp, bend = drafts

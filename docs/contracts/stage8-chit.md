@@ -391,7 +391,7 @@ UI는 `App` 서비스만 호출한다(기존 독립성 규칙). 새 파일 `ui/p
 | 항목 | 내용 | 대응 |
 | --- | --- | --- |
 | 원본 rig 실행 | 9 MB 원본·솔버 없음. 대역 rig은 상자 Hexa라 강성·질량 분포가 다르다 | 사내에서 빈 지그 2.5·3.2 m/s F–t를 원본 rig_fixed + 생성 파트로 재현해 밴드 비교 |
-| 시험 조건 형상 | compression = 받침판만, bending = 지지만, rear·compression = 관통 창으로 정함. 원본은 BENDING_JIG와 지지가 같은 공간에 겹쳐 TIED(111) — 실제 지그 형상(포켓·홈)을 모름 | 사내 도면 확인 후 `PlateSpec`에 홈 형상 추가 |
+| 시험 조건 형상 | compression = 받침판만, bending = 지지만, rear·compression = 받침판 윗면 홈(깊이 = 패키지 높이 + 음각 오프셋)으로 정함. 원본은 BENDING_JIG와 지지가 같은 공간에 겹쳐 TIED(111) — 실제 지그 형상(포켓·홈)을 모름 | 사내 도면과 홈 치수(`groove_width_mm`, `groove_offset_mm`) 비교 |
 | 질량 → 밀도 | 질량을 팁 밀도로 맞추므로 실제 길이가 다른 충격체의 파동 전파와 다름 | 질량별 팁 길이 레시피를 따로 확정하는 운용 권장 |
 | rcforc ID·부호 | `_ID` 접촉의 rcforc가 cid로 나오는지, TIED 센서 접촉 힘 부호 | 실파일 1건으로 `ForceChannelSpec` 확정 |
 | secforc 부호·변수명 | binout `/secforc` ids·x_force 이름, 단면력 부호(인장 양 가정) | 실파일 1건으로 확인 |

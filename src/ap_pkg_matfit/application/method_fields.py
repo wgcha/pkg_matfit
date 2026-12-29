@@ -180,7 +180,8 @@ def _rig_limits() -> dict[str, tuple[float, float]]:
     out |= {f"chit.{g}.offset_{ab}_mm": offset for g in blocks for ab in "ab"}
     out |= {f"chit.{g}.material.{k}": lim for g in ("supports", "plate", "pcb")
             for k, lim in (("e_mpa", (0.0, 1.0e7)), ("nu", (0.0, 0.499)), ("rho", (0.0, 1.0e-7)))}
-    out |= {"chit.tip.cap_radius_mm": _TIP_CAP_LIMITS, "chit.tip.initial_gap_mm": (0.0, 100.0)}
+    out |= {"chit.tip.cap_radius_mm": _TIP_CAP_LIMITS, "chit.tip.initial_gap_mm": (0.0, 100.0),
+            "chit.plate.groove_offset_mm": (0.0, 100.0)}
     out |= {f"chit.mesh.{k}": mesh for k in ("fixture_size_mm", "pcb_size_mm", "pkg_size_mm", "tip_axial_size_mm",
                                              "tip_cap_size_mm", "tip_front_size_mm")}
     out |= {"chit.mesh.pkg_max_size_n_mm": (0.0, 10.0), "chit.mesh.tip_cap_angle_deg": _TIP_ANGLE_LIMITS,
@@ -198,7 +199,8 @@ def _rig_rules() -> MethodRules:
     board = {**block, "size_a_mm": "크기 a", "size_b_mm": "크기 b"}
     parts = {
         "supports": ("지그 지지 L/R", {**block, "width_mm": "폭 a", "length_mm": "길이 b", "span_mm": "간격(중심)"}),
-        "plate": ("받침판", {**board, "groove_width_mm": "홈 폭 a", "pocket": "후면 홈(음각)"}),
+        "plate": ("받침판", {**board, "groove_width_mm": "홈 폭 a", "groove_offset_mm": "음각 오프셋(0 = 패키지가 홈 바닥에 닿음)",
+                             "pocket": "후면 홈(음각)"}),
         "pcb": ("PCB", board),
         "placement": ("패키지", {"offset_a_mm": "위치 오프셋 a", "offset_b_mm": "위치 오프셋 b", "rotation_deg": "회전"}),
         "tip": ("충격체 팁", {

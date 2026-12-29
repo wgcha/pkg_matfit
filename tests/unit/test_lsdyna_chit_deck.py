@@ -72,7 +72,7 @@ LEGACY_FORCE = ForceChannelSpec("rig", 109, "x", 1.0)
 
 
 def _recipe(load_type="compression", side="rear", tip=ImpactorSpec("aluminum"), bonded_emc=True,
-            board="tied", has_mesh=True, axis_force=LEGACY_FORCE) -> Bundle:
+            board="tied", has_mesh=True, axis_force=LEGACY_FORCE, groove_offset=0.0) -> Bundle:
     """axis_force None → 현재 기본 인터페이스(센서 단면)."""
     data = STANDIN.read_bytes()
     src = read_rig(data, "rig.k").model
@@ -85,7 +85,8 @@ def _recipe(load_type="compression", side="rear", tip=ImpactorSpec("aluminum"), 
     fixed = tuple(p for p in src.parts if role[p.pid] == "fixed")
     spec = default_spec(src.parts, cfg, load_type, side, src.materials)
     spec = dataclasses.replace(spec, mesh=COARSE, contacts=ContactOptions(board=board),
-                               tip=dataclasses.replace(spec.tip, material=tip))
+                               tip=dataclasses.replace(spec.tip, material=tip),
+                               plate=dataclasses.replace(spec.plate, groove_offset_mm=groove_offset))
     pkg = _pkg(bonded_emc)
     asm = build_assembly(cfg, fixed, spec, pkg)
     mesh, ids = mesh_chit(asm, spec.mesh, IdPlan(), src.id_use, fixed, package=pkg)
@@ -211,6 +212,19 @@ def test_model_keywords(rb):
     assert sets[ids.set + 104] == [pid["die"], pid["emc"]]       # 홈 접촉: 패키지 층 ↔ 받침판
     row = _contact_row(text, "matfit_package_groove")
     assert [int(row[k:k + 10]) for k in range(0, 40, 10)] == [ids.set + 104, ids.set + 100, 2, 2]
+
+
+def test_groove_offset_only_lowers_the_groove_floor(rb):
+    """음각 오프셋: 받침판 절점만 달라지고 접촉은 그대로다(패키지 ↔ 받침판은 붙이지 않는 자동 접촉이라 틈이 닫힌 뒤에 받친다)."""
+    deep = _recipe(groove_offset=0.05)
+    old, new = (chit_deck.model_text(b.recipe, b.mesh, _mid_map(b.recipe.ids.mid)).splitlines() for b in (rb, deep))
+    assert len(old) == len(new)
+    plate = next(p.part_id for p in deep.mesh.parts if p.name == "bending_jig")
+    ids = set(np.unique(deep.mesh.elements[deep.mesh.element_part_ids == plate]).tolist())
+    moved = [int(b[:8]) for a, b in zip(old, new) if a != b]
+    assert moved and set(moved) <= ids
+    i = next(k for k, ln in enumerate(new) if ln.endswith("matfit_package_groove"))
+    assert new[i - 2] == "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID"
 
 
 def _contact_row(text: str, title: str) -> str:

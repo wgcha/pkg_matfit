@@ -92,7 +92,8 @@ GROOVE_CONTACT_IMPORTED = 100           # 가져온 패키지: 원본 접촉 하
 
 
 def has_groove(asm: ChitAssembly) -> bool:
-    """후면 압축 받침판 홈(바닥 있는 창)이 있는가: 패키지 바닥이 홈 바닥에 닿으므로 접촉이 필요하다."""
+    """후면 압축 받침판 홈(바닥 있는 창)이 있는가: 패키지가 홈 바닥에 닿거나(음각 오프셋 0) 눌려서 닿게 되므로 접촉이
+    필요하다."""
     return any(b.window is not None and b.window_n0 is not None for b in asm.boxes)
 
 
@@ -742,6 +743,7 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
         phi = np.array([max(b.hi[i] for b in boxes if b.role == "layer") for i in (0, 1, 2)])
         # 시험기 PCB를 쓰면 원점(장착면)과 지그가 시험기 쪽이라 rig_clearance가 본다
         clears: list[tuple[str, float]] = [] if asm.rig_board is not None else [("장착면", float(plo[0]))]
+        floor_gap = ""                      # 음각 오프셋으로 둔 틈(메쉬에서 잰 값). 닿아 있으면 적지 않는다
         for b in boxes:
             if b.role != "fixture":
                 continue
@@ -753,6 +755,9 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
                     gap = float(plo[0]) - float(b.window_n0)     # 홈 바닥 위 패키지(면 접촉 = 0)
                     if gap < -tol:
                         clears.append((f"{b.name} 홈 바닥", gap))
+                    elif gap > tol:
+                        top = min(float(ranges[k][0][0]) for k in layers)
+                        floor_gap = f";패키지 윗면과 홈 바닥 틈={top - float(b.window_n0):.6g}"
             else:
                 if min(b.hi[0], phi[0]) - max(b.lo[0], plo[0]) <= 0:
                     continue        # n 범위가 겹치지 않음
@@ -763,7 +768,7 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
         else:
             worst_c = min(v for _, v in clears)
             out.append(_res("rear_clearance", worst_c >= tol, worst_c, f">= {tol}",
-                            ";".join(f"{n}={v:.6g}" for n, v in clears)))
+                            ";".join(f"{n}={v:.6g}" for n, v in clears) + floor_gap))
 
     # 접합 층 경계 절점 공유(블록 PKG는 블록 안 경계만: (평탄 층 인덱스, 경계 n))
     bonded = c.bonded

@@ -215,6 +215,8 @@ def test_rear_sip_groove_depth_and_checks_use_max_top():
     assert plate.window_n0 == pytest.approx(0.7 - 0.6)
     assert min(b.lo[0] for b in asm.boxes if b.role == "layer") == pytest.approx(plate.window_n0)   # 가장 높은 블록만 닿음
     assert _box(asm, "left_emc").lo[0] > plate.window_n0 + 0.05                                     # 나머지는 떠 있다
+    deep, _ = assemble(pkg, "compression", "rear", plate=dataclasses.replace(thin.plate, groove_offset_mm=0.05))
+    assert _box(deep, "bending_jig").window_n0 == pytest.approx(0.7 - 0.6 - 0.05)                   # 음각 오프셋도 같은 기준
     w = spec.plate.groove_width_mm / 2
     assert (plate.window[0], plate.window[1]) == pytest.approx((spec.placement.offset_a_mm - w,
                                                                 spec.placement.offset_a_mm + w))

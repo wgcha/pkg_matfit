@@ -99,6 +99,21 @@ def test_chit_diagram_explains_position_fields(make_window):
     chit.diagram.grab()
 
 
+def test_chit_diagram_shows_the_groove_offset(qapp):
+    """음각 오프셋: 값이 있으면 옆 단면의 홈이 패키지보다 깊고, 칸을 누르면(0이어도) 틈을 강조한다."""
+    def shot(offset, key="", side="rear"):
+        d = ChitDiagram()
+        d.resize(640, 280)
+        d.set_mode("compression", False)
+        d.set_values({"side": side, "plate.groove_offset_mm": offset})
+        d.set_focus_key(key)
+        assert "음각 오프셋" in d.describe("plate.groove_width_mm") and "틈" in d.describe("plate.groove_offset_mm")
+        return d.grab().toImage()
+    assert shot(0.0) != shot(0.05) and shot(0.05) == shot(0.2)          # 축척 없는 그림: 크기는 같다
+    assert shot(0.0, "plate.groove_offset_mm") != shot(0.0)
+    assert shot(0.0, side="front") == shot(0.05, side="front")
+
+
 @pytest.mark.parametrize("load,groups", [("compression", ("plate", "pcb")), ("bending", ("supports", "pcb"))])
 def test_chit_diagram_explains_material_fields(qapp, load, groups):
     """지그·PCB의 E·ν·ρ 칸: 설명 줄이 있고, 누르면 그 부품이 강조돼 그림이 달라진다."""

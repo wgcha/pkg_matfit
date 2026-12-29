@@ -225,7 +225,8 @@ def _has_groove(recipe: RigRecipe) -> bool:
 
 
 def _groove_contact(lay: "_Parts", recipe: RigRecipe, cid: int) -> list[str]:
-    """후면 압축 받침판 홈: 패키지 층(part list) ↔ 받침판(고정구 part list) 자동 접촉(홈 바닥·옆벽)."""
+    """후면 압축 받침판 홈: 패키지 층(part list) ↔ 받침판(고정구 part list) 자동 접촉(홈 바닥·옆벽). TIED가 아니므로
+    음각 오프셋으로 둔 틈은 처음에 힘을 전하지 않고, PCB가 휘어 틈이 닫히면 그때부터 받친다."""
     sid = recipe.ids.set + SET_PART_LIST_OFFSET + GROOVE_PSET
     L = _part_list(sid, "package_layers", [p.part_id for p in lay.layers])
     L += _contact("*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID", cid, "matfit_package_groove", sid,
