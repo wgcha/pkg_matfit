@@ -95,6 +95,21 @@ def test_untouched_mount_center_keeps_its_digits(qapp, tmp_path, pump):
     assert app.rigs.get(STANDIN_RIG_ID).config.interface.mount_center == (exact[0], 2.5, exact[2])
 
 
+def test_bottom_fix_row_says_what_is_constrained(qapp, tmp_path, pump):
+    """'밑면 고정(SPC)' 줄: 해석에 들어가는 시험기 구속. 뺀 파트는 빠지고, 장착·측정 설정을 저장해도 그대로다."""
+    app = make_chit_project(tmp_path, datasets=False).app()
+    box = _host(app).box
+    box.reload()
+    both = "STAGE 밑면: 충격 방향 병진만 자유, 나머지 고정\nSUPPORT 밑면: 모든 자유도 고정"
+    assert box.base_fix_label.text() == both
+    fix = app.rigs.get(STANDIN_RIG_ID).config.interface.base_fix
+    box.center_spins[1].setValue(box.center_spins[1].value() + 1.0)
+    assert box.flush_interface() and app.rigs.get(STANDIN_RIG_ID).config.interface.base_fix == fix
+    for pid, _how in fix:
+        assert box.set_role(pid, "drop")
+    assert "프로그램이 넣는 구속 없음" in box.base_fix_label.text()
+
+
 def test_drop_report_comes_from_the_tabs_snapshots(qapp, tmp_path):
     app = make_chit_project(tmp_path, datasets=False).app()
     for name, rig in (("m--a", "other"), ("m--b", STANDIN_RIG_ID)):

@@ -756,12 +756,13 @@ def test_unreadable_verify_snapshot_skips_publish(env):
 # chit_rear_comp--pkg_pop, 조건 케이스)으로 D3b 전 커밋(c036b2e)에서 쟀다. v1 모양과 v2 템플릿의 덱 같음은
 # test_v1_migration_decks가 본다. std·combo 값은 그대로.
 # 2026-12-21: CHIT PCB 기본 물성 Al → PCB 대표값(DEFAULT_PCB_ELASTIC)으로 chit_recipe·chit_model_only·combo 값을 다시 쟀다.
+# 2026-12-29: 시험기 밑면 구속(`RigInterface.base_fix`, rig_fixed.k의 *BOUNDARY_SPC_NODE)으로 같은 세 값을 다시 쟀다. 구속을 빼면 앞의 값이 나온다.
 MAIN_PLAN_HASHES = {
     "std_recipe": "963f68a4e7c01afae51a2d6b53fe35d61e31b593285aeaad882324a78f9b841c",
     "std_model_only": "c9797ddf4964c64446171fc19fd81de210b234c63687e16b85ffb89d889105d0",
-    "chit_recipe": "6c7a2028db0661ab8828812b2aa4374fd1f66ba5a4a05af9a7b09876a7c03294",
-    "chit_model_only": "4ab2e6ed5bc7bdcd571759d8b7cdbecd331944925fad666adcf5a3873882d168",
-    "combo_model_only": "8e52fd8951fb3d794d3116a29875e06901ae72f8be4ec768e76fba14667340d9",
+    "chit_recipe": "f01ca8045dcbe3bb9bebcf84de551090b8c64d8d376c9fa8952628bad1f30a1c",
+    "chit_model_only": "5f168b6814e3b3f0a1bacbdca90ab70410f8e4584f0b87990c4812504f2ac36b",
+    "combo_model_only": "cfff6d15208611cf7c5b9149944e070e0f2bbcd752371cb339c1878bf870b97e",
 }
 
 

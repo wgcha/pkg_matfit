@@ -160,9 +160,9 @@ class BendLibraryKind(RecipeLibraryKind):
 
 
 class _RigUsingKind(RecipeLibraryKind):
-    """시험기를 쓰는 종류의 공통 부분. 시험기 이름은 PC마다 다를 수 있어 비교하지 않는다."""
+    """시험기를 쓰는 종류의 공통 부분. 시험기 이름은 PC마다 다를 수 있고, 밑면 구속은 시험기 원본에서 정해지므로 비교하지 않는다."""
 
-    hidden = ("rig.rig_id",)
+    hidden = ("rig.rig_id", "rig.interface.base_fix")
 
     @staticmethod
     def _draft_rig(service: RigMethodStore, rig_id: str | None) -> "RigConfig":

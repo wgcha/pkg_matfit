@@ -87,7 +87,7 @@ def test_flatten_paths_for_pairs_keyed_lists_and_nested_dataclasses():
 def test_flatten_every_leaf_of_rig_config_is_covered():
     flat = flatten(CONFIG)
     assert set(flat) == {"rig_id", "rig_sha256", "roles.101", "roles.102", "interface.impact_axis",
-                         "interface.mount_pid", "interface.mount_center",
+                         "interface.mount_pid", "interface.mount_center", "interface.base_fix",
                          *(f"interface.force.{f.name}" for f in fields(ForceChannelSpec))}
 
 

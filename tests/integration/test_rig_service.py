@@ -123,8 +123,9 @@ def test_set_interface(svc):
             s.set_interface("r1", itf)
         assert e.value.code == ErrorCode.INVALID_INPUT
     new = RigInterface("+z", 10007, (1.0, 2.0, 3.0), ForceChannelSpec("tip", 0, "z", -1.0))
-    assert s.set_interface("r1", new).config.interface == new
-    assert s.get("r1").config.interface == new
+    kept = dataclasses.replace(new, base_fix=base.base_fix)                  # 밑면 구속은 시험기 원본에서 정해진 값 그대로
+    assert s.set_interface("r1", new).config.interface == kept
+    assert s.get("r1").config.interface == kept
 
 
 def test_skeleton_has_no_mesh_and_box_scene(svc):
@@ -166,3 +167,51 @@ def test_import_with_include(svc, tmp_path):
     data, inc = s.source("inc")
     assert inc == {"parts.k": sub.read_bytes()}
     assert rec.config.interface.mount_pid == 1
+
+
+# ---------------------------------------------------------------- 밑면 구속
+
+FIX = ((10007, "slide"), (6534842, "all"))
+
+
+def _forget_base_fix(path: Path) -> None:
+    """밑면 구속이 생기기 전에 저장한 설정 모양으로 되돌린다."""
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    del doc["config"]["interface"]["base_fix"]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_base_fix_reaches_rigs_saved_before_it_existed(svc):
+    s, root = svc
+    rec = s.import_rig(STANDIN, "r1")
+    assert rec.config.interface.base_fix == FIX
+    _forget_base_fix(root / rig_json_path("r1"))
+    old = (root / rig_json_path("r1")).read_bytes()
+    assert s.get("r1") == rec and RigService(LocalProjectFiles(root), LsDynaRigIO()).get("r1") == rec
+    assert (root / rig_json_path("r1")).read_bytes() == old                      # 읽기만으로는 쓰지 않는다
+
+
+@pytest.mark.parametrize("keyword", ["*BOUNDARY_SPC_SET", "*boundary_spc_node_id"])
+def test_rig_with_its_own_spc_is_left_alone(svc, tmp_path, keyword):
+    s, root = svc
+    src = tmp_path / "own.k"
+    card = f"{keyword}\n         1         0         1         1         1         1         1         1\n*END\n".encode()
+    src.write_bytes(STANDIN.read_bytes().removesuffix(b"*END\n") + card)
+    rec = s.import_rig(src, "own")
+    assert rec.config.interface.base_fix == () and s.get("own") == rec
+    assert "base_fix" not in (root / rig_json_path("own")).read_text(encoding="utf-8")
+    out, _ = LsDynaRigIO().write_fixed(*s.source("own"), rec.config)
+    assert out.upper().count(b"*BOUNDARY_SPC") == 1 and card.removesuffix(b"*END\n") in out
+
+
+def test_source_edited_outside_says_what_to_do(svc):
+    s, root = svc
+    rec = s.import_rig(STANDIN, "r1")
+    _forget_base_fix(root / rig_json_path("r1"))
+    path = root / rig_source_path("r1")
+    path.write_bytes(path.read_bytes().replace(b"*END", b"*BOUNDARY_SPC_NODE\n         1\n*END"))
+    assert s.get("r1") == rec                                                    # 목록·칸은 등록한 때의 모델로 보인다
+    with pytest.raises(MatfitError) as e:
+        s.source("r1")
+    assert e.value.code == ErrorCode.HASH_MISMATCH
+    assert "inputs/fixtures/r1" in e.value.message and "새 시험기 ID로 등록" in e.value.message

@@ -15,7 +15,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from ap_pkg_matfit.application import project_templates as pt
+from ap_pkg_matfit.application import project_templates as pt, rig_service
 from ap_pkg_matfit.application.bend_recipes import (
     BendMethod, BendMethodCondition, confirmed_index_path, load_bend_recipe, setup_hash, snapshot_path,
 )
@@ -600,6 +600,37 @@ def test_rig_config_change_reconfirm_refreshes_method(env):
     assert rb.snapshot is None and rb.error is not None and rb.error.code == ErrorCode.NOT_FOUND
     assert "gone_rig" in rb.error.message and "갱신할 수 없다" in rb.error.message
     assert rig_confirmed_hashes(files, f"chit_m--{B}") == (hb,)
+
+
+def test_recipe_confirmed_before_base_fix_asks_for_reconfirm(tmp_path, monkeypatch):
+    """밑면 구속이 생기기 전에 확정한 조합: 확정본·해시는 그대로 읽히고, 표와 4번 검사는 재확정을 알리고, 다시 확정하면 덱에 구속이 든다."""
+    monkeypatch.setattr(rig_service, "default_base_fix", lambda _m: ())
+    fx = make_chit_project(tmp_path, datasets=False)
+    old_app = fx.app()
+    files = old_app.project_service._files  # noqa: SLF001
+    rid = f"{pt.CHIT_METHOD_ID}--{A}"
+    before = {p: p.read_bytes() for p in sorted((fx.root / "test_recipes").rglob("*")) if p.is_file()}
+    (h0,) = rig_confirmed_hashes(files, rid)
+    assert b"*BOUNDARY_SPC" not in files.read_bytes(f"test_recipes/{rid}/{h0[:12]}/rig_fixed.k")
+    monkeypatch.undo()
+
+    app = fx.app()
+    why = "시험기 설정(밑면 고정)이 확정 때와 다르다"
+    state = {(s.method_id, s.package_id): (s.state, s.reason) for s in app.recipe_links.combo_table()}
+    assert state[(pt.CHIT_METHOD_ID, A)] == ("재확정 필요", why)
+    old = load_recipe(files, rid, h0)
+    assert old.rig.interface.base_fix == () and {p: p.read_bytes() for p in before} == before
+    linked = [c.case_id for c in app.project_service.load().cases if c.test_recipe_hash == h0]
+    assert RECIPE_LINKS.get("rig").stale(app.recipe_links.env(), rid) == dict.fromkeys(linked, why)
+
+    [res] = app.recipe_links.confirm_combos("rig", pt.CHIT_METHOD_ID, [A])
+    assert res.error is None and res.snapshot.recipe_hash != h0
+    base = f"test_recipes/{rid}/{res.snapshot.recipe_hash[:12]}"
+    fixed = files.read_bytes(f"{base}/rig_fixed.k")
+    assert fixed.count(b"*BOUNDARY_SPC_NODE") == 1
+    assert files.read_bytes(f"{base}/model.k") == files.read_bytes(f"test_recipes/{rid}/{h0[:12]}/model.k")   # 생성 파트는 그대로
+    state = {(s.method_id, s.package_id): s.state for s in app.recipe_links.combo_table()}
+    assert state[(pt.CHIT_METHOD_ID, A)] == "확정"
 
 
 def test_reconfirm_failure_after_rig_refresh_names_default_reason(env, monkeypatch):

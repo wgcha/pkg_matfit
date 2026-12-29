@@ -1,13 +1,17 @@
 """단계 8 Q1: rig_fixed.k 작성기."""
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+import ap_pkg_matfit
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash
-from ap_pkg_matfit.domain.rig import RigConfig, RigInterface, suggest_roles
+from ap_pkg_matfit.domain.rig import (
+    RigConfig, RigInterface, RigMaterial, base_fix_dof, default_base_fix, suggest_roles,
+)
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.keyword_reader import LsDynaRigIO, read_rig, split_blocks
 
 STANDIN = Path(__file__).resolve().parents[1] / "fixtures" / "lsdyna" / "chit_rig_skeleton10.k"   # 대체·삭제 규칙을 보는 10파트 덱(옛 대역 v2)
@@ -187,3 +191,63 @@ def test_write_model_needs_q4():
             LsDynaRigIO().write_model(None, None, ())  # type: ignore[arg-type]
     else:
         pytest.skip("Q4 chit_deck 병합됨: write_model은 test_lsdyna_chit_deck.py가 검사")
+
+
+# ---------------------------------------------------------------- 밑면 구속(*BOUNDARY_SPC_NODE)
+
+RIG = Path(ap_pkg_matfit.__file__).parent / "resources" / "rigs" / "chit_standin" / "rig.k"     # 내장 표준 시험기
+SUPPORT_PID, STAGE_PID = 6534842, 10007
+
+
+def _spc(out: bytes) -> dict[int, tuple[int, ...]]:
+    rows = [ln.split() for ln in _block(out, "*BOUNDARY_SPC_NODE").decode().splitlines()[1:] if ln[:1] != "$"]
+    assert all(int(r[1]) == 0 and len(r) == 8 for r in rows) and len({r[0] for r in rows}) == len(rows)
+    return {int(r[0]): tuple(int(v) for v in r[2:]) for r in rows}
+
+
+def _write(data: bytes, axis: str = "-x", roles=None, fix=((STAGE_PID, "slide"), (SUPPORT_PID, "all"))) -> bytes:
+    m = read_rig(data, "rig.k").model
+    itf = RigInterface(axis, 10011, base_fix=fix)
+    return LsDynaRigIO().write_fixed(data, {}, RigConfig("r", m.sha256, roles or suggest_roles(m.parts), itf))[0]
+
+
+def _bottom(out: bytes, pid: int) -> set[int]:
+    """요소에서 다시 센 파트 밑면 절점(전역 z 최소)."""
+    mesh = read_rig(out, "rig_fixed.k").mesh
+    xyz = dict(zip(mesh.node_ids.tolist(), mesh.nodes.tolist()))
+    used = {n for n in mesh.conn[mesh.element_part_ids == pid].ravel().tolist() if n > 0}
+    low = min(xyz[n][2] for n in used)
+    return {n for n in used if abs(xyz[n][2] - low) < 1e-6}
+
+
+def test_tester_bottom_faces_are_fixed():
+    """SUPPORT 밑면은 모든 자유도, STAGE 밑면은 충격 방향(x) 병진만 빼고 고정. 다른 절점은 건드리지 않고 시험기 카드도 그대로다."""
+    data = RIG.read_bytes()
+    out, plain = _write(data), _write(data, fix=())
+    spc = _spc(out)
+    assert {n for n, d in spc.items() if d == (1, 1, 1, 1, 1, 1)} == _bottom(out, SUPPORT_PID)
+    assert {n for n, d in spc.items() if d == (0, 1, 1, 1, 1, 1)} == _bottom(out, STAGE_PID)
+    assert len(spc) == len(_bottom(out, SUPPORT_PID)) + len(_bottom(out, STAGE_PID)) > 0
+    assert b"*BOUNDARY" not in plain and out.startswith(plain.removesuffix(b"*END\n")) and out.endswith(b"*END\n")
+    assert max(map(len, out.splitlines())) <= max(80, *map(len, plain.splitlines()))
+    assert out == _write(data)                                                   # 같은 입력 → 같은 바이트
+
+
+def test_bottom_fix_follows_the_impact_axis_and_roles():
+    data = RIG.read_bytes()
+    assert (base_fix_dof("slide", "+y"), base_fix_dof("slide", "-z"), base_fix_dof("all", "-x")) == (
+        (1, 0, 1, 1, 1, 1), (1, 1, 0, 1, 1, 1), (1,) * 6)
+    assert set(_spc(_write(data, "+y")).values()) == {(1,) * 6, (1, 0, 1, 1, 1, 1)}
+    roles = {**dict(suggest_roles(read_rig(data, "rig.k").model.parts)), STAGE_PID: "drop"}
+    assert set(_spc(_write(data, roles=tuple(sorted(roles.items())))).values()) == {(1,) * 6}       # 뺀 파트는 고정하지 않는다
+    assert set(_spc(_write(data, fix=((SUPPORT_PID, "slide"), (SUPPORT_PID, "all")))).values()) == {(1,) * 6}    # 겹치면 합친다
+
+
+def test_default_bottom_fix_by_part_name():
+    m = read_rig(RIG.read_bytes(), "rig.k").model
+    assert default_base_fix(m) == ((STAGE_PID, "slide"), (SUPPORT_PID, "all"))
+    mid = next(p.mid for p in m.parts if p.pid == SUPPORT_PID)
+    rigid = tuple(RigMaterial(x.mid, "*MAT_RIGID_TITLE", x.title, x.ro, x.e, x.pr) if x.mid == mid else x for x in m.materials)
+    assert default_base_fix(replace(m, materials=rigid)) == ((STAGE_PID, "slide"),)      # 강체는 재료 카드가 구속을 정한다
+    renamed = tuple(replace(p, name=f" {p.name.lower()} " if p.pid == STAGE_PID else "JIG_SUPPORT_L") for p in m.parts)
+    assert default_base_fix(replace(m, parts=renamed)) == ((STAGE_PID, "slide"),)        # 이름 전체가 같아야 한다

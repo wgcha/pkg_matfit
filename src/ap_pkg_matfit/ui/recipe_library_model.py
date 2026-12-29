@@ -159,6 +159,8 @@ RIG_LABELS: Mapping[str, ValueLabel] = {
     "interface.force.component": ValueLabel("힘 방향"),
     "interface.force.sign": ValueLabel("힘 부호", choices={1.0: "+", -1.0: "−"}),
     "interface.force.section_plane": ValueLabel("힘 측정 단면 위치"),
+    "interface.base_fix": ValueLabel("밑면 고정"),
+    "interface.base_fix.*": ValueLabel("파트 {} 밑면 고정", choices=chit_model.BASE_FIX_LABELS),
 }
 
 

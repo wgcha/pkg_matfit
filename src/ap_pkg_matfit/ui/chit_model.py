@@ -388,6 +388,19 @@ def part_rows(model: Any, config: Any) -> list[tuple[int, str, int, int, str, st
             for p in sorted(model.parts, key=lambda q: q.pid)]
 
 
+BASE_FIX_LABELS: Mapping[str, str] = {"all": "모든 자유도 고정", "slide": "충격 방향 병진만 자유, 나머지 고정"}
+
+
+def base_fix_text(model: Any, config: Any) -> str:
+    """시험기 밑면 구속 한 줄: 그대로 쓰는 파트마다 이름과 고정 방식."""
+    names = {p.pid: p.name.strip() for p in model.parts}
+    roles = dict(config.roles)
+    rows = [f"{names[pid]} 밑면: {BASE_FIX_LABELS[fix]}" for pid, fix in config.interface.base_fix
+            if roles.get(pid) == "fixed"]
+    return "\n".join(rows) or ("프로그램이 넣는 구속 없음(그대로 쓰는 파트에 SUPPORT·STAGE가 없거나, 시험기 파일에 "
+                               "*BOUNDARY_SPC가 이미 있음)")
+
+
 def recipe_label(recipe_id: str, recipe_hash: str | None) -> str:
     return f"{recipe_id}@{recipe_hash[:8]}" if recipe_hash else recipe_id
 

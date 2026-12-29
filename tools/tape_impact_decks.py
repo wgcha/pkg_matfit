@@ -40,7 +40,7 @@ from ap_pkg_matfit.application._codec import decode  # noqa: E402
 from ap_pkg_matfit.application.ports import (  # noqa: E402
     CardContext, ChannelMap, OutputMapping, RawResultRef, SimulationCase,
 )
-from ap_pkg_matfit.application.rig_service import default_interface  # noqa: E402
+from ap_pkg_matfit.application.rig_service import default_interface, with_base_fix  # noqa: E402
 from ap_pkg_matfit.domain import (  # noqa: E402
     dupont_calc, dupont_case, dupont_geometry, dupont_shear_calc, dupont_shear_case, dupont_shear_geometry,
 )
@@ -169,7 +169,7 @@ def confirm(files: LocalProjectFiles, rig: bytes, frame: TapeFrame, spec: Dupont
     writer = LsDynaRigIO()
     source = writer.read(rig, "rig.k").model
     roles = suggest_roles(source.parts)
-    config = RigConfig("chit_standin", source.sha256, roles, default_interface(source, roles))
+    config = with_base_fix(RigConfig("chit_standin", source.sha256, roles, default_interface(source, roles)), source, (rig,))
     fixed, _report = writer.write_fixed(rig, {}, config)
     parts = tuple(p for p in source.parts if dict(roles)[p.pid] == "fixed")
     asm = kind.build_assembly(config, parts, frame, spec)

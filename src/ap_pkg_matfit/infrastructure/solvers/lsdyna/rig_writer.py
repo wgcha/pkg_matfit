@@ -7,6 +7,7 @@
    `*CONSTRAINED_NODAL_RIGID_BODY` 삭제.
 4. `OWNED_KEYWORD_PREFIXES` 블록 삭제. 나머지 블록은 바이트 그대로.
 5. 모든 삭제를 `RigFixedReport.dropped`에 (종류, ID, 사유)로 남긴다(요소·절점은 파트별 개수로 묶음).
+6. 밑면 구속(`RigInterface.base_fix`)이 있으면 `*END` 앞에 그 파트 밑면 절점의 `*BOUNDARY_SPC_NODE`를 더한다.
 """
 from __future__ import annotations
 
@@ -17,10 +18,11 @@ import numpy as np
 from ap_pkg_matfit.application.ports import RigFixedReport
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
-from ap_pkg_matfit.domain.rig import OWNED_KEYWORD_PREFIXES, PART_ROLES, RigConfig
+from ap_pkg_matfit.domain.rig import OWNED_KEYWORD_PREFIXES, PART_ROLES, RigConfig, base_fix_dof
 
 from .keyword_reader import RigDeck, SetRec, parse_deck
 
+BASE_TOL_MM = 1e-3                     # 밑면 판정: 파트 z 최솟값에서 이 안의 절점(좌표 자릿수 차이만 흡수)
 _SET_KIND_BY_TYPE = {0: "segment", 2: "part", 6: "part", 4: "node"}
 
 
@@ -59,14 +61,44 @@ def write_fixed(data: bytes, includes: Mapping[str, bytes], config: RigConfig) -
     excluded = {pid for pid, r in roles.items() if r != "fixed"}
     kept_parts = tuple(sorted(pid for pid, r in roles.items() if r == "fixed"))
     eol = _eol(data)
-    out_bytes, dropped = _rewrite(deck, roles, excluded, eol, src_sha, content_hash(config.roles))
+    out_bytes, dropped = _rewrite(deck, roles, excluded, eol, src_sha, content_hash(config.roles),
+                                  _base_spc(deck, config, set(kept_parts)))
     report = RigFixedReport(src_sha, sha256_bytes(out_bytes), content_hash(config.roles), kept_parts,
                             tuple(sorted(dropped)))
     return out_bytes, report
 
 
+def _base_spc(deck: RigDeck, config: RigConfig, kept: set[int]) -> list[str]:
+    """남긴 파트의 밑면(전역 z 최소면) 절점 구속 카드. 두 파트가 나눠 쓰는 절점은 고정 자유도를 합쳐 한 줄로 쓴다."""
+    fixes = [(pid, base_fix_dof(fix, config.interface.impact_axis)) for pid, fix in config.interface.base_fix
+             if pid in kept]
+    node_ids, xyz, _eids, epids, conn, _kinds = deck.mesh_arrays()
+    if not fixes or not node_ids.size or not epids.size:
+        return []
+    order = np.argsort(node_ids, kind="stable")
+    dof: dict[int, tuple[int, ...]] = {}
+    notes = []
+    for pid, want in fixes:
+        nids = np.unique(conn[epids == pid])
+        nids = nids[nids > 0]
+        if not nids.size:
+            continue
+        z = xyz[order[np.searchsorted(node_ids[order], nids)], 2]
+        base = nids[z <= z.min() + BASE_TOL_MM].tolist()
+        notes.append(f"$ part {pid} bottom face z = {float(z.min()):.6g}: {len(base)} nodes, "
+                     f"dof (x y z rx ry rz) {' '.join(map(str, want))}")
+        for n in base:
+            dof[n] = tuple(max(a, b) for a, b in zip(want, dof.get(n, want)))
+    if not dof:
+        return []
+    names = ("cid", "dofx", "dofy", "dofz", "dofrx", "dofry", "dofrz")
+    return ["$ matfit: tester bottom faces", *notes, "*BOUNDARY_SPC_NODE",
+            "$#" + "nid".rjust(8) + "".join(n.rjust(10) for n in names),
+            *("".join(f"{v:10d}" for v in (n, 0, *dof[n])) for n in sorted(dof))]
+
+
 def _rewrite(deck: RigDeck, roles: Mapping[int, str], excluded: set[int], eol: bytes,
-             src_sha: str, roles_hash: str) -> tuple[bytes, list[tuple[str, int, str]]]:
+             src_sha: str, roles_hash: str, added: list[str]) -> tuple[bytes, list[tuple[str, int, str]]]:
     blocks = deck.blocks
     dropped: list[tuple[str, int, str]] = []
     drop_lines: dict[int, set[int]] = {}           # 블록 → 지울 줄 인덱스
@@ -208,6 +240,7 @@ def _rewrite(deck: RigDeck, roles: Mapping[int, str], excluded: set[int], eol: b
                 out.extend(rl[i])
             if i not in dl:
                 out.append(_terminated(ln, eol))
+    out.extend(ln.encode("ascii") + eol for ln in added)
     out.append(b"*END" + eol)
     return b"".join(out), dropped
 
