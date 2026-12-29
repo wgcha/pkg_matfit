@@ -19,6 +19,7 @@ Vec3 = tuple[float, float, float]
 PartRole = Literal["fixed", "replace", "drop"]
 ImpactAxis = Literal["-x", "+x", "-y", "+y", "-z", "+z"]
 ElementKind = Literal["hex8", "penta6", "tet4", "tet10"]
+BaseFix = Literal["all", "slide"]           # 밑면 구속: 모든 자유도 고정 / 충격 방향 병진만 자유
 
 PART_ROLES: tuple[str, ...] = ("fixed", "replace", "drop")
 IMPACT_AXES: tuple[str, ...] = ("-x", "+x", "-y", "+y", "-z", "+z")
@@ -32,6 +33,9 @@ OWNED_KEYWORD_PREFIXES: tuple[str, ...] = ("*CONTROL_TERMINATION", "*DATABASE_",
 # 시편 패키지 파트(프로그램이 새로 만든다): 치수 유도에 쓰지 않도록 replace가 아니라 drop(이슈 #15)
 DROP_PATTERNS: tuple[str, ...] = (r"^PKG", r"^PACKAGE", r"^DIE", r"^EMC", r"^MOLD", r"^SUBSTRATE", r"^SOLDER",
                                   r"^UNDERFILL", r"^CHIP")
+
+# 밑면(전역 z 최소면)을 `*BOUNDARY_SPC`로 고정하는 시험기 파트 이름(대소문자·앞뒤 공백 무시, 이름 전체가 같아야 한다)
+BASE_FIX_NAMES: dict[str, BaseFix] = {"SUPPORT": "all", "STAGE": "slide"}
 
 _REPLACE_RE = tuple(re.compile(p, re.IGNORECASE) for p in REPLACE_PATTERNS)
 _DROP_RE = tuple(re.compile(p, re.IGNORECASE) for p in DROP_PATTERNS)
@@ -187,6 +191,9 @@ class RigInterface:
     mount_pid: int = 0
     mount_center: tuple[float, float, float] = (0.0, 0.0, 0.0)   # 전역, n 성분 무시
     force: ForceChannelSpec = ForceChannelSpec()
+    # 밑면을 고정하는 파트 (PID, 방식), PID 정렬. 시험기 원본에서 정해지는 값이라(`rig_service`가 채운다) 직접 고치지 않는다.
+    # 빈 값 = 넣는 구속 없음, 저장·해시에서 빠진다(구속을 넣기 전에 확정한 레시피의 해시 유지)
+    base_fix: tuple[tuple[int, BaseFix], ...] = field(default=(), metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +215,21 @@ def suggest_roles(parts: Sequence[RigPart]) -> tuple[tuple[int, PartRole], ...]:
                           else "drop" if any(r.match(name) for r in _DROP_RE) else "fixed")
         out.append((int(p.pid), role))
     return tuple(out)
+
+
+def default_base_fix(model: RigModel) -> tuple[tuple[int, BaseFix], ...]:
+    """이름이 `BASE_FIX_NAMES`인 파트의 밑면 구속. 역할은 보지 않는다(빼거나 새로 만드는 파트는 rig_fixed.k를 쓸 때 건너뛴다).
+    강체 재료 파트는 절점 구속이 듣지 않으므로(강체 구속은 재료 카드가 정한다) 뺀다."""
+    rigid = {m.mid for m in model.materials if m.keyword.strip().upper().startswith(("*MAT_RIGID", "*MAT_020"))}
+    return tuple((p.pid, BASE_FIX_NAMES[p.name.strip().upper()]) for p in sorted(model.parts, key=lambda q: q.pid)
+                 if p.name.strip().upper() in BASE_FIX_NAMES and p.mid not in rigid)
+
+
+def base_fix_dof(fix: BaseFix, axis: ImpactAxis) -> tuple[int, int, int, int, int, int]:
+    """`*BOUNDARY_SPC`의 (dofx, dofy, dofz, dofrx, dofry, dofrz), 1 = 고정. slide는 충격 축 병진만 0."""
+    free = "xyz".index(axis[1]) if fix == "slide" else -1
+    x, y, z = (int(i != free) for i in range(3))
+    return x, y, z, 1, 1, 1
 
 
 def rig_config_issues(model: RigModel, config: RigConfig) -> tuple[Issue, ...]:

@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 
 def rig_config_change(cur: "RigConfig | None", old: "RigConfig") -> str | None:
-    """지금 시험기 설정(하중 채널·충격 축·장착 파트·파트 역할)이 확정 스냅샷(`old`)과 다르면 사유, 같거나
+    """지금 시험기 설정(하중 채널·충격 축·장착 파트·밑면 고정·파트 역할)이 확정 스냅샷(`old`)과 다르면 사유, 같거나
     비교할 수 없으면 None. rig 원본(.k)이 바뀐 경우는 컴파일러가 따로 경고하므로 여기서는 보지 않는다."""
     if cur is None or cur.rig_sha256 != old.rig_sha256:
         return None
@@ -37,6 +37,8 @@ def rig_config_change(cur: "RigConfig | None", old: "RigConfig") -> str | None:
     if cur.interface.mount_pid != old.interface.mount_pid or \
             tuple(cur.interface.mount_center) != tuple(old.interface.mount_center):
         diffs.append("장착 파트")
+    if cur.interface.base_fix != old.interface.base_fix:
+        diffs.append("밑면 고정")
     if tuple(cur.roles) != tuple(old.roles):
         diffs.append("파트 역할")
     return f"시험기 설정({'·'.join(diffs)})이 확정 때와 다르다" if diffs else None

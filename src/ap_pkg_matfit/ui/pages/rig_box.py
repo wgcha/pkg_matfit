@@ -83,6 +83,8 @@ class RigBox(QWidget):
             sp.setDecimals(3)
             sp.setKeyboardTracking(False)
         self.force_combo = QComboBox()
+        self.base_fix_label = QLabel("")
+        self.base_fix_label.setWordWrap(True)
         self.iface_note = QLabel("값을 바꾸면 바로 저장됩니다.")
         theme.muted(self.iface_note)
         self._iface_filling = False
@@ -127,6 +129,7 @@ class RigBox(QWidget):
             crow.addWidget(sp, 1)
         il.addRow("장착 중심 [mm]", crow)
         il.addRow("하중 측정 위치(센서)", self.force_combo)
+        il.addRow("밑면 고정(SPC)", self.base_fix_label)
         il.addRow("", self.iface_note)
         drop = QWidget()
         dl = QVBoxLayout(drop)
@@ -324,6 +327,7 @@ class RigBox(QWidget):
         f = ifc.force
         key = f"{f.contact}:{f.entity_id}" if f.contact in ("rig", "section") else "tip:0"
         self.force_combo.setCurrentIndex(max(0, self.force_combo.findData(key)))
+        self.base_fix_label.setText(cm.base_fix_text(m, rec.config))
 
     def _interface_changed(self) -> None:
         """인터페이스 칸 변경 → 잠시 뒤 자동 저장(연달아 바꾸면 한 번만)."""

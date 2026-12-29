@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -18,7 +18,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.rig import (
     IMPACT_AXES, PART_ROLES, ForceChannelSpec, PartRole, RigConfig, RigInterface, RigMesh, RigModel, RigPart,
-    RigScene, mount_face, suggest_roles,
+    RigScene, default_base_fix, mount_face, suggest_roles,
 )
 from ap_pkg_matfit.domain.rig_surface import boundary_scene
 
@@ -31,6 +31,7 @@ FIXTURES_DIR = "inputs/fixtures"
 INDEX_FILE = f"{FIXTURES_DIR}/index.json"
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _INCLUDE_NAME_RE = re.compile(r"^[^/\\:*?\"<>|]+$")
+_SPC_RE = re.compile(rb"^\*BOUNDARY_SPC", re.IGNORECASE | re.MULTILINE)
 
 
 def rig_source_path(rig_id: str) -> str:
@@ -129,6 +130,15 @@ def default_interface(model: RigModel, roles: Sequence[tuple[int, PartRole]]) ->
     return RigInterface(axis, mount.pid if mount is not None else 0, center or (0.0, 0.0, 0.0), force)
 
 
+def with_base_fix(config: RigConfig, model: RigModel, sources: Iterable[bytes]) -> RigConfig:
+    """밑면 구속(`RigInterface.base_fix`)을 채운 설정. 원본(`sources` = rig.k와 include)에 `*BOUNDARY_SPC`가 있으면 원본의 구속을
+    쓰므로 더하지 않는다."""
+    fix = default_base_fix(model)
+    if not fix or any(_SPC_RE.search(b) for b in sources):
+        return config
+    return replace(config, interface=replace(config.interface, base_fix=fix))
+
+
 class RigService:
     """`base_dir` 아래에 rig를 둔다. 프로젝트는 기본값 `inputs/fixtures`, 전역 라이브러리는 `rigs`·`jigs`."""
 
@@ -138,6 +148,7 @@ class RigService:
         self._base = base_dir.rstrip("/")
         self._mesh_cache: dict[str, RigMesh | None] = {}
         self._scene_cache: dict[tuple[str, tuple[int, ...]], RigScene] = {}
+        self._spc_cache: dict[str, bool] = {}           # 원본 sha256 → 원본에 *BOUNDARY_SPC가 있는가
 
     # -------------------------------------------------------------- 경로
 
@@ -177,7 +188,8 @@ class RigService:
         result = self._io.read(data, Path(source).name, inc)
         model = replace(result.model, rig_id=rig_id)
         roles = suggest_roles(model.parts)
-        config = RigConfig(rig_id, model.sha256, roles, default_interface(model, roles))
+        config = with_base_fix(RigConfig(rig_id, model.sha256, roles, default_interface(model, roles)), model,
+                               (data, *inc.values()))
         ref = self._files.write_bytes_atomic(self._src(rig_id), data, kind="rig_source")
         for name, blob in sorted(inc.items()):
             self._files.write_bytes_atomic(self._inc(rig_id, name), blob, kind="rig_include")
@@ -205,14 +217,36 @@ class RigService:
         config: RigConfig = decode(RigConfig, data["config"])
         sha = model.sha256
         ref = ArtifactRef(f"rig_source-{sha[:12]}", self._src(rig_id), "rig_source", 1, sha)
-        return RigRecord(model, config, ref)
+        return RigRecord(model, self._filled(config, model), ref)
+
+    def _filled(self, config: RigConfig, model: RigModel) -> RigConfig:
+        """밑면 구속이 생기기 전에 저장한 설정(예전 프로젝트의 시험기 사본·라이브러리)도 지금 규칙으로 채운다(쓰기 없음)."""
+        if config.interface.base_fix or not default_base_fix(model):
+            return config
+        if model.sha256 not in self._spc_cache:
+            try:
+                data, inc = self._read_source(model)
+            except MatfitError:                     # 원본을 읽을 수 없다: 확정이 `source`의 오류로 막힌다
+                return with_base_fix(config, model, ())
+            self._spc_cache[model.sha256] = any(_SPC_RE.search(b) for b in (data, *inc.values()))
+        return config if self._spc_cache[model.sha256] else with_base_fix(config, model, ())
 
     def source(self, rig_id: str) -> tuple[bytes, dict[str, bytes]]:
         """원본 rig.k 바이트(sha 검증)와 include {이름: 바이트}. `RigKeywordIO.write_fixed` 입력용."""
-        rec = self.get(rig_id)
-        data = self._files.read_bytes(self._src(rig_id), expect_sha256=rec.model.sha256)
-        inc = {name: self._files.read_bytes(self._inc(rig_id, name), expect_sha256=sha)
-               for name, sha in rec.model.includes}
+        return self._read_source(self.get(rig_id).model)
+
+    def _read_source(self, model: RigModel) -> tuple[bytes, dict[str, bytes]]:
+        rig_id = model.rig_id
+        try:
+            data = self._files.read_bytes(self._src(rig_id), expect_sha256=model.sha256)
+            inc = {name: self._files.read_bytes(self._inc(rig_id, name), expect_sha256=sha)
+                   for name, sha in model.includes}
+        except MatfitError as e:
+            if e.code != ErrorCode.HASH_MISMATCH:
+                raise
+            raise MatfitError(e.code, f"시험기 {rig_id}의 모델 파일이 등록한 뒤 바깥에서 바뀌었습니다({self._base}/{rig_id}). 고친 모델을 "
+                                      "쓰려면 그 파일을 새 시험기 ID로 등록하고, 아니면 원래 파일로 되돌리세요",
+                              detail=e.detail) from e
         return data, inc
 
     # -------------------------------------------------------------- 역할·인터페이스
@@ -367,7 +401,8 @@ def apply_interface(rec: RigRecord, interface: RigInterface) -> RigConfig:
         raise _invalid(f"힘 성분 오류: {f.component!r}", "interface.force.component")
     if not (math.isfinite(f.sign) and f.sign != 0.0):
         raise _invalid("힘 부호는 0이 아닌 유한값", "interface.force.sign")
-    interface = replace(interface, mount_center=(float(c[0]), float(c[1]), float(c[2])))
+    interface = replace(interface, mount_center=(float(c[0]), float(c[1]), float(c[2])),
+                        base_fix=rec.config.interface.base_fix)         # 시험기 원본에서 정해진 값(설정으로 바꾸지 않는다)
     return replace(rec.config, interface=interface)
 
 

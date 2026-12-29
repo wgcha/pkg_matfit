@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 import ap_pkg_matfit
+from ap_pkg_matfit.application import rig_service
 from ap_pkg_matfit.application.rig_library import FixtureLibrary, ProjectRigs
 from ap_pkg_matfit.application.rig_service import RigService
 from ap_pkg_matfit.domain.errors import MatfitError
@@ -119,3 +121,25 @@ def test_migrate_skips_copy_when_library_has_same_source_under_another_id(env):
     [item] = rigs.migrate_to_library()
     assert (item.rig_id, item.library_id, item.status) == ("old_rig", "rig_a", "same")
     assert not (root / "rigs/old_rig").exists() and rigs.origin("old_rig") == "project"
+
+
+def test_base_fix_reaches_overlays_and_project_copies_saved_before_it(env, monkeypatch):
+    """밑면 구속이 생기기 전에 저장한 프로젝트 덮어쓰기(`inputs/rig_refs`)와 시험기 사본(`inputs/fixtures`)도 읽을 때 채운다."""
+    lib, rigs, _r, proj, io = env
+    fix = ((10007, "slide"), (6534842, "all"))
+    monkeypatch.setattr(rig_service, "default_base_fix", lambda _m: ())
+    lib.ensure_builtin("chit_standin", STANDIN)
+    rigs.set_interface("chit_standin", replace(rigs.get("chit_standin").config.interface, mount_center=(1.0, 2.0, 3.0)))
+    RigService(LocalProjectFiles(proj), io).import_rig(STANDIN, "copy")
+    texts = [(proj / p).read_text(encoding="utf-8") for p in ("inputs/rig_refs/chit_standin.json", "inputs/fixtures/copy/rig.json")]
+    assert not any("base_fix" in t for t in texts)
+    assert rigs.get("chit_standin").config.interface.base_fix == rigs.get("copy").config.interface.base_fix == ()
+    monkeypatch.undo()
+    assert rigs.origin("chit_standin") == "builtin" and rigs.origin("copy") == "project"
+    for rid, center in (("chit_standin", (1.0, 2.0, 3.0)), ("copy", rigs.get("copy").config.interface.mount_center)):
+        itf = rigs.get(rid).config.interface
+        assert (itf.base_fix, itf.mount_center) == (fix, center)
+        assert b"*BOUNDARY_SPC_NODE" in io.write_fixed(*rigs.source(rid), rigs.get(rid).config)[0]
+    # 다른 설정에 맞추기: 구속 칸이 없는 예전 설정도 같은 설정으로 본다
+    old = replace(rigs.get("copy").config, interface=replace(rigs.get("copy").config.interface, base_fix=()))
+    assert rigs.match_config(old, ()).action == "same" and rigs.apply_config(old, "copy").config.interface.base_fix == fix

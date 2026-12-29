@@ -372,7 +372,8 @@ class ProjectRigs(_ConfigMatching):
         if not isinstance(data, Mapping) or data.get("rig_sha256") != rec.model.sha256 or "config" not in data:
             return rec                      # 원본이 바뀐 참조는 무시(라이브러리 기본 설정)
         config: RigConfig = decode(RigConfig, data["config"])
-        return replace(rec, config=config)
+        fix = rec.config.interface.base_fix          # 시험기 원본에서 정해진 값: 그 전에 저장한 덮어쓰기에도 채운다
+        return replace(rec, config=replace(config, interface=replace(config.interface, base_fix=fix)))
 
     def _write_config(self, rec: RigRecord, config: RigConfig) -> RigRecord:
         """검사를 마친 설정 쓰기: 프로젝트 복사본은 rig.json, 전역 시험기는 프로젝트 덮어쓰기. 같으면 쓰지 않는다."""
@@ -446,7 +447,9 @@ def _source_differs(rig_id: str) -> MatfitError:
 
 
 def _config_changes(cur: RigConfig, want: RigConfig) -> tuple[ValueChange, ...]:
-    return diff_values(flatten(cur, ("rig_id",)), flatten(want, ("rig_id",)))
+    """바뀐 값. 밑면 구속은 시험기 원본에서 정해지고 `apply_interface`가 바꾸지 않으므로 견주지 않는다."""
+    skip = ("rig_id", "interface.base_fix")
+    return diff_values(flatten(cur, skip), flatten(want, skip))
 
 
 def _wanted_config(rec: RigRecord, want: RigConfig) -> RigConfig:
