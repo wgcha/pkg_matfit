@@ -26,7 +26,9 @@ DESCRIPTIONS: Mapping[str, str] = {
     "plate.thickness_mm": "받침판의 n 방향 두께.",
     "plate.size_a_mm": "받침판의 a 방향 크기.", "plate.size_b_mm": "받침판의 b 방향 크기.",
     "plate.groove_width_mm": "후면 압축 받침판 홈의 a 방향 폭(충격 축이 -x면 전역 y). 홈은 패키지 중심에 두고 "
-                             "b 방향(전역 z)으로 받침판 끝까지, 깊이는 패키지 높이만큼 판다.",
+                             "b 방향(전역 z)으로 받침판 끝까지, 깊이는 패키지 높이 + 음각 오프셋만큼 판다.",
+    "plate.groove_offset_mm": "후면 압축 받침판 홈을 패키지 높이보다 더 판 깊이 = 처음에 패키지 윗면과 홈 바닥 사이의 틈. "
+                              "0 = 닿은 채 시작.",
     "pcb.thickness_mm": "PCB의 n 방향 두께.", "pcb.size_a_mm": "PCB의 a 방향 크기.",
     "pcb.size_b_mm": "PCB의 b 방향 크기.",
     "tip.diameter_mm": "팁 원기둥 지름.", "tip.length_mm": "팁 앞 꼭짓점에서 뒷면까지 n 방향 길이.",
@@ -231,8 +233,10 @@ class ChitDiagram(VariableDiagram):
                       on=self._is("plate.size_a_mm") or self._material("plate"))
             tkey, lab = "plate.thickness_mm", "받침판 두께"
         rear = self._rear_groove()
-        p.setPen(self._pen(self._is(tkey)))
-        p.drawText(QPointF(x1 + 8, base - tf / 2 + 4), lab if not self.rig_board else "시험기 지그")
+        on_off = rear and self._is("plate.groove_offset_mm")
+        if not on_off:                  # 음각 오프셋을 볼 때는 이 자리에 그 이름을 적는다
+            p.setPen(self._pen(self._is(tkey)))
+            p.drawText(QPointF(x1 + 8, base - tf / 2 + 4), lab if not self.rig_board else "시험기 지그")
         # PCB
         tp = 0.9 * u
         pcb_y = base - tf - tp
@@ -246,20 +250,30 @@ class ChitDiagram(VariableDiagram):
         if self._rear_bend():     # 후면 굽힘: 패키지는 PCB 아래(두 지지 블록 사이), 팁은 PCB 윗면을 친다
             self._box(p, QRectF(mid - pw / 2, pcb_y + tp, pw, min(pk, tf - 2)), COL["pkg"], "패키지")
             pkg_top = pcb_y
-        elif rear:      # 후면 압축: PCB 아래 패키지가 받침판 윗면 홈(깊이 = 패키지 높이)에 들어간다
+        elif rear:      # 후면 압축: PCB 아래 패키지가 받침판 윗면 홈(깊이 = 패키지 높이 + 음각 오프셋)에 들어간다
             gw = pw * 1.5
             on = self._is("plate.groove_width_mm")
+            gap_n = 0.4 * u if on_off or float(self.values.get("plate.groove_offset_mm") or 0.0) > 0 else 0.0
+            floor = base - tf + pk + gap_n
             p.setPen(Qt.NoPen)
             p.setBrush(QBrush(QColor("#FFFFFF")))
-            p.drawRect(QRectF(mid - gw / 2, base - tf, gw, pk))
+            p.drawRect(QRectF(mid - gw / 2, base - tf, gw, pk + gap_n))
             p.setPen(self._pen(on))
-            p.drawLine(QPointF(mid - gw / 2, base - tf), QPointF(mid - gw / 2, base - tf + pk))
-            p.drawLine(QPointF(mid - gw / 2, base - tf + pk), QPointF(mid + gw / 2, base - tf + pk))
-            p.drawLine(QPointF(mid + gw / 2, base - tf + pk), QPointF(mid + gw / 2, base - tf))
+            p.drawLine(QPointF(mid - gw / 2, base - tf), QPointF(mid - gw / 2, floor))
+            p.drawLine(QPointF(mid - gw / 2, floor), QPointF(mid + gw / 2, floor))
+            p.drawLine(QPointF(mid + gw / 2, floor), QPointF(mid + gw / 2, base - tf))
             self._box(p, QRectF(mid - pw / 2, base - tf, pw, pk), COL["pkg"])
             p.setPen(INK)
-            p.drawText(QRectF(r.left() + 8, base - tf + pk - 14, mid - gw / 2 - r.left() - 12, 14),
+            p.drawText(QRectF(r.left() + 8, floor - 14, mid - gw / 2 - r.left() - 12, 14),
                        Qt.AlignRight | Qt.AlignVCenter, "홈 깊이")
+            if on_off:                  # 패키지 윗면 ↔ 홈 바닥 틈
+                p.fillRect(QRectF(mid - pw / 2, floor - gap_n, pw, gap_n), ACCENT)
+                y = floor - gap_n / 2
+                p.setPen(QPen(ACCENT, 1))
+                p.drawLine(QPointF(mid + pw / 2, y), QPointF(x1 + 6, y))
+                p.save()                # 굵은 글꼴이 아래 그림으로 넘어가지 않게
+                self._label(p, QPointF(x1 + 8, y + 4), "음각 오프셋", True)
+                p.restore()
             pkg_top = pcb_y
         else:
             pkg_top = pcb_y - pk

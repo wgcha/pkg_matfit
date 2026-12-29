@@ -693,6 +693,25 @@ def test_rear_compression_groove_generates_and_diagram(panel, chit_app, pump):
     panel.viewer.canvas.grab()
 
 
+def test_groove_offset_field_reaches_the_model(panel, chit_app, pump):
+    """음각 오프셋 칸은 후면 압축에서만 켜지고, 넣은 값이 저장·미리보기 모델의 틈이 된다."""
+    panel.show_tab("jig")
+    spin = panel.spins["plate.groove_offset_mm"]
+    panel.set_load("compression", "front")
+    assert not spin.isEnabled()
+    panel.set_load("compression", "rear")
+    assert spin.isEnabled() and panel.new_method(), panel.message.text()
+    assert (spin.value(), spin.minimum(), spin.singleStep()) == (0.0, 0.0, 0.01)
+    panel.set_value("plate.groove_offset_mm", 0.05)
+    assert panel.generate()
+    _idle(panel, pump)
+    assert panel.method().chit.plate.groove_offset_mm == 0.05
+    ct = panel.check_table
+    assert all(ct.item(r, 1).text() == "통과" for r in range(ct.rowCount()))
+    assert any("홈 바닥 틈=0.05" in ct.item(r, c).text() + ct.item(r, c).toolTip()
+               for r in range(ct.rowCount()) for c in range(ct.columnCount()) if ct.item(r, c))
+
+
 def test_no_method_disables_preview_and_confirm(qapp, tmp_path):
     """CHIT 시험 레시피(방법)가 없으면 [미리보기]·[시험 레시피 확정]·[조건 추가]는 꺼지고 배지 '시험 레시피 없음'
     (굽힘 방법·대역 시험기만 있는 프로젝트)."""

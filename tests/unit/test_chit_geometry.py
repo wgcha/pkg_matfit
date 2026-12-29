@@ -15,9 +15,10 @@ from ap_pkg_matfit.domain.chit_geometry import (
     default_spec,
     validate_chit,
 )
-from ap_pkg_matfit.domain.chit_spec import ElasticSpec, IdPlan, RigRecipe
+from ap_pkg_matfit.domain.chit_spec import ElasticSpec, IdPlan, RigRecipe, recipe_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
+from ap_pkg_matfit.domain.hashing import to_jsonable
 from ap_pkg_matfit.domain.rig import RigMaterial
 from ap_pkg_matfit.domain.tests import JigProfile, LoadSpec, OutputRequest, TestSetup
 from ap_pkg_matfit.infrastructure.files.knowledge_files import BUILTIN_CATALOG, builtin_knowledge_dir
@@ -125,6 +126,42 @@ def test_stack_compression_rear_has_window():
     assert asm.tip.apex_n == pytest.approx(7.8 + spec.tip.initial_gap_mm)
 
 
+def test_rear_groove_offset_leaves_a_gap_under_the_package():
+    """음각 오프셋: 홈 바닥만 그만큼 내려가고(패키지 윗면과 틈), 받침판 윗면·PCB·패키지·팁 자리는 그대로다."""
+    base, spec = _asm("compression", "rear")
+    assert spec.plate.groove_offset_mm == 0.0
+    asm, _ = _asm("compression", "rear", plate=dataclasses.replace(spec.plate, groove_offset_mm=0.05))
+    plate, old = _box(asm, "bending_jig"), _box(base, "bending_jig")
+    assert plate.window_n0 == pytest.approx(6.45) and old.window_n0 == pytest.approx(6.5)
+    assert min(b.lo[0] for b in asm.boxes if b.role == "layer") - plate.window_n0 == pytest.approx(0.05)
+    assert dataclasses.replace(plate, window_n0=old.window_n0) == old
+    assert [b for b in asm.boxes if b.name != "bending_jig"] == [b for b in base.boxes if b.name != "bending_jig"]
+    assert (asm.tip, asm.layer_n) == (base.tip, base.layer_n)
+    # 홈을 파지 않는 전면 압축에는 영향이 없다
+    front, _ = _asm("compression", "front", plate=dataclasses.replace(spec.plate, groove_offset_mm=0.05))
+    assert front == _asm("compression", "front")[0]
+
+
+@pytest.mark.parametrize("offset", [-0.05, float("nan"), None])
+def test_groove_offset_must_not_be_negative(offset):
+    parts, cfg = rig()
+    spec = default_spec(parts, cfg, "compression", "rear")
+    bad = dataclasses.replace(spec, plate=dataclasses.replace(spec.plate, groove_offset_mm=offset))
+    issues = [i for i in validate_chit(bad, package()) if i.path == "chit.plate.groove_offset_mm"]
+    assert len(issues) == 1 and "0 이상" in issues[0].message
+
+
+def test_default_groove_offset_keeps_the_recipe_hash():
+    """0(기본값)은 저장·해시에서 빠져 예전에 확정한 레시피가 그대로이고, 값을 넣으면 해시가 바뀐다."""
+    parts, cfg = rig()
+    spec = default_spec(parts, cfg, "compression", "rear")
+    moved = dataclasses.replace(spec, plate=dataclasses.replace(spec.plate, groove_offset_mm=0.05))
+    assert "groove_offset_mm" not in to_jsonable(spec)["plate"]
+    assert to_jsonable(moved)["plate"]["groove_offset_mm"] == 0.05
+    a, b = (recipe_hash(cfg, "0" * 64, "0" * 64, s, IdPlan()) for s in (spec, moved))
+    assert a != b
+
+
 def test_stack_bending_front_and_rear():
     asm, spec = _asm("bending", "front")
     l, r = _box(asm, "jig_support_l"), _box(asm, "jig_support_r")
@@ -156,8 +193,12 @@ def test_rear_compression_groove_deeper_than_plate_says_how_to_fix():
     msgs = [i.message for i in validate_chit(thin, package()) if i.path == "chit.plate.thickness_mm"]
     assert len(msgs) == 1
     assert "0.5 mm" in msgs[0] and "받침판 두께 0.4 mm" in msgs[0] and "0.5001 mm보다 크게" in msgs[0]
-    assert "장착면" not in msgs[0]
+    assert "장착면" not in msgs[0] and "음각 오프셋" not in msgs[0]
     assert validate_chit(spec, package()) == ()                    # 기본 두께는 통과(바이트 동일 경로)
+    deep = dataclasses.replace(spec, plate=dataclasses.replace(spec.plate, thickness_mm=0.6, groove_offset_mm=0.2))
+    msgs = [i.message for i in validate_chit(deep, package()) if i.path == "chit.plate.thickness_mm"]
+    assert len(msgs) == 1 and "패키지 높이 0.5 + 음각 오프셋 0.2" in msgs[0]
+    assert "0.7001 mm보다 크게 하거나 음각 오프셋을 줄이라" in msgs[0]
 
 
 def test_rear_compression_without_pocket_fails():

@@ -242,6 +242,14 @@ def test_x_normal_model_gets_thickness_mount_and_rear_groove(chit):
     assert (pkg.length_mm, pkg.width_mm, imp.height_mm) == pytest.approx((10.0, 10.0, 1.35))
     r = _confirm(app, rid="imp_rear_x", pkg="pkg_imp_x")
     assert all(c.passed for c in r.mesh_checks)
+    # 음각 오프셋: 가져온 모델의 가장 높은 면과 홈 바닥 사이 틈
+    m = app.rig_recipes.new_method("imp_rear_gap", "chit_standin", "compression", "rear", applies_to=("pkg_imp_x",))
+    chit_gap = dataclasses.replace(m.chit, plate=dataclasses.replace(m.chit.plate, groove_offset_mm=0.05))
+    pv = app.rig_recipes.generate(RigRecipeDraft(combo_id("imp_rear_gap", "pkg_imp_x"), m.rig, "pkg_imp_x", chit_gap,
+                                                 m.ids))
+    assert all(c.passed for c in pv.mesh.checks)
+    detail = next(c.detail for c in pv.mesh.checks if c.name == "rear_clearance")
+    assert "패키지 윗면과 홈 바닥 틈=0.05" in detail
 
 
 def test_side_mounted_package_error_points_to_mount_face(chit):

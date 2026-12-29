@@ -148,6 +148,7 @@ class Field:
     hi: float
     decimals: int = 3
     integer: bool = False
+    step: float = 1.0       # 칸의 위아래 단추 한 번에 바뀌는 양
 
 
 # 탄성 재료 값(E·ν·ρ)을 칸으로 두는 묶음: 지그 지지·받침판·PCB(`ElasticSpec`)
@@ -166,10 +167,10 @@ def value_scale(key: str) -> float:
     return RHO_SCALE if key.endswith(".rho") else 1.0
 
 
-def _f(key: str, label: str, decimals: int = 3, integer: bool = False) -> Field:
+def _f(key: str, label: str, decimals: int = 3, integer: bool = False, step: float = 1.0) -> Field:
     """숫자 칸. 범위는 도구와 같은 `METHOD_RULES`의 값을 화면 단위로."""
     lo, hi = (round(v * value_scale(key), 6) for v in METHOD_RULES[RIG_LINK_KIND].limits[value_path(key)])
-    return Field(key, label, lo, hi, decimals, integer)
+    return Field(key, label, lo, hi, decimals, integer, step)
 
 
 # 그룹 → (제목, 숫자 칸). 선택 칸(load_type·side·rotation·tip.material·plate.pocket)은 패널이 따로 둔다.
@@ -183,6 +184,7 @@ GROUPS: tuple[tuple[str, str, tuple[Field, ...]], ...] = (
         _f("plate.thickness_mm", "두께"), _f("plate.size_a_mm", "크기 a"),
         _f("plate.size_b_mm", "크기 b"), _f("plate.offset_a_mm", "오프셋 a"),
         _f("plate.offset_b_mm", "오프셋 b"), _f("plate.groove_width_mm", "홈 폭 a"),
+        _f("plate.groove_offset_mm", "음각 오프셋", step=0.01),
         _f("plate.e_mpa", "E [MPa]", 0), _f("plate.nu", "ν"), _f("plate.rho", "ρ [g/cm³]"))),
     ("pcb", "PCB [mm]", (
         _f("pcb.thickness_mm", "두께"), _f("pcb.size_a_mm", "크기 a"), _f("pcb.size_b_mm", "크기 b"),
@@ -240,7 +242,8 @@ def to_values(draft: RigRecipeDraft) -> dict[str, Any]:
                          "tip.material": c.tip.material.material, "plate.pocket": bool(p.pocket)}
     for k in ("thickness_mm", "width_mm", "length_mm", "span_mm", "offset_a_mm", "offset_b_mm"):
         v[f"supports.{k}"] = float(getattr(s, k))
-    for k in ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm", "groove_width_mm"):
+    for k in ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm", "groove_width_mm",
+              "groove_offset_mm"):
         v[f"plate.{k}"] = float(getattr(p, k))
     for k in ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm"):
         v[f"pcb.{k}"] = float(getattr(c.pcb, k))
@@ -303,7 +306,7 @@ def apply_values(draft: RigRecipeDraft, values: Mapping[str, Any]) -> RigRecipeD
                                             "offset_b_mm")))
     plate = replace(p, material=elastic(p.material, "plate"), pocket=bool(values.get("plate.pocket", p.pocket)),
                     **pk(p, "plate", ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm",
-                                      "groove_width_mm")))
+                                      "groove_width_mm", "groove_offset_mm")))
     pcb = replace(c.pcb, material=elastic(c.pcb.material, "pcb"),
                   **pk(c.pcb, "pcb", ("thickness_mm", "size_a_mm", "size_b_mm", "offset_a_mm", "offset_b_mm")))
     rot = int(values.get("placement.rotation_deg", c.placement.rotation_deg))

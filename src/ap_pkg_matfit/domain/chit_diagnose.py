@@ -57,7 +57,8 @@ def _field_label(key: str) -> str:
     g, _, f = key.partition(".")
     name = {"offset_a_mm": "오프셋 a", "offset_b_mm": "오프셋 b", "thickness_mm": "두께", "size_a_mm": "크기 a",
             "size_b_mm": "크기 b", "initial_gap_mm": "초기 간격", "diameter_mm": "지름",
-            "pocket_clearance_mm": "창 여유", "groove_width_mm": "홈 폭", "span_mm": "간격"}.get(f, f)
+            "pocket_clearance_mm": "창 여유", "groove_width_mm": "홈 폭", "groove_offset_mm": "음각 오프셋",
+            "span_mm": "간격"}.get(f, f)
     return f"{_GROUP_LABEL.get(g, g)} {name}"
 
 

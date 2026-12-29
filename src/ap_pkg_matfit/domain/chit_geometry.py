@@ -334,6 +334,9 @@ def _validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
             bad("plate.pocket_clearance_mm", "0 이상이어야 한다")
         if not _pos(p.groove_width_mm):
             bad("plate.groove_width_mm", "0보다 커야 한다")
+        if not (_fin(p.groove_offset_mm) and p.groove_offset_mm >= 0):
+            bad("plate.groove_offset_mm", f"0 이상이어야 한다: {p.groove_offset_mm!r}(홈이 패키지 높이보다 얕으면 "
+                                          "PCB가 받침판에 닿지 않는다)")
     if spec.load_type == "bending" and s is None:
         bad("supports", "bending에는 지지(supports)가 필요하다")
     if spec.load_type == "compression" and p is None:
@@ -425,11 +428,14 @@ def _validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
             if pkg_a[0] < g0 + tol or pkg_a[1] > g1 - tol:
                 bad("plate.groove_width_mm",
                     f"홈 폭 {p.groove_width_mm:.6g} mm가 패키지 a 폭 {pkg_a[1] - pkg_a[0]:.6g} mm + 2×허용차보다 좁다")
-        if H > p.thickness_mm - tol:
+        depth = groove_depth(p, H)
+        if depth > p.thickness_mm - tol:
+            off = float(p.groove_offset_mm)
+            what = f"패키지 높이 {H:.6g} + 음각 오프셋 {off:.6g}" if off else "패키지 높이"
             bad("plate.thickness_mm",
-                f"rear·compression: 홈 깊이(패키지 높이) {H:.6g} mm가 받침판 두께 {p.thickness_mm:.6g} mm 이상이라 홈 "
-                f"바닥이 남지 않는다 — 받침판 두께를 {H + tol:.6g} mm보다 크게 하라"
-                + _side_mount_hint(pkg, H))
+                f"rear·compression: 홈 깊이({what}) {depth:.6g} mm가 받침판 두께 {p.thickness_mm:.6g} mm 이상이라 홈 "
+                f"바닥이 남지 않는다 — 받침판 두께를 {depth + tol:.6g} mm보다 크게 하"
+                + ("거나 음각 오프셋을 줄이라" if off else "라") + _side_mount_hint(pkg, H))
     if spec.side == "rear" and spec.load_type == "bending" and s is not None:
         if H > s.thickness_mm - tol:
             bad("supports.thickness_mm",
@@ -456,6 +462,11 @@ def groove_span_a(plate: PlateSpec, pkg_a: tuple[float, float]) -> tuple[float, 
     c = (float(pkg_a[0]) + float(pkg_a[1])) / 2
     w = float(plate.groove_width_mm) / 2
     return c - w, c + w
+
+
+def groove_depth(plate: PlateSpec, height: float) -> float:
+    """후면 압축 받침판 홈 깊이 = 패키지 높이(가장 높은 면) + 음각 오프셋."""
+    return float(height) + float(plate.groove_offset_mm)
 
 
 def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSpec,
@@ -497,11 +508,11 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
         a0, a1 = p.offset_a_mm - p.size_a_mm / 2, p.offset_a_mm + p.size_a_mm / 2
         b0, b1 = p.offset_b_mm - p.size_b_mm / 2, p.offset_b_mm + p.size_b_mm / 2
         window, window_n0 = None, None
-        if spec.side == "rear":       # 윗면 홈: a = 패키지 중심 ± 폭/2, b = 받침판 전체, 깊이 = 패키지 높이
+        if spec.side == "rear":       # 윗면 홈: a = 패키지 중심 ± 폭/2, b = 받침판 전체, 깊이 = 높이 + 음각 오프셋
             if is_imported(pkg):
                 fa0, fa1, _fb0, _fb1 = package_footprint(spec, pkg)
                 h = package_height(pkg)
-            elif pkg.blocks:          # 블록: 홈 폭·위치는 블록 0, 깊이 = 최대 윗면(가장 높은 블록만 홈 바닥에 닿음)
+            elif pkg.blocks:          # 블록: 홈 폭·위치는 블록 0, 높이 = 최대 윗면(가장 높은 블록이 홈 바닥에 가장 가깝다)
                 fa0, fa1 = ca - pa / 2, ca + pa / 2
                 h = package_height(pkg)
             else:
@@ -509,7 +520,7 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
                 h = sum(float(la.thickness_mm) for la in pkg.layers)
             g0, g1 = groove_span_a(p, (fa0, fa1))
             window = (g0, g1, b0, b1)
-            window_n0 = float(p.thickness_mm) - h
+            window_n0 = float(p.thickness_mm) - groove_depth(p, h)
         boxes.append(BoxPart(PLATE, "fixture", f"fixture:{PLATE}", (0.0, a0, b0),
                              (float(p.thickness_mm), a1, b1), window, window_n0))
         base_top = float(p.thickness_mm)
