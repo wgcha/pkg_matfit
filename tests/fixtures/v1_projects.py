@@ -536,9 +536,15 @@ def _decode_manifest(raw: object):  # noqa: ANN202
 
 def build_v1(root: Path, scenario: str, *, library_root: Path | None = None) -> V1Info:
     """v1(schema 1) 프로젝트를 `root`에 만든다(폴더가 없거나 비어 있어야 한다)."""
-    b = _Builder(root, library_root)
-    info = _build(b, scenario)
-    b.app.run_service._store.close()       # noqa: SLF001 - 시험이 원본 .runtime을 sha로 비교한다
+    from unittest.mock import patch
+
+    from ap_pkg_matfit.application import rig_service
+
+    # v1(옛 코드) 시험기 설정·확정본에는 밑면 구속 칸(2026-12-29)이 없다: 만드는 동안만 옛 규칙으로 둔다
+    with patch.object(rig_service, "default_base_fix", lambda _model: ()):
+        b = _Builder(root, library_root)
+        info = _build(b, scenario)
+        b.app.run_service._store.close()       # noqa: SLF001 - 시험이 원본 .runtime을 sha로 비교한다
     return replace(info, library_root=library_root)
 
 

@@ -11,12 +11,21 @@ from pathlib import Path
 
 import pytest
 
+from ap_pkg_matfit.application import rig_service
 from ap_pkg_matfit.application.legacy_record import reconfirm_reason
+from ap_pkg_matfit.application.recipe_links import link_for
 from tests.fixtures import v1_projects as V
 from tests.fixtures.v1_migration import close, confirm_all, migration, tree_snapshot, v2_app
 
 GOLDEN = json.loads(V.GOLDEN_PATH.read_text(encoding="utf-8"))
 SAME_ENV = GOLDEN["_environment"] == V.environment()
+
+
+@pytest.fixture
+def no_base_fix(monkeypatch):
+    """시험기 밑면 구속(2026-12-29) 전 규칙. v1 확정본에는 구속이 없으므로 변환·템플릿 구조의 덱 동등성만 볼 때 쓴다
+    (지금 규칙으로 다시 확정했을 때의 차이는 `test_reconfirm_after_conversion_adds_only_base_fix`)."""
+    monkeypatch.setattr(rig_service, "default_base_fix", lambda _model: ())
 
 
 def _json(p: Path) -> dict:
@@ -29,7 +38,7 @@ def _snapshot(root: Path, kind_dir: str, rid: str, h: str) -> dict:
 
 
 @pytest.mark.parametrize("scenario", V.SCENARIOS)
-def test_decks_equal_after_conversion_and_source_untouched(tmp_path, scenario):
+def test_decks_equal_after_conversion_and_source_untouched(tmp_path, scenario, no_base_fix):
     info = V.build_v1(tmp_path / "src" / scenario, scenario)
     before = tree_snapshot(info.root)
     mig = migration()
@@ -76,8 +85,26 @@ def test_decks_equal_after_conversion_and_source_untouched(tmp_path, scenario):
     assert tree_snapshot(info.root) == before
 
 
+def test_reconfirm_after_conversion_adds_only_base_fix(tmp_path):
+    """변환한 v1 프로젝트를 지금 규칙으로 확정하면 소형충격 덱은 시험기 고정 파일(밑면 구속)만 바뀌고 굽힘 덱은 그대로다."""
+    info = V.build_v1(tmp_path / "src", "tpl_standard_2stage")
+    dest = Path(migration().convert(info.root).dest)
+    app = v2_app(dest)
+    try:
+        assert confirm_all(app) == []
+        chit = {c.case_id for c in app.project_service.load().cases if link_for(c).kind == "rig"}
+    finally:
+        close(app)
+    assert chit and chit < set(info.deck_cases)
+    for cid in info.deck_cases:
+        v1, v2 = V.deck_files(info.root, cid, tmp_path / "s1"), V.deck_files(dest, cid, tmp_path / "s2")
+        assert set(v1) == set(v2)
+        changed = {Path(n).name for n in v1 if v1[n] != v2[n]}
+        assert changed == ({"rig_fixed.k"} if cid in chit else set()), cid
+
+
 @pytest.mark.parametrize("template_id", V.TEMPLATES)
-def test_new_v2_template_decks_equal_v1_template(tmp_path, template_id, monkeypatch):
+def test_new_v2_template_decks_equal_v1_template(tmp_path, template_id, monkeypatch, no_base_fix):
     """"새 템플릿" 열: v2 템플릿(방법·조합) + 예시 CHIT 케이스의 덱 == v1 템플릿 덱.
 
     PCB 기본 물성은 2026-12-21에 Al → PCB 대표값으로 바뀌었다. v1 빌더는 옛 Al을 쓰므로 여기서는 v1 시절 기본값으로
