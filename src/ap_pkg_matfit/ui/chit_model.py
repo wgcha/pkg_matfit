@@ -172,27 +172,22 @@ def _f(key: str, label: str, decimals: int = 3, integer: bool = False) -> Field:
     return Field(key, label, lo, hi, decimals, integer)
 
 
-def _elastic(group: str) -> tuple[Field, ...]:
-    """탄성 재료 칸 세 개(E·ν·ρ)."""
-    return (_f(f"{group}.e_mpa", "E [MPa]", 0), _f(f"{group}.nu", "ν"), _f(f"{group}.rho", "ρ [g/cm³]"))
-
-
 # 그룹 → (제목, 숫자 칸). 선택 칸(load_type·side·rotation·tip.material·plate.pocket)은 패널이 따로 둔다.
 GROUPS: tuple[tuple[str, str, tuple[Field, ...]], ...] = (
     ("supports", "지그 지지 L/R [mm]", (
         _f("supports.thickness_mm", "두께"), _f("supports.width_mm", "폭 a"),
         _f("supports.length_mm", "길이 b"), _f("supports.span_mm", "간격(중심)"),
         _f("supports.offset_a_mm", "오프셋 a"), _f("supports.offset_b_mm", "오프셋 b"),
-        *_elastic("supports"))),
+        _f("supports.e_mpa", "E [MPa]", 0), _f("supports.nu", "ν"), _f("supports.rho", "ρ [g/cm³]"))),
     ("plate", "받침판 [mm]", (
         _f("plate.thickness_mm", "두께"), _f("plate.size_a_mm", "크기 a"),
         _f("plate.size_b_mm", "크기 b"), _f("plate.offset_a_mm", "오프셋 a"),
         _f("plate.offset_b_mm", "오프셋 b"), _f("plate.groove_width_mm", "홈 폭 a"),
-        *_elastic("plate"))),
+        _f("plate.e_mpa", "E [MPa]", 0), _f("plate.nu", "ν"), _f("plate.rho", "ρ [g/cm³]"))),
     ("pcb", "PCB [mm]", (
         _f("pcb.thickness_mm", "두께"), _f("pcb.size_a_mm", "크기 a"), _f("pcb.size_b_mm", "크기 b"),
         _f("pcb.offset_a_mm", "오프셋 a"), _f("pcb.offset_b_mm", "오프셋 b"),
-        *_elastic("pcb"))),
+        _f("pcb.e_mpa", "E [MPa]", 0), _f("pcb.nu", "ν"), _f("pcb.rho", "ρ [g/cm³]"))),
     ("placement", "패키지 위치 [mm]", (
         _f("placement.offset_a_mm", "오프셋 a"), _f("placement.offset_b_mm", "오프셋 b"))),
     ("tip", "충격체 팁 [mm]", (
