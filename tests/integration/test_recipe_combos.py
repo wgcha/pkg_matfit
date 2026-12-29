@@ -602,16 +602,21 @@ def test_rig_config_change_reconfirm_refreshes_method(env):
     assert rig_confirmed_hashes(files, f"chit_m--{B}") == (hb,)
 
 
-def test_recipe_confirmed_before_base_fix_asks_for_reconfirm(tmp_path, monkeypatch):
-    """밑면 구속이 생기기 전에 확정한 조합: 확정본·해시는 그대로 읽히고, 표와 4번 검사는 재확정을 알리고, 다시 확정하면 덱에 구속이 든다."""
-    monkeypatch.setattr(rig_service, "default_base_fix", lambda _m: ())
+@pytest.mark.parametrize("before_sets", [False, True])
+def test_recipe_confirmed_before_base_fix_asks_for_reconfirm(tmp_path, monkeypatch, before_sets):
+    """밑면 구속이 생기기 전이나 그 절점을 세트로 묶기 전(`before_sets`)에 확정한 조합: 확정본·해시는 그대로 읽히고, 표와 4번
+    검사는 재확정을 알리고, 다시 확정하면 덱에 세트로 묶은 구속이 든다."""
+    if before_sets:
+        monkeypatch.setattr(rig_service, "free_set_ids", lambda _used, _n: ())
+    else:
+        monkeypatch.setattr(rig_service, "default_base_fix", lambda _m: ())
     fx = make_chit_project(tmp_path, datasets=False)
     old_app = fx.app()
     files = old_app.project_service._files  # noqa: SLF001
     rid = f"{pt.CHIT_METHOD_ID}--{A}"
     before = {p: p.read_bytes() for p in sorted((fx.root / "test_recipes").rglob("*")) if p.is_file()}
     (h0,) = rig_confirmed_hashes(files, rid)
-    assert b"*BOUNDARY_SPC" not in files.read_bytes(f"test_recipes/{rid}/{h0[:12]}/rig_fixed.k")
+    assert (b"*BOUNDARY_SPC" in files.read_bytes(f"test_recipes/{rid}/{h0[:12]}/rig_fixed.k")) == before_sets
     monkeypatch.undo()
 
     app = fx.app()
@@ -619,7 +624,8 @@ def test_recipe_confirmed_before_base_fix_asks_for_reconfirm(tmp_path, monkeypat
     state = {(s.method_id, s.package_id): (s.state, s.reason) for s in app.recipe_links.combo_table()}
     assert state[(pt.CHIT_METHOD_ID, A)] == ("재확정 필요", why)
     old = load_recipe(files, rid, h0)
-    assert old.rig.interface.base_fix == () and {p: p.read_bytes() for p in before} == before
+    assert old.rig.interface.base_sets == () and bool(old.rig.interface.base_fix) == before_sets
+    assert {p: p.read_bytes() for p in before} == before
     linked = [c.case_id for c in app.project_service.load().cases if c.test_recipe_hash == h0]
     assert RECIPE_LINKS.get("rig").stale(app.recipe_links.env(), rid) == dict.fromkeys(linked, why)
 
@@ -627,7 +633,7 @@ def test_recipe_confirmed_before_base_fix_asks_for_reconfirm(tmp_path, monkeypat
     assert res.error is None and res.snapshot.recipe_hash != h0
     base = f"test_recipes/{rid}/{res.snapshot.recipe_hash[:12]}"
     fixed = files.read_bytes(f"{base}/rig_fixed.k")
-    assert fixed.count(b"*BOUNDARY_SPC_NODE") == 1
+    assert fixed.count(b"*BOUNDARY_SPC_SET") == 1
     assert files.read_bytes(f"{base}/model.k") == files.read_bytes(f"test_recipes/{rid}/{h0[:12]}/model.k")   # 생성 파트는 그대로
     state = {(s.method_id, s.package_id): s.state for s in app.recipe_links.combo_table()}
     assert state[(pt.CHIT_METHOD_ID, A)] == "확정"

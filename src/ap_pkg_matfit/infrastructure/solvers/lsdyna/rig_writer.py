@@ -7,7 +7,7 @@
    `*CONSTRAINED_NODAL_RIGID_BODY` 삭제.
 4. `OWNED_KEYWORD_PREFIXES` 블록 삭제. 나머지 블록은 바이트 그대로.
 5. 모든 삭제를 `RigFixedReport.dropped`에 (종류, ID, 사유)로 남긴다(요소·절점은 파트별 개수로 묶음).
-6. 밑면 구속(`RigInterface.base_fix`)이 있으면 `*END` 앞에 그 파트 밑면 절점의 `*BOUNDARY_SPC_NODE`를 더한다.
+6. 밑면 구속(`RigInterface.base_fix`)이 있으면 `*END` 앞에 그 파트 밑면 절점 세트와 `*BOUNDARY_SPC_SET`을 더한다.
 """
 from __future__ import annotations
 
@@ -18,9 +18,10 @@ import numpy as np
 from ap_pkg_matfit.application.ports import RigFixedReport
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
-from ap_pkg_matfit.domain.rig import OWNED_KEYWORD_PREFIXES, PART_ROLES, RigConfig, base_fix_dof
+from ap_pkg_matfit.domain.rig import OWNED_KEYWORD_PREFIXES, PART_ROLES, RigConfig, base_fix_dof, free_set_ids
 
 from .keyword_reader import RigDeck, SetRec, parse_deck
+from .rig_deck import _hdr, _row
 
 BASE_TOL_MM = 1e-3                     # 밑면 판정: 파트 z 최솟값에서 이 안의 절점(좌표 자릿수 차이만 흡수)
 _SET_KIND_BY_TYPE = {0: "segment", 2: "part", 6: "part", 4: "node"}
@@ -69,32 +70,40 @@ def write_fixed(data: bytes, includes: Mapping[str, bytes], config: RigConfig) -
 
 
 def _base_spc(deck: RigDeck, config: RigConfig, kept: set[int]) -> list[str]:
-    """남긴 파트의 밑면(전역 z 최소면) 절점 구속 카드. 두 파트가 나눠 쓰는 절점은 고정 자유도를 합쳐 한 줄로 쓴다."""
-    fixes = [(pid, base_fix_dof(fix, config.interface.impact_axis)) for pid, fix in config.interface.base_fix
-             if pid in kept]
+    """남긴 파트의 밑면(전역 z 최소면) 구속: 파트마다 이름 붙은 `*SET_NODE_LIST` 하나와 `*BOUNDARY_SPC_SET` 한 줄. 두 파트가
+    나눠 쓰는 절점은 더 많이 고정하는 쪽 세트에만 넣는다."""
+    itf = config.interface
+    sids = itf.base_sets or free_set_ids((sid for _kind, sid in deck.sets), len(itf.base_fix))
+    fixes = [(pid, fix, sid) for (pid, fix), sid in zip(itf.base_fix, sids, strict=True) if pid in kept]
     node_ids, xyz, _eids, epids, conn, _kinds = deck.mesh_arrays()
     if not fixes or not node_ids.size or not epids.size:
         return []
     order = np.argsort(node_ids, kind="stable")
-    dof: dict[int, tuple[int, ...]] = {}
-    notes = []
-    for pid, want in fixes:
+    taken = np.zeros(0, dtype=np.int64)
+    spc: dict[int, list[str]] = {}
+    sets: dict[int, list[str]] = {}
+    for pid, fix, sid in sorted(fixes, key=lambda f: -sum(base_fix_dof(f[1], itf.impact_axis))):
         nids = np.unique(conn[epids == pid])
         nids = nids[nids > 0]
         if not nids.size:
             continue
         z = xyz[order[np.searchsorted(node_ids[order], nids)], 2]
-        base = nids[z <= z.min() + BASE_TOL_MM].tolist()
-        notes.append(f"$ part {pid} bottom face z = {float(z.min()):.6g}: {len(base)} nodes, "
-                     f"dof (x y z rx ry rz) {' '.join(map(str, want))}")
-        for n in base:
-            dof[n] = tuple(max(a, b) for a, b in zip(want, dof.get(n, want)))
-    if not dof:
+        base = np.setdiff1d(nids[z <= z.min() + BASE_TOL_MM], taken)
+        if not base.size:
+            continue
+        taken = np.union1d(taken, base)
+        free = "FIX_ALL" if fix == "all" else f"FREE_{itf.impact_axis[1].upper()}"
+        name = f"{deck.parts[pid].name.strip().upper()}_BOTTOM_{free}"
+        spc[sid] = [f"$ {name}: part {pid}, z = {float(z.min()):.6g}, {base.size} nodes",
+                    _row((sid, 0, *base_fix_dof(fix, itf.impact_axis)))]
+        sets[sid] = ["*SET_NODE_LIST_TITLE", name, _hdr(("sid", "da1", "da2", "da3", "da4", "solver")),
+                     _row((sid, 0.0, 0.0, 0.0, 0.0)), _hdr(tuple(f"nid{i}" for i in range(1, 9))),
+                     *(_row(row.tolist()) for row in np.split(base, range(8, base.size, 8)))]
+    if not spc:
         return []
-    names = ("cid", "dofx", "dofy", "dofz", "dofrx", "dofry", "dofrz")
-    return ["$ matfit: tester bottom faces", *notes, "*BOUNDARY_SPC_NODE",
-            "$#" + "nid".rjust(8) + "".join(n.rjust(10) for n in names),
-            *("".join(f"{v:10d}" for v in (n, 0, *dof[n])) for n in sorted(dof))]
+    return ["$ matfit: tester bottom faces", "*BOUNDARY_SPC_SET",
+            _hdr(("nsid", "cid", "dofx", "dofy", "dofz", "dofrx", "dofry", "dofrz")),
+            *(ln for sid in sorted(spc) for ln in spc[sid]), *(ln for sid in sorted(sets) for ln in sets[sid])]
 
 
 def _rewrite(deck: RigDeck, roles: Mapping[int, str], excluded: set[int], eol: bytes,

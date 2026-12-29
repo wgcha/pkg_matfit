@@ -5,8 +5,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from itertools import count as counter, islice
 from typing import Literal
 
 import numpy as np
@@ -194,6 +195,7 @@ class RigInterface:
     # 밑면을 고정하는 파트 (PID, 방식), PID 정렬. 시험기 원본에서 정해지는 값이라(`rig_service`가 채운다) 직접 고치지 않는다.
     # 빈 값 = 넣는 구속 없음, 저장·해시에서 빠진다(구속을 넣기 전에 확정한 레시피의 해시 유지)
     base_fix: tuple[tuple[int, BaseFix], ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    base_sets: tuple[int, ...] = field(default=(), metadata={OMIT_DEFAULT: True})    # 그 밑면 절점 세트의 번호(`base_fix` 순서)
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,6 +225,22 @@ def default_base_fix(model: RigModel) -> tuple[tuple[int, BaseFix], ...]:
     rigid = {m.mid for m in model.materials if m.keyword.strip().upper().startswith(("*MAT_RIGID", "*MAT_020"))}
     return tuple((p.pid, BASE_FIX_NAMES[p.name.strip().upper()]) for p in sorted(model.parts, key=lambda q: q.pid)
                  if p.name.strip().upper() in BASE_FIX_NAMES and p.mid not in rigid)
+
+
+def free_set_ids(used: Iterable[int], count: int) -> tuple[int, ...]:
+    """시험기에 더하는 세트의 번호: 시험기 세트의 최대 번호 다음부터. 8자리를 넘으면 1부터 빈 번호."""
+    taken = set(used)
+    top = max(taken, default=0)
+    return tuple(islice((i for i in counter(top + 1 if top + count <= 99_999_999 else 1) if i not in taken), count))
+
+
+def used_ids(model: RigModel, config: RigConfig) -> tuple[IdUse, ...]:
+    """새로 만드는 파트가 피해야 할 번호: 시험기 원본의 번호 + 밑면 구속이 더하는 세트 번호."""
+    added = config.interface.base_sets
+    if not added:
+        return tuple(model.id_use)
+    ids = sorted({*added, *(i for u in model.id_use if u.kind == "set" for i in u.ids)})
+    return (*(u for u in model.id_use if u.kind != "set"), IdUse("set", ids[0], ids[-1], len(ids), tuple(ids)))
 
 
 def base_fix_dof(fix: BaseFix, axis: ImpactAxis) -> tuple[int, int, int, int, int, int]:
