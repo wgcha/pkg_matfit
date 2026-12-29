@@ -236,7 +236,8 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
                 sp.setFixedWidth(FIELD_WIDTH)
                 sp.valueChanged.connect(self._form_changed)
                 self.spins[f.key] = sp
-                form.addRow(f.label, sp)
+                # '음각 오프셋'은 이 열에서 가장 긴 이름이라 두 줄로 적는다(한 줄이면 열이 넓어져 팁 열이 밀려난다)
+                form.addRow(f.label.replace(" ", "\n") if f.key == "plate.groove_offset_mm" else f.label, sp)
                 if f.key == "plate.groove_offset_mm":       # 홈 켜기는 홈 치수 바로 아래(그 밑은 재료 칸)
                     form.addRow("", self.pocket_check)
             if gk == "placement":
