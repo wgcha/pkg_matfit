@@ -1,5 +1,5 @@
 ﻿; AP PKG MatFit 설치 프로그램 (InnoSetup 6.3 이상). 입력: packaging\matfit_onedir.spec 결과 dist\matfit\
-; 컴파일: iscc /DMyAppVersion=0.2.0 packaging\matfit.iss   (버전은 ap_pkg_matfit.__version__과 같아야 한다)
+; 컴파일: iscc /DMyAppVersion=0.3.0 packaging\matfit.iss   (버전은 ap_pkg_matfit.__version__과 같아야 한다)
 ; 규칙: docs\contracts\deploy-installer.md
 ; - 사용자 계정에만 설치한다(관리자 권한 없음). 업데이트·되돌리기는 다른 버전의 설치 파일을 그대로 실행한다.
 ; - 프로그램 창이 열려 있거나 계산이 도는 동안은 설치하지 않는다. 쉬고 있는 worker는 끝내 달라고 하고 기다린다.
@@ -7,7 +7,7 @@
 ; 범위 밖: 코드 서명(SignTool), LS-DYNA·MPI·Gemini CLI·Codex CLI·Claude Code 설치.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.0"
+  #define MyAppVersion "0.3.0"
 #endif
 #define MyAppName "AP_PKG_MatFit"
 #define MyAppExe "AP_PKG_MatFit.exe"
