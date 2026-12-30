@@ -758,10 +758,13 @@ def test_unreadable_verify_snapshot_skips_publish(env):
 # 2026-12-21: CHIT PCB 기본 물성 Al → PCB 대표값(DEFAULT_PCB_ELASTIC)으로 chit_recipe·chit_model_only·combo 값을 다시 쟀다.
 # 2026-12-29: 시험기 밑면 구속(`RigInterface.base_fix`, rig_fixed.k의 *BOUNDARY_SPC_NODE)으로 같은 세 값을 다시 쟀다. 구속을 빼면 앞의 값이 나온다.
 # 같은 날 밑면 절점을 세트로 묶으면서(*BOUNDARY_SPC_SET, `RigInterface.base_sets`) 같은 세 값을 한 번 더 쟀다.
+# 2026-12-30: 동시 해석 칸 바로 채우기(단계 36, `StagePlan.fill_slots` — 계획에 batch_size가 없는 피팅 단계 = True)로
+# std_recipe·chit_recipe를 다시 쟀다(model_only는 피팅 단계가 없어 그대로). fill_slots를 False로 두면 앞의 값
+# (std 963f68a4…, chit 9e350254…)이 나온다.
 MAIN_PLAN_HASHES = {
-    "std_recipe": "963f68a4e7c01afae51a2d6b53fe35d61e31b593285aeaad882324a78f9b841c",
+    "std_recipe": "a3350490db17076256c22b251e76e539680a2cd76f0c9745dbc0da924204f407",
     "std_model_only": "c9797ddf4964c64446171fc19fd81de210b234c63687e16b85ffb89d889105d0",
-    "chit_recipe": "9e35025473e1e7fd27a8612fb735175dcd1b5229bfaca2f4234abf4d26351718",
+    "chit_recipe": "c8398c3ae479e7bab2992072468905c15e32a92977c5ae8e995eb54fbcd5003e",
     "chit_model_only": "9a3c32fe693e472e111e899c0181c734d0c94fea56131c4b6ea7393752118a7e",
     "combo_model_only": "74036bd5244392a86059fa61dd06d5721d449332a420ee4311c0a4c776ac9a33",
 }
