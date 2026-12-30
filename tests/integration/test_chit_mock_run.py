@@ -59,6 +59,28 @@ def test_template_mock_run(chit):
     assert (chit.root / "runs" / run_id / "results/stage1/stage_result.json").is_file()
 
 
+def test_pin_tip_is_confirmed_and_run(chit):
+    """돌출 핀형 팁(계약 stage8-chit §7): 저장 → 재확정 → 실행까지 이어지고, 확정본을 다시 읽어도 핀이 남는다."""
+    app = chit.app()
+    old = app.rig_recipes.confirmed(pt.CHIT_COMBO_ID)
+    m = app.rig_recipes.method(pt.CHIT_METHOD_ID)
+    tip = replace(m.chit.tip, pin_diameter_mm=4.0, pin_length_mm=8.0, cap_radius_mm=2.5)
+    mesh = replace(m.chit.mesh, tip_cap_size_mm=0.4, tip_cap_angle_deg=6.0)
+    app.recipe_links.save_method("rig", replace(m, chit=replace(m.chit, tip=tip, mesh=mesh)))
+    [res] = app.recipe_links.confirm_combos("rig", pt.CHIT_METHOD_ID, ["pkg_pop"])
+    assert res.error is None
+    again = chit.app()                                                    # 파일에서 다시 읽는다
+    new = again.rig_recipes.confirmed(pt.CHIT_COMBO_ID)
+    assert new.recipe_hash != old.recipe_hash and new.chit.tip == tip
+    assert again.rig_recipes.method(pt.CHIT_METHOD_ID).chit.tip == tip
+    assert not [i for i in _issues(again, chit.recipe_path) if i.severity == "error"]
+    run_id = submit_and_run(again, chit.recipe_path)
+    assert again.run_service.status(run_id).status in OK
+    decks = _job_decks(chit.root, run_id)
+    assert decks and {d["chit"]["recipe_hash"] for d in decks} == {new.recipe_hash}
+    assert {d["chit"]["asm"]["tip"]["pin_diameter"] for d in decks} == {4.0}
+
+
 def test_copied_method_on_the_same_package_runs_side_by_side(chit):
     """복사한 방법과 원래 방법으로 같은 PKG를 확정하면 해시가 같다. 두 확정본이 한 계획에 실리고 각 케이스가 풀린다."""
     from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec
