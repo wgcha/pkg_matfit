@@ -11,6 +11,8 @@ import numpy as np
 import pytest
 from chit_block_helpers import assemble, deep, mesh_for, mid_map, side3, sim_case, spec_for, standin_bundle, tower
 from chit_q2_helpers import MOUNT_PID, fixed_parts, package
+from test_overmold import ALL as OVERMOLDS
+from test_overmold import CAP, DIE, _part_volumes, _want_volumes, full, om
 
 from ap_pkg_matfit.application import method_fields as mf
 from ap_pkg_matfit.application.rig_recipes import RigMethod
@@ -22,7 +24,7 @@ from ap_pkg_matfit.domain.chit_geometry import (
 from ap_pkg_matfit.domain.chit_mesh import part_volume
 from ap_pkg_matfit.domain.chit_spec import ContactOptions, IdPlan, recipe_hash
 from ap_pkg_matfit.domain.errors import MatfitError
-from ap_pkg_matfit.domain.geometry import package_height
+from ap_pkg_matfit.domain.geometry import Layer, PackageSpec, package_height
 from ap_pkg_matfit.domain.hashing import content_hash, to_jsonable
 from ap_pkg_matfit.infrastructure.solvers.lsdyna import chit_deck
 from ap_pkg_matfit.infrastructure.solvers.mock import mock_response
@@ -90,6 +92,20 @@ def test_touching_face_is_the_whole_package_face(side):
         return float(np.linalg.norm(out, axis=1).sum())
     assert area(package()) == pytest.approx(14.0 * 14.0)
     assert area(tower()) == pytest.approx(14.0 * 14.0 if side == "front" else 6.0 * 5.0)
+    for cap in (CAP, DIE):                      # 오버몰드: 다이가 덮였든 드러났든 묶음 윗면(10×9) 전체가 닿는다
+        assert area(om(cap)) == pytest.approx(14.0 * 14.0 if side == "front" else 10.0 * 9.0)
+
+
+@pytest.mark.parametrize("name", sorted(OVERMOLDS))
+@pytest.mark.parametrize("side", SIDES)
+def test_overmolded_package_mesh(name, side):
+    """오버몰드(단계 34)와 함께: 몰딩과 다이가 절점을 공유한 채 바로 놓이고, 기판과의 TIED는 하나다."""
+    pkg = OVERMOLDS[name]()
+    mesh, _ids, _asm, _spec = mesh_for(pkg, "direct", side)
+    assert mesh.ok, [c for c in mesh.checks if not c.passed]
+    assert _part_volumes(mesh) == pytest.approx(_want_volumes(pkg), rel=1e-6)
+    mold = next(b.name for b in pkg.blocks if b.overmold)
+    assert [s.name for s in mesh.segment_sets if s.name.startswith("tied_")] == [f"tied_{mold}_slave", f"tied_{mold}_master"]
 
 
 def test_package_outside_the_impact_face_is_refused():
@@ -157,9 +173,18 @@ def test_flipped_block_package_keeps_the_low_block_from_passing_through():
     assert "matfit_package_mount_gap" not in _contacts(_deck(standin_bundle(side3(), "direct", "front")))
 
 
+def test_flipped_overmold_ties_the_mold_and_an_exposed_die():
+    def untied(pkg):
+        b = standin_bundle(pkg, "direct", "rear")
+        name = {p.part_id: p.name for p in b.mesh.parts}
+        return [name[i] for i in _part_sets(_deck(b))["package_untied"][1]]
+    assert untied(om()) == ["sub", "die"] and untied(om(DIE)) == ["sub"]
+
+
+@pytest.mark.parametrize("pkg", [deep(), om()], ids=["deep", "overmold"])
 @pytest.mark.parametrize("contact", ["tied", "automatic"])
-def test_deck_ids_do_not_repeat(contact):
-    text = _deck(standin_bundle(deep(), "direct", "rear", direct_contact=contact))
+def test_deck_ids_do_not_repeat(contact, pkg):
+    text = _deck(standin_bundle(pkg, "direct", "rear", direct_contact=contact))
     ls = text.splitlines()
     cids = [int(ls[i + 2][:10]) for i, ln in enumerate(ls) if ln.startswith("*CONTACT_")]
     psets = [sid for sid, _p in _part_sets(text).values()]
@@ -219,7 +244,8 @@ def _peak(b) -> float:  # noqa: ANN001
     return float(np.max(c["force_time"]))
 
 
-@pytest.mark.parametrize("pkg", [package(), tower(), side3()], ids=["layers", "tower", "side"])
+@pytest.mark.parametrize("pkg", [package(), tower(), side3(), om(), om(DIE)],
+                         ids=["layers", "tower", "side", "overmold", "exposed"])
 @pytest.mark.parametrize("side", SIDES)
 def test_mock_solver_runs_and_is_stiffer_than_on_a_jig(pkg, side):
     """PCB·받침판이 빠져 받침이 더 단단하다: 같은 충격의 최대 하중이 전면 압축보다 작지 않다."""
@@ -227,3 +253,14 @@ def test_mock_solver_runs_and_is_stiffer_than_on_a_jig(pkg, side):
     assert np.isfinite(direct) and direct > 0
     if side == "front":
         assert direct >= _peak(standin_bundle(pkg, "compression", "front"))
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_mock_overmold_is_one_solid(side):
+    """다이와 몰딩이 같은 재료면 다이 없는 한 덩어리 적층과 같고, 단단한 다이가 들어가면 더 단단하다."""
+    p = full()
+    same = dataclasses.replace(p, layers=(p.layers[0], dataclasses.replace(p.layers[1], material="emc"), p.layers[2]))
+    flat = PackageSpec("pkg_pop", 14.0, 14.0, (Layer("sub", p.layers[0].thickness_mm, "die"), Layer("mold", CAP, "emc")))
+    solid = _peak(standin_bundle(flat, "direct", side))
+    assert _peak(standin_bundle(same, "direct", side)) == pytest.approx(solid, rel=1e-9)
+    assert _peak(standin_bundle(p, "direct", side)) > solid

@@ -14,6 +14,7 @@ import numpy as np
 from .errors import ErrorCode, MatfitError
 from .geometry import BlockGeom, Geometry, RigidCylinder
 from .hashing import canonical_json
+from .overmold import Solid, coincident_nodes, molded_mesh
 from .units import REQUIRED_UNIT_SYSTEM
 
 # 반원 분할·셸 두께·gap/관통/대칭 허용차는 geo.jig(사용한 JigProfile)에서 읽는다.
@@ -399,6 +400,10 @@ def _block_axis(lo: float, hi: float, mandatory, candidates, target: float) -> n
     return _axis(np.array(br), target)
 
 
+def _solid(bg: BlockGeom) -> Solid:
+    return Solid(bg.x0, bg.x1, bg.y0, bg.y1, tuple(bg.layer_z), tuple(bg.part_ids))
+
+
 def _face_rects(nodes: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, ...]:
     p = nodes[faces]
     return p[:, :, 0].min(axis=1), p[:, :, 0].max(axis=1), p[:, :, 1].min(axis=1), p[:, :, 1].max(axis=1)
@@ -428,7 +433,8 @@ def _oriented(nodes: np.ndarray, faces: np.ndarray, normal: tuple[float, float, 
 
 
 def _mesh_hexa_blocks(geo: Geometry, spec: MeshSpec) -> MeshResult:
-    """블록마다 따로 격자를 만들고(블록 사이 절점 공유 없음) TIED 세트로 잇는다(계약 stage16 §4)."""
+    """블록마다 따로 격자를 만들고(블록 사이 절점 공유 없음) TIED 세트로 잇는다(계약 stage16 §4).
+    오버몰드는 몰딩과 그 안의 블록을 격자 하나로 만든다(계약 stage34 §3)."""
     tx, ty = spec.target_size_x_mm, spec.target_size_y_mm
     must_x = [0.0] + [j.center_x for j in geo.jigs]
     rear = geo.orientation == "rear"
@@ -442,9 +448,30 @@ def _mesh_hexa_blocks(geo: Geometry, spec: MeshSpec) -> MeshResult:
     offset = 0
     ny_ref = 1
     for bg in geo.blocks:
+        if bg.mold >= 0:                # 몰딩 안 블록: 몰딩 차례에 함께 만든다
+            bottoms.append(np.zeros((0, 4), dtype=np.int64))
+            tops.append(np.zeros((0, 4), dtype=np.int64))
+            sides.append([])
+            continue
+        inner = [c for c in geo.blocks if c.mold == bg.index]
         nbrs = [c for c in geo.blocks if c.on_block == bg.index or c.index == bg.on_block]
-        xs = _block_axis(bg.x0, bg.x1, must_x, [e for c in nbrs for e in (c.x0, c.x1)], tx)
-        ys = _block_axis(bg.y0, bg.y1, (), [e for c in nbrs for e in (c.y0, c.y1)], ty)
+        xs = _block_axis(bg.x0, bg.x1, must_x + [e for c in inner for e in (c.x0, c.x1)],
+                         [e for c in nbrs for e in (c.x0, c.x1)], tx)
+        ys = _block_axis(bg.y0, bg.y1, [e for c in inner for e in (c.y0, c.y1)],
+                         [e for c in nbrs for e in (c.y0, c.y1)], ty)
+        if inner:
+            mm = molded_mesh(xs, ys, _solid(bg), [_solid(c) for c in inner], spec.max_size_z_mm,
+                             spec.min_elements_per_layer)
+            for pid in sorted({p for b in (bg, *inner) for p in b.part_ids}):
+                le = mm.elements[mm.keys == pid] + offset
+                elems.append(le)
+                part_of.append(np.full(len(le), pid))
+            node_blocks.append(mm.points)
+            bottoms.append(mm.faces_low + offset)
+            tops.append(mm.faces_high + offset)
+            sides.append([(f + offset, (nx_, ny_, 0.0)) for f, (nx_, ny_) in mm.sides])
+            offset += len(mm.points)
+            continue
         nx, ny = len(xs) - 1, len(ys) - 1
         if bg.index == 0:
             ny_ref = ny
@@ -554,6 +581,8 @@ def _mesh_hexa_blocks(geo: Geometry, spec: MeshSpec) -> MeshResult:
         sid += 2
     # TIED: slave = 위 블록의 놓이는 쪽 면, master = 놓이는 블록의 맞닿는 면 중 위 블록 평면과 겹치는 면
     for n, c in enumerate(geo.blocks[1:]):
+        if c.mold >= 0:              # 몰딩 안 블록의 밑면은 몰딩 slave 면에 들어 있다
+            continue
         par = geo.blocks[c.on_block]
         if rear:     # 매달린 블록의 윗면(+z) ↔ 놓이는 블록 밑면(−z)
             slave, master, sn = tops[c.index], bottoms[par.index], 1.0
@@ -780,7 +809,7 @@ def check_mesh(mesh: MeshResult, geo: Geometry, spec: MeshSpec) -> tuple[CheckRe
     # 접촉 세트
     sets = {s.name: s for s in mesh.segment_sets}
     need = ["specimen_top", "specimen_bottom"] + [f"{c.name}_surface" for c in geo.jigs]
-    need += [f"tied_{b.name}_{r}" for b in geo.blocks[1:] for r in ("slave", "master")]
+    need += [f"tied_{b.name}_{r}" for b in geo.blocks[1:] if b.mold < 0 for r in ("slave", "master")]
     empty = [n for n in need if n not in sets or len(sets[n].segments) == 0]
     out.append(_res("contact_sets", not empty, float(len(empty)), "필수 세트 비어 있지 않음",
                     ",".join(empty)))
@@ -825,8 +854,11 @@ def _block_arc_gaps(mesh: MeshResult, geo: Geometry, idx: dict[int, int], jig_pt
 
 
 def _block_bonded_mismatch(mesh: MeshResult, geo: Geometry, idx: dict[int, int]) -> list[str]:
-    bad: list[str] = []
+    bad: list[str] = _molded_mismatch(mesh, geo.blocks, idx)
+    molds = {bg.mold for bg in geo.blocks}
     for bg in geo.blocks:
+        if bg.mold >= 0 or bg.index in molds:       # 오버몰드는 위에서 묶음 전체를 봤다
+            continue
         for k in range(1, len(bg.layers)):
             if not bg.layers[k].bonded_to_below:
                 continue
@@ -835,6 +867,17 @@ def _block_bonded_mismatch(mesh: MeshResult, geo: Geometry, idx: dict[int, int])
             if not lo_top or lo_top != up_bot:
                 bad.append(f"{bg.layers[k - 1].name}/{bg.layers[k].name}")
     return bad
+
+
+def _molded_mismatch(mesh: MeshResult, blocks: Sequence[BlockGeom], idx: dict[int, int]) -> list[str]:
+    """오버몰드 묶음(몰딩 + 안쪽 블록)마다 같은 자리에 겹친 절점이 있으면 그 묶음 이름(계약 stage34 §4)."""
+    out: list[str] = []
+    for m in sorted({b.mold for b in blocks if b.mold >= 0}):
+        group = [b for b in blocks if b.mold == m]
+        ids = set().union(*(_block_node_ids(mesh, b) for b in (blocks[m], *group)))
+        if coincident_nodes(mesh.nodes[[idx[i] for i in sorted(ids) if i in idx]]):
+            out.append(f"{blocks[m].name}/" + "+".join(b.name for b in group))
+    return out
 
 
 def _block_node_ids(mesh: MeshResult, bg: BlockGeom) -> set[int]:
@@ -853,6 +896,8 @@ def _check_tied(mesh: MeshResult, geo: Geometry | None, idx: dict[int, int], set
     n_bad = 0
     seen: dict[int, str] = {}
     for c in blocks[1:]:
+        if c.mold >= 0:                 # 몰딩 안 블록은 몰딩과 한 덩어리로 묶인다
+            continue
         par = blocks[c.on_block]
         slave, master = sets.get(f"tied_{c.name}_slave"), sets.get(f"tied_{c.name}_master")
         if slave is None or master is None or not len(slave.segments) or not len(master.segments):
@@ -879,13 +924,14 @@ def _check_tied(mesh: MeshResult, geo: Geometry | None, idx: dict[int, int], set
             msgs.append(f"{c.name}: 다른 slave 세트({seen[dup[0]]})와 겹친 절점 {len(dup)}개")
             n_bad += len(dup)
         seen.update({i: c.name for i in s_ids})
-    owner: dict[int, str] = {}
+    owner: dict[int, int] = {}
     shared = 0
     for bg in blocks:
+        body = bg.mold if bg.mold >= 0 else bg.index        # 오버몰드 묶음은 한 덩어리
         for i in _block_node_ids(mesh, bg):
-            if i in owner:
+            if owner.get(i, body) != body:
                 shared += 1
-            owner[i] = bg.name
+            owner[i] = body
     if shared:
         msgs.append(f"블록 사이 공유 절점 {shared}개")
         n_bad += shared

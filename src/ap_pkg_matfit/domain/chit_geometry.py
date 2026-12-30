@@ -43,6 +43,7 @@ from .geometry import (
     block_z_ranges,
     is_imported,
     is_layered,
+    mold_indices,
     package_height,
     package_test_issue,
     validate_package,
@@ -649,15 +650,16 @@ def contact_block(blocks: Sequence[ChitBlock], center_a: float, center_b: float,
 
     반환 (접촉 블록 인덱스, 꼭짓점 항 최댓값 max_b(top_b − sag(d_b)), 접촉 블록 d_b). 팁 원판에 드는 블록이 없으면 None.
     항은 블록 0의 PCB 쪽 면(layer_n[0]) 기준 높이로 비교한다(경고는 n_face = 0, 조립·Mock은 실제 PCB 면이라 같은
-    기준으로 맞춘다). 최대 항에서 1e-9 mm 안의 항은 동률이고, 동률이면 축을 덮는 블록(d_b ≤ 1e-9)이 먼저, 그다음 작은
-    인덱스다(0.1 + 0.35와 0.1 + 0.1 + 0.25처럼 부동소수 끝자리만 다른 높이에서 거짓 모서리 경고를 내지 않는다)."""
+    기준으로 맞춘다). 최대 항에서 1e-9 mm 안의 항은 동률이고, 동률이면 축을 덮는 블록(d_b ≤ 1e-9)이 먼저, 그다음 몰딩 안
+    블록(윗면이 드러난 다이), 그다음 작은 인덱스다(0.1 + 0.35와 0.1 + 0.1 + 0.25처럼 부동소수 끝자리만 다른 높이에서 거짓 모서리 경고를 내지 않는다)."""
     terms = apex_terms(blocks, center_a, center_b, diameter, cap_radius)
     if not terms:
         return None
     face = float(blocks[0].layer_n[0])
     top = max(v - face for _, v, _ in terms)
     tied = [t for t in terms if t[1] - face >= top - _APEX_TIE_TOL]
-    k, _, d = min(tied, key=lambda t: (t[2] > _TIP_TOL, t[0]))
+    inner = {b.index for b in blocks if b.mold >= 0}         # 몰딩 윗면에 드러난 다이는 몰딩보다 먼저(단계 34)
+    k, _, d = min(tied, key=lambda t: (t[2] > _TIP_TOL, t[0] not in inner, t[0]))
     return k, max(v for _, v, _ in terms), d
 
 
@@ -672,6 +674,7 @@ def _chit_blocks(spec: ChitSpec, pkg: PackageSpec, n_face: float) -> tuple[ChitB
     groups = block_layer_indices(pkg)
     zr = block_z_ranges(pkg)
     centers = block_centers(pkg)
+    inside = mold_indices(pkg)
     out: list[ChitBlock] = []
     for k, blk in enumerate(pkg.blocks):
         if k == 0:
@@ -684,7 +687,8 @@ def _chit_blocks(spec: ChitSpec, pkg: PackageSpec, n_face: float) -> tuple[ChitB
         for i in groups[k]:
             z.append(z[-1] + float(pkg.layers[i].thickness_mm))
         out.append(ChitBlock(blk.name, k, int(blk.on_block), ca + u - ha, ca + u + ha, cb + s * v - hb,
-                             cb + s * v + hb, int(groups[k][0]), tuple(float(n_face) + s * zz for zz in z)))
+                             cb + s * v + hb, int(groups[k][0]), tuple(float(n_face) + s * zz for zz in z),
+                             inside[k]))
     return tuple(out)
 
 
