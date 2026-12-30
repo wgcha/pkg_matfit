@@ -188,6 +188,17 @@ def test_binary_results_fall_back_to_zip(tmp_path, gateway):
     assert not list(wd.glob(".result-*.zip"))
 
 
+def test_contact_forces_are_fetched_even_when_the_deck_reads_a_section(tmp_path, gateway):
+    """리포트의 소재 하중(단계 33)은 접촉력을 읽는다. 시험과 견주는 값이 센서 단면력이어도 `rcforc`를 받는다."""
+    gateway.extra_results = {"secforc": b"S", "nodout": b"N"}
+    exe, spec = _exe(tmp_path, gateway.url), _spec(tmp_path)
+    mapping = OutputMapping((ChannelMap("force", "secforc", 7, "x"),), ())
+    h = exe.submit(dataclasses.replace(spec, deck=dataclasses.replace(spec.deck, output_mapping=mapping)))
+    assert [exe.poll(h).state for _ in range(3)][-1] == JobState.FINISHED
+    wd = tmp_path / spec.workdir.path
+    assert (wd / "secforc").is_file() and (wd / "rcforc").is_file() and not (wd / "nodout").exists()
+
+
 def test_timeout_counts_from_running_not_pending(tmp_path, gateway):
     gateway.pending_polls, gateway.running_polls = 3, 50
     mono = _Mono()

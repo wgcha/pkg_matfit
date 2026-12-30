@@ -21,6 +21,7 @@ from ap_pkg_matfit.domain.objectives import (
 from ap_pkg_matfit.domain.optimization import CandidateEvaluation, SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, RunId, WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult, StageResult
+from ap_pkg_matfit.domain.specimen_load import SpecimenLoad
 from ap_pkg_matfit.domain.specimens import CaseSpec
 
 from . import estimate_check
@@ -39,6 +40,7 @@ from .recipe_compiler import RunPlan, StagePlan
 from .recipe_links import builds_model, shared_card_context
 from .registry import Registry
 from .solver_check import StageCheck
+from .specimen_loads import VALIDATION_CANDIDATE, SpecimenLoads, drawn, specimen_load_csv
 from .speed_scope import card_note, speed_scope
 from .knowledge_service import PlausibilityReport
 
@@ -64,9 +66,9 @@ def _given_tape_values(files: ProjectFiles, plan: RunPlan) -> tuple[tuple[str, f
 PUBLISH_DIR = "publish"
 MANIFEST = "publish/manifest.json"
 MATERIAL_CARD = "publish/material.k"
+SPECIMEN_LOAD = "publish/specimen_load.csv"
 HISTORY_DIR = "publish/history"
 SUPERSEDED_SUFFIX = "approved_material.superseded.json"
-_VALIDATION_CANDIDATE = "c0001"       # 검증 단계는 최종 값 하나만 푼다(`pipeline._run_validation`)
 _CARD_OUTPUTS = {"lsdyna_mat": "lsdyna@1"}   # publish.outputs 항목 → 카드 솔버
 
 
@@ -119,6 +121,7 @@ class ReportData:
     plausibility: PlausibilityReport | None = None   # 물리 타당성 절(단계 22 K1). 없으면 절 자체가 없다
     given: tuple[tuple[str, float], ...] = ()    # 피팅하지 않고 입력한 테이프 `coh_*` 값(단계 27c). 테이프 시험이 없으면 비어 있다
     validation: tuple[ValidationCase, ...] = ()  # 검증 역할 케이스의 곡선·지표(순위 비교는 `ranks`)
+    loads: tuple[SpecimenLoad, ...] = ()         # 소재에 가해진 하중(단계 33). 피팅 단계의 최적 후보와 검증 케이스
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,7 +169,8 @@ class PublishService:
 
     def __init__(self, files: ProjectFiles, store: RunStore, registry: Registry, catalog: ProfileCatalog,
                  clock: Clock, renderer: ReportRenderer, exporter: MatExporter, archiver: Archiver,
-                 remove_file: Callable[[str], None] | None = None) -> None:
+                 remove_file: Callable[[str], None] | None = None,
+                 save_copy: Callable[[str, bytes], None] | None = None) -> None:
         self._files = files
         self._store = store
         self._registry = registry
@@ -176,6 +180,8 @@ class PublishService:
         self._exporter = exporter
         self._archiver = archiver
         self._remove = remove_file
+        self._save_copy = save_copy            # (사용자가 고른 절대 경로, 바이트): 프로젝트 밖에 사본 저장
+        self._loads = SpecimenLoads(files, store, registry, self._plan)
         self._plausibility: Callable[[str], PlausibilityReport | None] | None = None
 
     def attach_plausibility(self, fn: Callable[[str], PlausibilityReport | None]) -> None:
@@ -235,7 +241,7 @@ class PublishService:
         for st in (s for s in plan.stages if s.kind == "validate"):
             for case, ref in zip(st.cases, st.observations):
                 obs = load_observation(self._files, ref.path, ref.sha256)
-                res, spec = self._result(run_id, st, _VALIDATION_CANDIDATE, case.case_id, jobs), specs.get(case.test_id)
+                res, spec = self._result(run_id, st, VALIDATION_CANDIDATE, case.case_id, jobs), specs.get(case.test_id)
                 sim = res.curve("force_time" if obs.target.x_kind == AxisKind.TIME else "force_displacement") if res else None
                 ev = None
                 if sim is not None and spec is not None:
@@ -245,6 +251,9 @@ class PublishService:
                                           spec.lowpass_hz if spec is not None else 0.0))
         return tuple(out)
 
+    def _plan(self, run_id: str) -> RunPlan:
+        return load_plan(self._files, self._registry, self._catalog, run_id, self._store.load(run_id).plan_hash)
+
     # -------------------------------------------------------------- 공개
 
     def validation_cases(self, run_id: RunId) -> tuple[ValidationCase, ...]:
@@ -252,6 +261,26 @@ class PublishService:
         state = self._store.load(run_id)
         plan = load_plan(self._files, self._registry, self._catalog, run_id, state.plan_hash)
         return self._validation(run_id, plan, {j.job_id: j for j in state.jobs})
+
+    def specimen_loads(self, run_id: RunId) -> tuple[SpecimenLoad, ...]:
+        """케이스마다 소재에 가해진 하중(단계 33). 리포트와 같은 값이고, 이 기능이 없던 때 끝난 실행도 읽는다."""
+        plan = self._plan(run_id)
+        return self._loads.read(run_id, plan, self._builder(plan).snapshot_for)
+
+    def save_specimen_loads(self, run_id: RunId, path: str) -> int:
+        """소재 하중 표(CSV)를 사용자가 고른 곳에 저장하고 담은 케이스 수를 돌려준다. 읽은 하중이 없으면 까닭과 함께 INVALID_STATE."""
+        loads = self.specimen_loads(run_id)
+        if not drawn(loads):
+            why = " ".join(dict.fromkeys(ld.note for ld in loads if ld.note)) or "최적 후보가 정해진 단계가 없습니다."
+            raise MatfitError(ErrorCode.INVALID_STATE, f"저장할 소재 하중이 없습니다. {why}")
+        if self._save_copy is None:
+            raise MatfitError(ErrorCode.INVALID_STATE, "프로젝트 밖에 파일을 저장할 수 없는 구성입니다")
+        try:
+            self._save_copy(path, specimen_load_csv(loads).encode("utf-8"))
+        except OSError as e:
+            raise MatfitError(ErrorCode.INVALID_STATE, "파일을 저장하지 못했습니다. 같은 파일이 엑셀에 열려 있거나 쓸 수 없는 폴더인지 "
+                                                       f"보세요({e.strerror or e})") from e
+        return sum(1 for ld in loads if ld.lines)
 
     def publish(self, run_id: RunId, archive: bool = False) -> PublishManifest:
         state = self._store.load(run_id)
@@ -323,9 +352,12 @@ class PublishService:
             stages=stages, ranks=ranks, approval=decision, inputs=tuple(inputs), warnings=tuple(warnings),
             units=plan.units, roles=tuple(sorted((k, roles.get(k.partition(".")[2], "")) for k, _ in plan.units)),
             demo=demo, lsdyna_checks=checks, plausibility=pr,
-            given=_given_tape_values(self._files, plan), validation=self._validation(run_id, plan, jobs))
+            given=_given_tape_values(self._files, plan), validation=self._validation(run_id, plan, jobs),
+            loads=self._loads.read(run_id, plan, self._builder(plan).snapshot_for))
         target = WorkspaceRef(f"{rd}/{PUBLISH_DIR}")
         written: list[ArtifactRef] = list(self._renderer.render(data, target))
+        if not drawn(data.loads) and self._remove is not None:
+            self._remove(f"{rd}/{SPECIMEN_LOAD}")   # 전에는 읽었는데 그 뒤 해석 결과 파일을 지운 실행: 리포트와 맞춘다
         summ = self._store.summary(run_id)
         self._commit(run_id, MessageCode.REPORT_WRITTEN, label, summ)
         card_rel = f"{rd}/{MATERIAL_CARD}"

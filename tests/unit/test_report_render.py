@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import dataclasses
+import re
 from html.parser import HTMLParser
 
 import numpy as np
@@ -12,6 +14,7 @@ from ap_pkg_matfit.domain.objectives import (
 )
 from ap_pkg_matfit.domain.optimization import CandidateEvaluation
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
+from ap_pkg_matfit.domain.specimen_load import BACKING, SENSOR, SPECIMEN, LoadLine, SpecimenLoad
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.reporting.render import METRIC_HEADER, PARAM_HEADER, HtmlReportRenderer
 
@@ -201,3 +204,48 @@ def test_a_filtered_stage_draws_the_judged_curves_thick(tmp_path):
     assert checked.count("<polyline") == 2 and "5 kHz로 거른 곡선(지표에 씀)" in checked and "해석" not in checked
     assert [svg(new, c) for c in ("case_a", "case_b")] == [svg(old, c) for c in ("case_a", "case_b")]
     assert new[:new.index("</style>")] == old[:old.index("</style>")]
+
+
+# ---------------------------------------------------------------- 소재에 가해진 하중(단계 33)
+
+def _loads() -> tuple[SpecimenLoad, ...]:
+    def line(key: str, label: str, peak: float, kind: AxisKind = AxisKind.TIME) -> LoadLine:
+        x = np.linspace(0.0, 2.0e-4 if kind == AxisKind.TIME else 0.5, 5001)
+        return LoadLine(key, label, CurveSeries(x, peak * np.sin(np.pi * x / x[-1]), kind, AxisKind.FORCE,
+                                                "s" if kind == AxisKind.TIME else "mm", "N", None))
+    return (SpecimenLoad("static_fit", "c0002", "case_a", (line(SPECIMEN, "소재 하중(시험이 재는 하중)", 40.0, AxisKind.DISPLACEMENT),), "직접 누름"),
+            SpecimenLoad("impact_fit", "c0003", "imp_a", (line(SPECIMEN, "소재 하중(팁이 보드에 준 힘)", 80.0),
+                                                          line(BACKING, "받침판이 패키지를 받친 힘", 60.0),
+                                                          line(SENSOR, "센서 하중(시험과 견준 값)", 48.0)), "팁과 보드 <면>"),
+            SpecimenLoad("impact_fit", "c0003", "imp_b", (), "결과 파일을 읽지 못함"),
+            SpecimenLoad("holdout", "c0001", "check_a", (line(SPECIMEN, "소재 하중", 30.0),), "검증 해석"))
+
+
+def test_specimen_load_section_and_csv(tmp_path):
+    files = LocalProjectFiles(tmp_path)
+    data = dataclasses.replace(_data(), loads=_loads(), validation=(ValidationCase(CurveOverlay("check_a", _curve(1.0, AxisKind.TIME), None, None), None),))
+    refs = HtmlReportRenderer(files).render(data, WorkspaceRef("runs/run-x/publish"))
+    assert [r.path.rpartition("/")[2] for r in refs] == ["report.html", "parameters.csv", "metrics.csv", "specimen_load.csv"]
+    page = files.read_bytes(refs[0].path).decode("utf-8")
+    cards = page.split('<section class="card">')
+    static, impact, check = (next(c for c in cards if c.startswith(f"<h2>{t}")) for t in ("단계 static_fit", "단계 impact_fit", "검증 케이스"))
+    for part, case in ((static, "case_a"), (impact, "imp_a"), (check, "check_a")):
+        assert part.count("<h3>소재에 가해진 하중</h3>") == 1 and f"{case} · 소재에 가해진 하중</text>" in part
+    # 최대·충격량·비율: 80 N 반정현 0.2 ms → 2/π · 80 · 2e-4 N·s
+    assert "<td>80</td><td>-</td><td>0.0001 s</td><td>0.0101859</td>" in impact
+    assert "<td>60</td><td>75%</td>" in impact and "<td>48</td><td>60%</td>" in impact
+    assert "imp_b</b>: 결과 파일을 읽지 못함" in impact and "팁과 보드 &lt;면&gt;" in impact and "specimen_load.csv" in impact
+    assert "<td>40</td><td>-</td><td>0.25 mm</td><td>-</td>" in static and "시간은 해석을" not in static
+    assert "href=" not in page and "src=" not in page
+    # 그림은 점을 줄이되 표(CSV)에는 모두 들어간다
+    points = [ln.count(",") for ln in re.findall(r'<polyline [^>]*stroke:#EA580C[^>]*points="([^"]*)"', page)]
+    assert len(points) == 3 and max(points) <= 2002
+    assert len(files.read_bytes(refs[3].path).decode("utf-8").splitlines()) == 1 + 3 * 5001
+
+
+def test_report_says_why_there_is_no_specimen_load(tmp_path):
+    files = LocalProjectFiles(tmp_path)
+    data = dataclasses.replace(_data(), loads=(SpecimenLoad("impact_fit", "c0003", "imp_a", (), "GPU 결과라 없음"),))
+    refs = HtmlReportRenderer(files).render(data, WorkspaceRef("p"))
+    page = files.read_bytes(refs[0].path).decode("utf-8")
+    assert len(refs) == 3 and "GPU 결과라 없음" in page and "specimen_load.csv" not in page

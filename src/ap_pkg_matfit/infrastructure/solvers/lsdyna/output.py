@@ -266,6 +266,10 @@ class LsDynaResultReader:  # ResultReader
             raise MatfitError(ErrorCode.OUTPUT_MISSING, f"채널 {ch.channel}: {ch.source} 엔티티 {ch.entity_id} 없음")
         return _unique_time(arr[:, 0], ch.sign * ch.scale * arr[:, _COMPONENT[ch.component]])
 
+    def channel(self, base: str, ch: ChannelMap, parsed: dict[str, dict]) -> tuple[np.ndarray, np.ndarray]:
+        """끝난 해석의 작업 폴더에서 채널 하나를 다시 읽는다(리포트의 소재 하중, `specimen_load`)."""
+        return self._channel(base, ch, parsed)
+
     def read(self, raw: RawResultRef, mapping: OutputMapping) -> SimulationResult:
         base = raw.workdir.path
         self._tree = None

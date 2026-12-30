@@ -90,6 +90,9 @@ def test_the_report_shows_the_errors_of_force_time_stages_and_of_validation_case
     report = html.unescape((wrong.run / "publish/report.html").read_text(encoding="utf-8"))
     high = report[report.index("<h2>단계 high</h2>"):report.index("<h2>검증 케이스 순위 비교</h2>")]
     check = report[report.index("<h2>검증 케이스 순위 비교</h2>"):report.index("<h2>입력</h2>")]
+    loads = "<h3>소재에 가해진 하중</h3>"                    # 지표·겹쳐 보기 다음에 오는 다른 표와 그림(단계 33)
+    assert loads in high and loads in check
+    high, check = high.partition(loads)[0], check.partition(loads)[0]
     for part, case in ((high, "imp_2"), (high, "imp_3"), (check, SLOW)):
         rows = re.findall(rf'<tr><td class="l">{case}</td><td class="l">([^<]+)</td>.*?<td>([^<]+)</td></tr>', part)
         assert [n for n, _v in rows] == ["최대 힘", "충격량", "상승 시간", "접촉 시간", "하중 기울기"]
