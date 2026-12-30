@@ -224,6 +224,17 @@ def _has_groove(recipe: RigRecipe) -> bool:
     return c.rig_board_pid <= 0 and c.load_type == "compression" and c.side == "rear" and c.plate is not None
 
 
+def groove_contact_id(recipe: RigRecipe) -> int | None:
+    """받침판 홈 접촉의 번호(홈이 없으면 None). 적층 패키지는 붙지 않은 층 경계의 접촉 다음, 가져온 패키지는 원본 접촉 대역 다음이다."""
+    if not _has_groove(recipe):
+        return None
+    first = recipe.ids.contact + N_FIXED_CONTACTS
+    if is_imported(recipe.package):
+        return first + GROOVE_CONTACT_IMPORTED
+    layers = recipe.package.layers
+    return first + sum(1 for lo, hi in zip(layers, layers[1:]) if not hi.bonded_to_below and hi.block == lo.block)
+
+
 def _groove_contact(lay: "_Parts", recipe: RigRecipe, cid: int) -> list[str]:
     """후면 압축 받침판 홈: 패키지 층(part list) ↔ 받침판(고정구 part list) 자동 접촉(홈 바닥·옆벽). TIED가 아니므로
     음각 오프셋으로 둔 틈은 처음에 힘을 전하지 않고, PCB가 휘어 틈이 닫히면 그때부터 받친다."""
@@ -281,8 +292,8 @@ def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, in
     for k, (lo, hi) in enumerate(pairs):
         L += _contact("*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID", ids.contact + N_FIXED_CONTACTS + k, f"matfit_layer_{lo.name}_{hi.name}"[:70],
                       hi.part_id, lo.part_id, 3, 3, *fric)
-    if _has_groove(recipe):
-        L += _groove_contact(lay, recipe, ids.contact + N_FIXED_CONTACTS + len(pairs))
+    if (groove := groove_contact_id(recipe)) is not None:
+        L += _groove_contact(lay, recipe, groove)
     if recipe.package.blocks:       # 다단 블록: 홈 접촉 뒤, *END 앞
         L += _block_tied(lay, recipe, ids.contact + N_FIXED_CONTACTS + len(pairs) + int(_has_groove(recipe)))
     L.append("*END")
@@ -350,8 +361,8 @@ def _imported_model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tup
         G += ["*MAT_ELASTIC_TITLE", f"matfit_{p.name}", _hdr(("mid", "ro", "e", "pr", "da", "db", "k")),
               _row((lay.mid[p.part_id], m.rho, m.e_mpa, m.nu, 0.0, 0.0, 0.0))]
     G += _sets_and_contacts(lay, recipe, ("package_bottom", "tip_front"), use_pcb_bottom=False)
-    if _has_groove(recipe):
-        G += _groove_contact(lay, recipe, ids.contact + N_FIXED_CONTACTS + GROOVE_CONTACT_IMPORTED)
+    if (groove := groove_contact_id(recipe)) is not None:
+        G += _groove_contact(lay, recipe, groove)
     _check_lines(G, "model.k")
     I: list[str] = ["$ ---- imported package cards (renumbered from source) ----"]
     I += cards.sections + cards.hourglass + cards.materials + cards.sets + cards.contacts

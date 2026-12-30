@@ -39,7 +39,7 @@
    - FAILED·TIMEOUT·NODE_FAIL·OUT_OF_MEMORY 등 → `log_lines=200`으로 로그 꼬리를 `slurm.out`에 저장, d3hsp·messag를 받아
      라이선스 문구(`license_patterns`)가 있으면 `LICENSE_UNAVAILABLE`(재시도), 아니면 `NUMERICAL_FAILURE`(사유 = 원격 상태·종료 코드·로그 마지막 줄).
    - CANCELLED(밖에서 취소) → CANCELLED.
-4. **결과**: `GET /api/jobs/<id>/result` 목록에서 판독·진단에 쓰는 파일만 받는다: 출력 채널 소스(rcforc·nodout·rbdout 등),
+4. **결과**: `GET /api/jobs/<id>/result` 목록에서 판독·진단에 쓰는 파일만 받는다: 출력 채널 소스(rcforc·nodout·rbdout 등), `rcforc`(소재 하중, 단계 33),
    `binout*`, `d3hsp`, `messag`, `mes####`, `status.out`, `slurm.out`. 그 밖(d3plot·재시작 파일 등)은 받지 않는다.
    파일 하나 받기(`result/file/<경로>`)가 4xx로 거부되면(바이너리 등) `result.zip`을 시도 폴더 임시 파일로 받아 그 파일만 꺼낸다.
    정상 종료인데 출력이 없고 로그에 라이선스 문구가 있으면 `LICENSE_UNAVAILABLE`.

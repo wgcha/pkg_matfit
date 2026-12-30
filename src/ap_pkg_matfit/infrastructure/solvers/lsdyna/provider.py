@@ -5,10 +5,16 @@
 """
 from __future__ import annotations
 
+from typing import Any
+
 from ap_pkg_matfit.application.ports import (
     Clock, ExecutionProfile, SolverCapabilities, SolverComponents,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.refs import WorkspaceRef
+from ap_pkg_matfit.domain.results import SimulationResult
+from ap_pkg_matfit.domain.specimen_load import LoadLine
+from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from ...execution.local_process import LocalProcessExecutor
@@ -18,6 +24,7 @@ from .deck import LsDynaDeckBuilder
 from .gpu_output import GpuResultReader
 from .material_cards import MODEL_REF, Mat024ErosionEncoder
 from .output import LsDynaResultReader
+from .specimen_load import load_plan, read_loads
 
 SOLVER_REF = "lsdyna@1"
 _CHANNELS = ("punch_force", "punch_displacement", "contact_force", "impactor_displacement")
@@ -49,3 +56,9 @@ class LsDynaProvider:  # SolverProvider
         executor = (GatewayExecutor(self._files, profile, self._clock) if profile.executor == "remote_gateway"
                     else LocalProcessExecutor(self._files, profile, self._clock))
         return SolverComponents(LsDynaDeckBuilder(self._files, enc, gpu), executor, reader, ((MODEL_REF, enc),))
+
+    def specimen_load(self, case: CaseSpec, snapshot: Any | None, workdir: WorkspaceRef,
+                      result: SimulationResult) -> tuple[tuple[LoadLine, ...], str]:
+        """`SpecimenLoadReader`: LS-DYNA가 푼 잡 폴더의 접촉력(rcforc, MPP면 binout)."""
+        plan = load_plan(TEST_KINDS.require(case.test_id).recipe_link, snapshot)
+        return read_loads(LsDynaResultReader(self._files), workdir.path, plan, result), plan.note

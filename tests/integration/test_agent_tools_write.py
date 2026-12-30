@@ -532,7 +532,7 @@ def test_result_export_of_human_run(world):
     out = _ok(ctx, "result_export", {"run_id": rid, "case_ids": ["bend_a_front"]})
     assert out["export_dir"] == f"runs/{rid}/exports/0001" and out["project_root"] == str(fx.root.resolve())
     names = [f["path"] for f in out["files"]]
-    assert names[:3] == ["report.html", "parameters.csv", "metrics.csv"] and names[3:] == ["curves/bend_a_front.csv"]
+    assert names == ["report.html", "parameters.csv", "metrics.csv", "specimen_load.csv", "curves/bend_a_front.csv"]
     meta = json.loads((fx.root / out["export_dir"] / "export.json").read_text(encoding="utf-8"))
     assert meta["created_by"] == out["created_by"] and meta["created_by"].startswith("agent:")
     assert (fx.root / "project.json").read_bytes() == before and out["manifest_hash"] == _hash(app)

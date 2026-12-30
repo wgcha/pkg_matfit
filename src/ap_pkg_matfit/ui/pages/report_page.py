@@ -12,12 +12,12 @@ from __future__ import annotations
 
 import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
 from ap_pkg_matfit.application.speed_scope import speed_scope
@@ -27,7 +27,7 @@ from ap_pkg_matfit.domain.labels import APPROVAL_KO, REPORT_STATUS_KO, label
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
-from ap_pkg_matfit.ui._tasks import BackgroundTask
+from ap_pkg_matfit.ui._tasks import BackgroundTask, start_task
 from ap_pkg_matfit.ui.modes import ModeTabs
 from ap_pkg_matfit.ui.pages.verify_result import VerifyResultPanel
 from ap_pkg_matfit.ui.view_models import (best_candidate_errors, describe_error, parse_csv,
@@ -44,6 +44,8 @@ REGISTER_DONE = ("재료카드 라이브러리에 등록: {names} — 2. 모델 
                  "있습니다.")
 REGISTER_BUSY = "등록하는 중…"
 REGISTER_EXISTING = " (이미 있음)"     # 같은 내용의 카드가 다른 출처(가져오기·다른 실행)로 이미 있음: 처음 값 유지
+LOAD_BUSY = "소재 하중을 읽는 중…"
+LOAD_SAVED = "실행 {run_id}의 소재 하중을 저장했습니다(케이스 {n}개): {path}"
 VALIDATION_ITEM = "검증"                # 단계 고르기의 마지막 항목: 검증 케이스의 결과(있을 때만)
 ERRORS_TITLE = "지표 오차 · 단계별 최적 후보"
 REFERENCE_COLOR = "#9CA3AF"           # 점수에 안 들어간 지표의 막대
@@ -79,6 +81,13 @@ class ReportPage(QWidget):
         self.path_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         theme.muted(self.path_label)
         self.open_btn = QPushButton("리포트 열기")
+        self.load_btn = QPushButton("소재 하중 저장(CSV)")
+        self.load_btn.setEnabled(False)
+        self.pick_save: Callable[[str], str] = lambda start: QFileDialog.getSaveFileName(
+            self, "소재 하중 저장", start, "CSV (*.csv)")[0]
+        self._load_ready = False                       # 끝난 실행을 골랐는가
+        self._load_task: BackgroundTask | None = None
+        self._load_goal = ("", "")                     # 저장을 시작한 실행과 파일
         self.gate_label = QLabel("")
         self.gate_label.setWordWrap(True)
         self.gate_label.setProperty("note", True)
@@ -147,6 +156,10 @@ class ReportPage(QWidget):
         srow.addStretch(1)
         srow.addWidget(self.open_btn)
         sl.addLayout(srow)
+        lrow = QHBoxLayout()                    # 상태 배지("완료(경고 있음) · 승인됨")가 길어 한 줄에 못 넣는다
+        lrow.addStretch(1)
+        lrow.addWidget(self.load_btn)
+        sl.addLayout(lrow)
         sl.addWidget(self.stepper)
         sl.addWidget(self.path_label)
         ap_card, al = theme.card("검토·승인", spacing=8)
@@ -236,6 +249,7 @@ class ReportPage(QWidget):
 
         self.run_combo.activated.connect(self._combo_changed)
         self.open_btn.clicked.connect(self.open_report)
+        self.load_btn.clicked.connect(self.save_loads)
         self.approve_btn.clicked.connect(lambda: self.decide("approved"))
         self.hold_btn.clicked.connect(lambda: self.decide("held"))
         self.reject_btn.clicked.connect(lambda: self.decide("rejected"))
@@ -442,6 +456,8 @@ class ReportPage(QWidget):
         # 승인 대기(pending) 중에는 발행하지 않는다: 승인·보류·반려 결정 뒤, 또는 승인 대상이 아닌 종료 실행만.
         self.publish_btn.setEnabled(status is not None and status not in _NOT_PUBLISHABLE and approval != "pending")
         self.open_btn.setEnabled(has_report)
+        self._load_ready = has_report and status not in _NOT_PUBLISHABLE
+        self.load_btn.setEnabled(self._load_ready and self._load_task is None)
         # [재료카드 라이브러리에 등록]: 승인 + 발행 카드 + 라이브러리 + 비물리 아님(서비스가 다시 확인한다)
         if getattr(self._app, "material_cards", None) is None:
             why = REGISTER_NO_LIBRARY
@@ -549,6 +565,36 @@ class ReportPage(QWidget):
             self.message.setText("리포트 파일이 아직 없습니다.")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+
+    def save_loads(self) -> bool:
+        """[소재 하중 저장(CSV)]: 저장할 곳을 고르면 배경 작업이 해석 결과에서 읽어 쓴다. 시작했으면 True."""
+        rid, svc = self.run_id, self._app.publish_service
+        if rid is None or self._load_task is not None:
+            return False
+        path = self.pick_save(str(_files.run_path(self._app.project_root, rid).parents[1] / f"{rid}_specimen_load.csv"))
+        if not path:
+            return False
+        if not path.lower().endswith(".csv"):
+            path += ".csv"
+        self._load_goal = (rid, path)
+        self.load_btn.setEnabled(False)
+        theme.set_tone(self.message, "")
+        self.message.setText(LOAD_BUSY)
+        self._load_task = start_task(lambda: svc.save_specimen_loads(rid, path), self, self._loads_saved, self._loads_failed)
+        return True
+
+    def _loads_saved(self, n: object) -> None:
+        rid, path = self._load_goal
+        self._loads_end(LOAD_SAVED.format(run_id=rid, n=n, path=path), "success")
+
+    def _loads_failed(self, exc: object) -> None:
+        self._loads_end(describe_error(exc), "danger")  # type: ignore[arg-type]
+
+    def _loads_end(self, text: str, tone: str) -> None:
+        self._load_task = None
+        self.load_btn.setEnabled(self._load_ready)
+        self.message.setText(text)
+        theme.set_tone(self.message, tone)
 
     def decide(self, verdict: str) -> None:
         if self.run_id is None:

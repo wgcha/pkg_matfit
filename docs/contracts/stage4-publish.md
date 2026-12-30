@@ -95,7 +95,7 @@ class PublishService:
 규칙: `status_label` = 승인 있음 `approved`, 종료 상태 succeeded/completed_with_warnings이고 승인 없음 `review`, 그 외 `partial`. 리포트·CSV는 항상. `material.k`는 `approved`이고 레시피 `outputs`에 `lsdyna_mat`이 있을 때만. 모든 파일 기록·해시 확인 뒤 `publish/manifest.json` 원자적 기록, `PUBLISHED` 이벤트. 같은 결과 스냅샷으로 다시 부르면 같은 바이트(시각은 매니페스트에만).
 
 ### `infrastructure/reporting/render.py` — `HtmlReportRenderer`
-`report.html`: 자체 포함(외부 `src`/`href`/`<script>` 없음), 단계별 인라인 `<svg>` 오버레이(관측 `<polyline>`, 밴드 `<polygon>`, 해석 `<polyline>`, 축 눈금·단위 라벨), 상태 라벨(approved/review/partial), 게이트 사유, 5대 지표 표, 순위 표(비교 가능 쌍·역전·동률·미판정), 입력 해시. `parameters.csv` 열: `stage_id,candidate_id,is_best,key,value,unit,role`. `metrics.csv` 열: `stage_id,candidate_id,case_id,metric,unit,observed,simulated,rel_error_pct,verdict,r2,failure_match`. UTF-8, `\n`, 후보·키 정렬.
+`report.html`: 자체 포함(외부 `src`/`href`/`<script>` 없음), 단계별 인라인 `<svg>` 오버레이(관측 `<polyline>`, 밴드 `<polygon>`, 해석 `<polyline>`, 축 눈금·단위 라벨), 상태 라벨(approved/review/partial), 게이트 사유, 5대 지표 표, 순위 표(비교 가능 쌍·역전·동률·미판정), 입력 해시. `parameters.csv` 열: `stage_id,candidate_id,is_best,key,value,unit,role`. `metrics.csv` 열: `stage_id,candidate_id,case_id,metric,unit,observed,simulated,rel_error_pct,verdict,r2,failure_match`. UTF-8, `\n`, 후보·키 정렬. 소재 하중을 읽었으면 `specimen_load.csv`도 쓴다([단계 33](stage33-specimen-load.md)).
 
 ### `infrastructure/reporting/mat_export.py` — `LsDynaMatExporter`
 `write`: `ApprovedMaterialSet` → 모델 `resolve` → 솔버 components의 같은 `MaterialEncoder.encode` → `publish/material.k`. `unit_system` 불일치 `CARD_INVALID`.

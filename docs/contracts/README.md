@@ -43,6 +43,7 @@
 | 29 | [stage29-compression.md](stage29-compression.md) | 압축 시험: 시험 종류 `compression.static@1`, 위·아래 강체 평판(마찰)·덱·Mock·지표(C1), 시편 설계 탭 [압축 시편](원기둥·직육면체·원뿔대, C2), 압축 탭·템플릿·라이브러리·도움말·에이전트(C3), 가져온 상세 모델(.k) 압축(C4, T3 병합 뒤) |
 | 31 | [stage31-matnexus.md](stage31-matnexus.md) | MatNexus(사내 물성 DB)에서 LS-DYNA 재료카드 찾기·받기·등록: 서버 호출, 접속 정보, 받은 카드 확인(단위계·빠짐없음), 출처 보관, 화면 |
 | 32 | [stage32-matnexus-curves.md](stage32-matnexus-curves.md) | MatNexus에서 시험 데이터 가져오기: 시험 찾기, 채널 고르기(차원·단위), 점 수 한도와 줄인 곡선, 출처를 적은 표 파일, 3번 탭의 창 |
+| 33 | [stage33-specimen-load.md](stage33-specimen-load.md) | 소재에 가해진 하중: 시편에 닿은 면의 접촉력을 최적 후보의 해석 결과에서 읽어 센서 하중과 나란히 리포트에 그리고 CSV로 저장(덱·레시피·피팅 목표는 그대로) |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
 
 ## 1. 레이어 위치와 import 규칙
