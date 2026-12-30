@@ -41,6 +41,11 @@ json.dump({"dll_dir": buf.value, "env": dict(os.environ), "argv": sys.argv}, ope
 time.sleep(float(sys.argv[2]))
 sys.exit(3)
 '''
+PROBE_MANY = '''import os, sys, time
+open(os.path.join(sys.argv[1], f"{os.getpid()}.txt"), "w", encoding="utf-8").write(os.getcwd())
+time.sleep(float(sys.argv[2]))
+sys.exit(3)
+'''
 
 
 def step(text: str) -> None:
@@ -167,11 +172,15 @@ def submit(project: Path, recipe: str, profile: str, *extra: str) -> str:
     return re.search(r'"run_id":\s*"([^"]+)"', out).group(1)
 
 
+def status(project: Path, run_id: str) -> str | None:
+    m = re.search(r'"status":\s*"([^"]+)"', cli("--json", "run", "status", run_id, project=project, expect=None))
+    return m.group(1) if m else None
+
+
 def finish(project: Path, run_id: str, *want: str, timeout_s: float = 120) -> None:
     def state() -> str | None:
-        out = cli("--json", "run", "status", run_id, project=project, expect=None)
-        m = re.search(r'"status":\s*"([^"]+)"', out)
-        return m.group(1) if m and m.group(1) not in ("queued", "running") else None
+        got = status(project, run_id)
+        return None if got in ("queued", "running") else got
 
     got = wait_for(state, timeout_s, 1.0)
     log = project / ".runtime" / "worker.log"
@@ -238,11 +247,14 @@ def main() -> int:
     probe.write_text(PROBE, encoding="utf-8")
     profile = SETTINGS / "machine_profile.json"
     profile.parent.mkdir(parents=True, exist_ok=True)
-    profile.write_text(json.dumps({"execution": {"slow_probe": {
-        "solver_ref": "lsdyna@1", "executor": "local_process",
-        "solver_command": [sys.executable, str(probe), str(seen), "45"], "poll_interval_s": 0.5, "job_timeout_s": 120.0,
-        "license_wait_s": 10.0, "backoff_s": 1.0, "lease_s": 60.0, "max_parallel_jobs": 1,
-        "synthetic_allowed": True}}}), encoding="utf-8")
+    slow = {"solver_ref": "lsdyna@1", "executor": "local_process",
+            "solver_command": [sys.executable, str(probe), str(seen), "45"], "poll_interval_s": 0.5, "job_timeout_s": 120.0,
+            "license_wait_s": 10.0, "backoff_s": 1.0, "lease_s": 60.0, "max_parallel_jobs": 1, "synthetic_allowed": True}
+    probe_many, seen_many = work / "probe_many.py", work / "probe_many"
+    probe_many.write_text(PROBE_MANY, encoding="utf-8")
+    seen_many.mkdir()
+    many = {**slow, "solver_command": [sys.executable, str(probe_many), str(seen_many), "110"], "max_parallel_jobs": 2}
+    profile.write_text(json.dumps({"execution": {"slow_probe": slow, "many_probe": many}}), encoding="utf-8")
     saved_profile = profile.read_bytes()
     rid = submit(proj, fx.recipe_path, "slow_probe")
     ok(wait_for(seen.is_file, 60), "솔버(시험용 스크립트)가 떴음")
@@ -313,6 +325,26 @@ def main() -> int:
        f"저장 직전 프로젝트 백업 {backup.name}")
     # 위에서 임의 곡선으로 바꿨으므로 맞춤 판정(gate)은 막힐 수 있다. 보는 것은 새 버전 worker가 끝까지 도는가이다
     finish(proj, submit(proj, fx.recipe_path, "mock_test"), "succeeded", "gate_blocked")
+
+    step("7-1. 동시 해석 자리를 나눠 실행 둘이 함께 돈다(설치된 exe가 보조 실행 프로세스를 띄운다)")
+    first, second = (submit(proj, fx.recipe_path, "many_probe") for _ in range(2))
+
+    def solvers(rid: str) -> list[int]:
+        return [int(f.stem) for f in seen_many.iterdir() if rid in f.read_text(encoding="utf-8")]
+
+    helper_log = proj / ".runtime" / "worker-helper.log"
+    together = wait_for(lambda: status(proj, second) == "running" and len(solvers(first)) == 2, 90)
+    ok(together and status(proj, first) == "running", "앞 실행이 도는 중에 뒤 실행도 시작함" +
+       ("" if together or not helper_log.is_file() else f"\n{helper_log.read_text(errors='replace')[-3000:]}"))
+    ok(setup(a.new, "7-1_busy") != 0 and all(map(alive, solvers(first))), "설치를 거절하고 도는 계산은 그대로")
+    ok(not solvers(second), "자리 2개가 다 찼으면 뒤 실행은 솔버를 띄우지 않음")
+    cli("run", "cancel", first, project=proj)
+    finish(proj, first, "cancelled")
+    ok(wait_for(lambda: len(solvers(second)) == 2, 60) and not any(map(alive, solvers(first))),
+       "앞 실행을 취소하면 솔버가 끝나고 그 자리를 뒤 실행이 씀")
+    cli("run", "cancel", second, project=proj)
+    finish(proj, second, "cancelled")
+    ok(wait_for(lambda: not any(map(alive, solvers(second))), 30), "뒤 실행도 취소하면 솔버가 끝남")
 
     step(f"8. 되돌리기({a.new_version} → {OLD})")
     raw = json.loads((proj / "project.json").read_text(encoding="utf-8"))
