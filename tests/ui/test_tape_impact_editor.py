@@ -48,7 +48,7 @@ def test_form_gives_back_what_was_not_touched(ed):
 
 
 def test_every_value_of_the_test_has_a_field(ed):
-    """시험 조건의 값마다 칸이 하나 있다. 칸이 없는 것은 자동으로 정하는 팁의 메쉬와 검사 기준뿐이다."""
+    """시험 조건의 값마다 칸이 하나 있다. 칸이 없는 것은 자동으로 정하는 팁의 메쉬와 검사 기준, 소형충격만 쓰는 돌출 핀뿐이다."""
     ed.load(_method())
     spec, have = default_spec(), {*ed.fields, *(OPENING + n for n in ed.opening.spins), OPENING + "shape"}
     want = {f.name for f in fields(spec) if f.name.startswith("specimen_offset")}
@@ -56,7 +56,7 @@ def test_every_value_of_the_test_has_a_field(ed):
         want |= {f"{part}.{f.name}" for f in fields(getattr(spec, part))}
     want |= {OPENING + f.name for f in fields(Opening)}
     auto = {k for k in want - have if k.startswith("mesh.tip_") or k in ("mesh.max_aspect_ratio", "mesh.min_scaled_jacobian")}
-    assert want - have - auto == {"jig_plate.opening"} and have <= want
+    assert want - have - auto == {"jig_plate.opening", "tip.pin_diameter_mm", "tip.pin_length_mm"} and have <= want
     assert all(ed.key_of(w) == k for k, w in ed.fields.items())
     assert ed.key_of(ed.opening.spins["size_a_mm"]) == OPENING + "size_a_mm"
     assert ed.focus_key(OPENING + "offset_a_mm") is ed.opening.spins["offset_a_mm"] and ed.focus_key("no.such") is None
