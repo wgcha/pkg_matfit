@@ -2228,7 +2228,7 @@ tabs:
     - id: [MatNexusDialog.account_btn, MatNexusCurvesDialog.account_btn]
       title: 연결 설정
       text: MatNexus 서버 주소와 토큰을 바꿉니다. 토큰이 만료됐을 때도 여기서 새 토큰을 넣습니다.
-      ex: 토큰은 MatNexus의 플러그인 연결 화면에서 발급합니다(1년). 다른 해석 프로그램용으로 발급한 토큰도 됩니다.
+      ex: 토큰은 MatNexus 웹 일반 모드의 CAE 플러그인 메뉴에서 발급합니다(1년). 다른 해석 프로그램용으로 발급한 토큰도 됩니다.
     - id: MatNexusDialog.table
       title: MatNexus 카드 목록
       text: 줄 하나가 바로 받을 수 있는 LS-DYNA 카드입니다. 고르면 카드를 받아 아래에 판정과 본문을 보입니다. 카드가 없는 재료는 흐리게 보입니다.
@@ -2300,7 +2300,7 @@ tabs:
     - id: MatNexusAccountDialog.token_edit
       title: MatNexus 토큰
       text: MatNexus에서 발급한 토큰을 붙여 넣습니다. 이 PC의 MatNexus 공통 파일에만 저장되고, 이 파일을 읽는 MatNexus 플러그인도 함께 씁니다. 저장된 뒤 비워 두면 그 토큰을 그대로 씁니다(서버 주소를 바꾸면 다시 넣어야 합니다).
-      ex: MatNexus 웹 > Abaqus 연결 > 토큰 발급
+      ex: MatNexus 웹 일반 모드 > CAE 플러그인 > 토큰 발급(이 메뉴가 없으면 Abaqus)
     - id: MatNexusAccountDialog.save_btn
       title: 저장하고 연결
       text: 서버에 물어 주소와 토큰이 맞을 때만 저장합니다.
