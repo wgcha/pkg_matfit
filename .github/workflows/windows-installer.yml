@@ -1,5 +1,6 @@
 # 설치 파일(AP_PKG_MatFit_Setup_<버전>.exe)을 Windows에서 만들고 설치·업데이트·되돌리기·제거를 실제로 해 본다.
-# 배포(GitHub Release)는 하지 않는다: 결과 파일은 이 실행의 Artifacts에만 남는다(PR 14일, 손으로 돌린 배포용 90일).
+# 결과 파일은 이 실행의 Artifacts에 남는다(PR 14일, 손으로 돌린 배포용 90일).
+# publish_run을 넣고 손으로 돌리면 새로 만들지 않고, 시험을 통과한 그 실행의 설치 파일을 GitHub Release 초안에 올린다(공개는 사람이).
 name: windows-installer
 
 on:
@@ -7,6 +8,10 @@ on:
     inputs:
       previous_run:
         description: "앞서 나눠 준 설치 파일을 만든 실행 번호(넣으면 그 버전에서 이 버전으로 올리고 되돌리는 시험도 한다)"
+        required: false
+        type: string
+      publish_run:
+        description: "Release 초안에 올릴 설치 파일을 만든 실행 번호(넣으면 새로 만들지 않는다)"
         required: false
         type: string
   pull_request:
@@ -39,6 +44,7 @@ env:
 
 jobs:
   installer:
+    if: ${{ !inputs.publish_run }}
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -137,3 +143,44 @@ jobs:
           name: upgrade-test-output
           path: ${{ runner.temp }}/shots
           retention-days: 14
+
+  release-draft:
+    if: inputs.publish_run != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write      # Release 초안 만들기
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ inputs.publish_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the run passed every test and its code is in main
+        run: |
+          set -euo pipefail
+          read -r path event result sha < <(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq '[.path, .event, .conclusion, .head_sha] | join(" ")')
+          echo "$path $event $result $sha"
+          test "$path" = ".github/workflows/windows-installer.yml"
+          test "$event" = "workflow_dispatch"
+          test "$result" = "success"
+          state=$(gh api "repos/$GH_REPO/compare/main...$sha" --jq .status)
+          echo "main 기준: $state"
+          test "$state" = "behind" || test "$state" = "identical"
+          echo "SHA=$sha" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: AP_PKG_MatFit_Setup
+          path: setup
+          run-id: ${{ inputs.publish_run }}
+          github-token: ${{ github.token }}
+      - name: Create the draft release
+        run: |
+          set -euo pipefail
+          file=$(ls setup/AP_PKG_MatFit_Setup_*.exe)
+          version=${file#setup/AP_PKG_MatFit_Setup_}; version=${version%.exe}
+          git fetch -q --depth=1 origin "$SHA"
+          git show "$SHA:src/ap_pkg_matfit/__init__.py" | grep -F "__version__ = \"$version\""
+          { cat packaging/release_notes.md; echo; echo "SHA-256: \`$(sha256sum "$file" | cut -d' ' -f1)\`"; } > notes.md
+          gh release create "v$version" "$file" --draft --target "$SHA" --title "AP PKG MatFit $version" --notes-file notes.md
