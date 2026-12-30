@@ -62,7 +62,8 @@ def test_every_length_field_has_a_dimension():
     dims = tm.dimensions(tm.place(_shifted(), FRAME))
     spec = default_spec()
     keys = {f"{part}.{f.name}" for part in ("supports", "jig_plate", "tip") for f in fields(getattr(spec, part))
-            if f.name.endswith("_mm")} - {"tip.cap_radius_mm"}                          # 끝 R은 팁 앞면을 칠한다
+            if f.name.endswith("_mm") and not f.name.startswith("pin_")}                # 돌출 핀은 소형충격 팁만 쓴다
+    keys -= {"tip.cap_radius_mm"}                                                       # 끝 R은 팁 앞면을 칠한다
     keys |= {f"jig_plate.opening.{f.name}" for f in fields(Opening) if f.name.endswith("_mm")}
     assert keys | {"specimen_offset_a_mm", "specimen_offset_b_mm"} == set(dims)
     size = {"supports.span_mm": 50.0, "jig_plate.opening.size_b_mm": 20.0, "tip.diameter_mm": 12.0, "tip.offset_a_mm": 1.5,

@@ -68,7 +68,7 @@ class StageLive:
     """실행 중 단계 현황: 반영된 후보(`cands`), 지금 평가 중인 후보(`pending`, 아직 loss 없음),
     최적화기의 현재 탐색 상자(`box`: 키 → (하한, 상한), 적응형 탐색만), 쓴 평가 수·예산.
     `queued`: 제안됐지만 잡이 아직 하나도 시작 안 한 후보(동시 해석 칸을 기다림). 읽는 쪽이 잡 시작 여부를 알려 줄 때만
-    채우고, 알려 주지 않으면 제안된 후보는 모두 `pending`이다(단계 33)."""
+    채우고, 알려 주지 않으면 제안된 후보는 모두 `pending`이다(단계 36)."""
     cands: list[Candidate] = field(default_factory=list)
     pending: list[Candidate] = field(default_factory=list)
     box: dict[str, tuple[float, float]] = field(default_factory=dict)
@@ -110,7 +110,7 @@ def stage_live_from(stage: Mapping[str, Any], evaluations: Any, checkpoints: Ite
     아직 반영 안 된 후보(평가 중)·탐색 상자를 읽고, 라운드 안에서 케이스가 다 끝난 후보는 `read_live()`(그 단계
     `live/<stage>.json`)에서 가져온다. 최신 Wave 체크포인트에 그 단계가 없으면 아직 시작 전.
     `started(job_id)`를 주면 잡이 하나도 시작 안 한 평가 중 후보는 `queued`로 나눈다(한 라운드를 한 번에 제안하므로
-    제안 = 해석 중이 아니다, 단계 33)."""
+    제안 = 해석 중이 아니다, 단계 36)."""
     sid = str(stage.get("stage_id"))
     mx = _f(stage.get("max_evaluations"))
     budget = int(mx) if math.isfinite(mx) else 0

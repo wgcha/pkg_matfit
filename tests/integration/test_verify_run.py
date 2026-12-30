@@ -758,7 +758,7 @@ def test_unreadable_verify_snapshot_skips_publish(env):
 # 2026-12-21: CHIT PCB 기본 물성 Al → PCB 대표값(DEFAULT_PCB_ELASTIC)으로 chit_recipe·chit_model_only·combo 값을 다시 쟀다.
 # 2026-12-29: 시험기 밑면 구속(`RigInterface.base_fix`, rig_fixed.k의 *BOUNDARY_SPC_NODE)으로 같은 세 값을 다시 쟀다. 구속을 빼면 앞의 값이 나온다.
 # 같은 날 밑면 절점을 세트로 묶으면서(*BOUNDARY_SPC_SET, `RigInterface.base_sets`) 같은 세 값을 한 번 더 쟀다.
-# 2026-12-30: 동시 해석 칸 바로 채우기(단계 33, `StagePlan.fill_slots` — 계획에 batch_size가 없는 피팅 단계 = True)로
+# 2026-12-30: 동시 해석 칸 바로 채우기(단계 36, `StagePlan.fill_slots` — 계획에 batch_size가 없는 피팅 단계 = True)로
 # std_recipe·chit_recipe를 다시 쟀다(model_only는 피팅 단계가 없어 그대로). fill_slots를 False로 두면 앞의 값
 # (std 963f68a4…, chit 9e350254…)이 나온다.
 MAIN_PLAN_HASHES = {

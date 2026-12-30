@@ -9,13 +9,14 @@
 | 하는 일 | 호출(`<서버>/api` 아래) | 쓰는 칸 |
 | --- | --- | --- |
 | 시험 종류 | `GET /test-types?include_inactive=true` | `key`, `label`, `run_count`, `channels[]`·`conditions[]`의 `key`·`label`·`dimension`·`si_unit` |
-| 찾기 | `GET /test-runs?readable=true&limit=200[&q=][&test_type_key=]` | `items[]`(번호·재료·시편·`specimen_standard`·조건·`channels`·`hold_reason`·`curve_origin`), `total` |
+| 찾기 | `GET /test-runs?readable=true&limit=200[&q=][&test_type_key=]` | `items[]`(번호·재료·시편·`specimen_standard`·조건·`channels`·`curves[]`의 `kind`·`channels`·`hold_reason`·`curve_origin`), `total` |
 | 시험 하나 | `GET /test-runs/<id>` | `curves[]`(`key`, `kind`, `row_count`, `channels`), `hold_reason` |
 | 곡선 | `GET /test-runs/<id>/curve?curve=&x=&y=&max_points=` | `x`, `y`, `points`(SI) |
 
 - 모두 GET이라 읽기 전용 토큰으로 된다. 곡선은 한 건씩 차례로 받는다.
 - **채널은 이름이 아니라 차원과 단위로 고른다**(시험 종류를 사람이 만들 수 있다): 하중 = `force`·`N`, 가로축 = 케이스 시험의 `TestKind.x_axis`에 따라 `length`·`m` 또는 `time`·`s`. 단위가 다르면 쓰지 않는다. 후보가 여럿이면 정의 순서의 첫 번째가 기본이고, 처짐계(`deflection`)가 있으면 그것이 먼저다(크로스헤드 변위에는 장비가 휜 양이 섞인다).
-- 필요한 채널이 없는 시험은 목록에서 빼고 뺀 수를 말한다. 목록의 `channels`는 시험의 첫 곡선(실측이 먼저)의 것이라, 필요한 채널이 다른 곡선에만 있는 시험도 빠진다.
+- 필요한 채널이 없는 시험은 목록에서 빼고 뺀 수를 말한다. 목록의 `curves[]`(MatNexus 1.361.0부터, 시험 상세와 같은 모양) 가운데 측정 곡선마다 가로축과 하중이 함께 있는지 본다. 곡선끼리 채널을 합치지 않는다: 서로 다른 곡선의 변위와 하중은 짝이 아니다. 화면이 주는 가로축·하중은 어떻게 짝지어도 한 곡선에 있다.
+- `curves`가 없는 서버(1.360.0까지)에서는 `channels`를 본다. 첫 곡선(실측이 먼저)의 것이라, 필요한 채널이 다른 곡선에만 있는 시험은 빠진다.
 - MatNexus의 굽힘 시험은 3점과 4점이 한 종류(`flexural`)라, 시편 규격을 표에 보이고 함께 고른 시험의 규격이 다르면 알린다.
 - 처음 찾기는 케이스의 시험에 맞는 MatNexus 종류로 좁힌다: 굽힘 → `flexural`, 압축 → `compression`. 그 종류에 올린 시험이 없거나 짝이 없는 시험(소형충격·테이프)이면 전체.
 - MatNexus에서 **사용을 보류한 시험**(`hold_reason`)은 고를 수 없다. 받을 때 한 번 더 본다.
@@ -56,7 +57,7 @@
 ## 5. 시험
 
 - `tests/integration/test_matnexus_curves.py`, `tests/ui/test_matnexus_curves_ui.py`: 흉내 서버(`tests/fixtures/matnexus_server.py`)로 찾기·채널 고르기·보류·줄인 곡선·빈 줄·표 파일·등록까지. 값은 모두 지어낸 것이다.
-- 실제 MatNexus 코드(v1.359.0)를 띄워 읽기 전용 토큰으로 굽힘(Zwick·Instron 형식)·압축 시험을 찾아 받아 3점굽힘 케이스에 등록하는 것을 확인했다(2026-12-30, 지어낸 곡선). 사내 서버의 실제 시험으로는 사내에서 확인해야 한다.
+- 실제 MatNexus 코드(v1.359.0)를 띄워 읽기 전용 토큰으로 굽힘(Zwick·Instron 형식)·압축 시험을 찾아 받아 3점굽힘 케이스에 등록하는 것을 확인했다(2026-12-30, 지어낸 곡선). 목록의 `curves`와 줄이지 않은 12,001점은 MatNexus PR 29의 코드(1.361.0 예정)로 확인했다. 사내 서버의 실제 시험으로는 사내에서 확인해야 한다.
 
 ## 6. 하지 않은 것
 

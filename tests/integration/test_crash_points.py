@@ -89,7 +89,7 @@ def test_crash_after_tell_reapplies_same_batch_once(project, monkeypatch):
 
 
 # 첫 proposed, 첫 told, Stage 1 stage_done(Lock 기록 뒤). 몇 번째 체크포인트인지는 한 번에 받는 후보 수에 따라 달라서
-# (단계 33 빈 칸 채우기) 단계(phase)로 고른다.
+# (단계 36 빈 칸 채우기) 단계(phase)로 고른다.
 @pytest.mark.parametrize("which", ["proposed", "told", "stage_done"])
 def test_crash_after_checkpoint_file_before_db_commit(project, monkeypatch, which):
     orig = SqliteRunStore.commit

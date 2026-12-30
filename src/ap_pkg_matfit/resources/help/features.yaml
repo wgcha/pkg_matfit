@@ -428,6 +428,10 @@ tabs:
         dx: {text: "놓이는 블록 중심에서 길이 방향으로 옮긴 거리입니다."}
         dy: {text: "놓이는 블록 중심에서 폭 방향으로 옮긴 거리입니다."}
         허용 범위: {text: "아래 블록을 벗어나지 않는 dx·dy 범위입니다."}
+    - id: PackageEditor.overmold_check
+      title: 오버몰드(다이를 감싸는 몰딩)
+      text: 표에서 고른 블록을 몰딩으로 만들어, 기판 위에 놓인 다이를 옆면과 윗면까지 감쌉니다. 단면이 n자가 되고 다이가 그 안에 들어갑니다. 몰딩 두께(그 블록의 층 두께 합)는 기판 윗면부터 잰 전체 두께이고, 다이 높이와 같게 하면 다이 윗면이 드러납니다. 다이와 몰딩이 맞닿은 면은 붙어 있고(절점 공유), 기판과는 TIED로 묶습니다. 다이 위에 올려 둔 블록에서 켜면 기판 위로 내려오고, 다이를 감싸지 못하는 크기면 기판 크기로 맞춥니다.
+      ex: 블록 1 기판, 블록 2 다이, 블록 3 몰딩으로 두고 블록 3을 고른 뒤 켜기
     - id: [PackageEditor.up_btn, PackageEditor.down_btn]
       title: 층 순서 바꾸기
       hide_own: true
@@ -445,7 +449,7 @@ tabs:
         재료 모델: {text: "자동·탄성(MAT_001)·탄소성(MAT_024)·탄소성+파단 중 고릅니다. 자동은 넣은 계수로 정합니다. 탄성으로 고른 재료는 최적화하지 않습니다.", ex: "실리콘 다이 = 탄성, 솔더 = 탄소성"}
     - id: [PkgPreview.chip_labels.0, PkgPreview.chip_labels.1, PkgPreview.chip_labels.2]
       title: 배치 검사
-      text: 블록이 아래 블록을 벗어나거나 더 크지 않은지, 서로 겹치지 않는지, 층 이름이 겹치지 않는지, 같은 재료 이름에 다른 재료 모델을 쓰지 않았는지 입력하는 동안 바로 확인합니다.
+      text: 블록이 아래 블록을 벗어나거나 더 크지 않은지, 서로 겹치지 않는지, 오버몰드가 다이를 다 감싸는지, 층 이름이 겹치지 않는지, 같은 재료 이름에 다른 재료 모델을 쓰지 않았는지 입력하는 동안 바로 확인합니다.
       ex: 빨간 표시가 있으면 그 내용대로 고친 뒤 [PKG 저장]을 누르세요.
     - id: PkgPreview.tabs
       title: PKG 미리보기
@@ -1309,12 +1313,16 @@ tabs:
     items:
     - id: ChitPanel.load_combo
       title: 하중 조건
-      text: "압축은 PCB 아래에 판을 받치고 치는 시험, 굽힘은 양쪽 지지대에 걸쳐 놓고 치는 시험입니다."
-      ex: PCB가 휘는 영향을 보려면 굽힘
+      text: "압축은 PCB 아래에 판을 받치고 치는 시험, 굽힘은 양쪽 지지대에 걸쳐 놓고 치는 시험, 직접 부착은 지그와 PCB 없이 패키지를 시험기 충격면에 바로 놓고 치는 시험입니다."
+      ex: PCB가 휘는 영향을 보려면 굽힘, 지그 없이 패키지만 붙여 쳤으면 직접 부착
     - id: ChitPanel.side_combo
       title: 치는 방향
-      text: 전면은 패키지 쪽을, 후면은 PCB 쪽을 칩니다.
+      text: 전면은 패키지 쪽을, 후면은 PCB 쪽을 칩니다. 직접 부착에서는 전면이 패키지 윗면을, 후면이 뒤집어 놓은 패키지의 밑면을 칩니다.
       ex: PCB 뒷면 낙하 충격은 후면
+    - id: ChitPanel.contact_combo
+      title: 충격면 연결
+      text: "직접 부착에서 패키지와 시험기 충격면을 어떻게 잇는지입니다. TIED는 닿는 면을 붙여 떨어지지 않습니다. 접촉만은 닿아 있기만 해서 미끄러지거나 튀어 떨어질 수 있고, 옆으로는 '지그·치수' 탭의 마찰만 잡아 줍니다."
+      ex: 접착제로 단단히 붙였으면 TIED, 테이프로 위아래를 임시로 잡아 두기만 했으면 접촉만(테이프는 모델에 넣지 않음)
     - id: [ChitPanel.point_a, ChitPanel.point_b]
       title: 타점 위치
       text: 패키지 중심에서 잰 타점 위치입니다. a·b는 충격 축에 수직인 두 방향입니다.
@@ -1415,17 +1423,29 @@ tabs:
       title: 팁 재질
       text: 부딪치는 팁의 재질입니다. 강체로 두면 계산이 빠르고, 탄성체는 팁 변형까지 봅니다.
       ex: Al 팁 시험기면 Al
+    - id: ChitPanel.tip_shape_combo
+      title: 팁 형상
+      text: 때리는 쪽의 모양입니다. 원통형은 원통의 앞면으로, 돌출 핀형은 원통 앞면 가운데에 튀어나온 가는 원기둥(핀)의 끝으로 때립니다. 돌출 핀형을 고르면 핀 치수와 핀에 맞는 메쉬 크기가 처음 값으로 들어가고, 원통형으로 되돌리면 쓰던 값이 돌아옵니다.
+      ex: 뾰족한 충격체면 돌출 핀형
     - id: ChitPanel.spins.tip.diameter_mm
       title: 팁 지름
-      text: 팁 원통의 지름입니다.
+      text: 팁 원통의 지름입니다. 돌출 핀형이면 몸통의 지름입니다.
       ex: 20 mm
     - id: ChitPanel.spins.tip.length_mm
       title: 팁 길이
-      text: 팁 원통의 길이입니다.
+      text: 때리는 끝에서 뒷면까지의 길이입니다. 돌출 핀형이면 돌출 길이를 포함한 전체 길이입니다.
       ex: 60 mm
+    - id: ChitPanel.spins.tip.pin_diameter_mm
+      title: 돌출 지름
+      text: 몸통 앞면 가운데에 튀어나온 원기둥(핀)의 지름입니다. 몸통 지름보다 작아야 합니다. 가늘수록 핀의 요소가 작아져 해석이 오래 걸립니다.
+      ex: 4 mm
+    - id: ChitPanel.spins.tip.pin_length_mm
+      title: 돌출 길이
+      text: 몸통 앞면에서 핀 끝까지의 길이입니다. 핀 끝의 둥근 부분도 들어갑니다.
+      ex: 8 mm
     - id: ChitPanel.spins.tip.cap_radius_mm
       title: 팁 곡률 R
-      text: 팁 앞면의 둥근 반지름입니다. 0이면 평평한 팁입니다. 작을수록 하중이 한 점에 모입니다.
+      text: 때리는 끝의 둥근 반지름입니다. 0이면 평평한 팁입니다. 작을수록 하중이 한 점에 모입니다. 돌출 핀형이면 핀 끝의 R이고, 핀 반지름과 같으면 반구입니다.
       ex: 100 mm
     - id: ChitPanel.spins.tip.initial_gap_mm
       title: 팁 초기 간격
@@ -1460,12 +1480,12 @@ tabs:
       ex: 원주 4, 반경 3
     - id: ChitPanel.spins.mesh.tip_cap_size_mm
       title: 팁 곡면 요소 크기
-      text: 부딪치는 곡면의 요소 크기입니다. 0이면 쓰지 않습니다.
+      text: 부딪치는 곡면의 요소 크기입니다. 돌출 핀형이면 핀 끝에 적용합니다. 0이면 쓰지 않습니다.
       ex: 1 mm
     - id: ChitPanel.spins.mesh.tip_cap_angle_deg
       title: 팁 곡면 각도
-      text: 이웃한 두 면이 꺾이는 최대 각도입니다. 작을수록 곡면이 매끄럽습니다. 0이면 쓰지 않습니다.
-      ex: 3°
+      text: 이웃한 두 면이 꺾이는 최대 각도입니다. 작을수록 곡면이 매끄럽습니다. 0이면 쓰지 않습니다. 돌출 핀형은 끝 R이 작아 이 각도가 요소 크기를 정합니다.
+      ex: 원통형 3°, 돌출 핀형 6°
     - id: ChitPanel.spins.mesh.tip_front_size_mm
       title: 팁 앞면 첫 층
       text: 부딪치는 면의 첫 요소 두께입니다. 여기서부터 1.25배씩 커집니다. 0이면 쓰지 않습니다.
@@ -2228,7 +2248,7 @@ tabs:
     - id: [MatNexusDialog.account_btn, MatNexusCurvesDialog.account_btn]
       title: 연결 설정
       text: MatNexus 서버 주소와 토큰을 바꿉니다. 토큰이 만료됐을 때도 여기서 새 토큰을 넣습니다.
-      ex: 토큰은 MatNexus의 플러그인 연결 화면에서 발급합니다(1년). 다른 해석 프로그램용으로 발급한 토큰도 됩니다.
+      ex: 토큰은 MatNexus 웹 일반 모드의 CAE 플러그인 메뉴에서 발급합니다(1년). 다른 해석 프로그램용으로 발급한 토큰도 됩니다.
     - id: MatNexusDialog.table
       title: MatNexus 카드 목록
       text: 줄 하나가 바로 받을 수 있는 LS-DYNA 카드입니다. 고르면 카드를 받아 아래에 판정과 본문을 보입니다. 카드가 없는 재료는 흐리게 보입니다.
@@ -2300,7 +2320,7 @@ tabs:
     - id: MatNexusAccountDialog.token_edit
       title: MatNexus 토큰
       text: MatNexus에서 발급한 토큰을 붙여 넣습니다. 이 PC의 MatNexus 공통 파일에만 저장되고, 이 파일을 읽는 MatNexus 플러그인도 함께 씁니다. 저장된 뒤 비워 두면 그 토큰을 그대로 씁니다(서버 주소를 바꾸면 다시 넣어야 합니다).
-      ex: MatNexus 웹 > Abaqus 연결 > 토큰 발급
+      ex: MatNexus 웹 일반 모드 > CAE 플러그인 > 토큰 발급(이 메뉴가 없으면 Abaqus)
     - id: MatNexusAccountDialog.save_btn
       title: 저장하고 연결
       text: 서버에 물어 주소와 토큰이 맞을 때만 저장합니다.

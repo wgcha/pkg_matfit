@@ -60,6 +60,8 @@ class Block:
     on_block: int = -1        # 놓이는 블록 인덱스. blocks[0]만 -1(바닥 기준), 나머지는 0 ≤ on_block < 자기 인덱스
     offset_x_mm: float = 0.0  # 놓이는 블록 중심 → 이 블록 중심(PKG x)
     offset_y_mm: float = 0.0  # (PKG y)
+    # 오버몰드(단계 34): 이 블록(몰딩)이 같은 윗면에 놓인 블록(다이)을 감싼다. 몰딩 두께는 놓이는 면(기판 윗면)부터 잰 높이다
+    overmold: bool = field(default=False, metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,6 +259,34 @@ def block_centers(pkg: PackageSpec) -> tuple[tuple[float, float], ...]:
     return tuple(out)
 
 
+def _plane_overlap(pkg: PackageSpec, centers: tuple[tuple[float, float], ...], i: int, j: int) -> tuple[float, float]:
+    """두 블록 평면이 겹치는 길이 (x, y). 둘 다 양수여야 면적이 겹친다."""
+    a, b = pkg.blocks[i], pkg.blocks[j]
+    return tuple(min(ci + sa / 2, cj + sb / 2) - max(ci - sa / 2, cj - sb / 2)  # type: ignore[return-value]
+                 for ci, cj, sa, sb in zip(centers[i], centers[j], (a.length_mm, a.width_mm), (b.length_mm, b.width_mm)))
+
+
+def mold_indices(pkg: PackageSpec) -> tuple[int, ...]:
+    """블록마다 그 블록을 감싸는 몰딩(오버몰드 블록) 인덱스, 없으면 -1(계약 stage34 §1). 몰딩과 같은 블록 위에 놓이고 평면이
+    겹치는 블록과, 그 위에 쌓인 블록이 몰딩 안에 든다."""
+    n = len(pkg.blocks)
+    molds = [k for k, b in enumerate(pkg.blocks) if k > 0 and b.overmold]
+    if not molds:
+        return (-1,) * n
+    centers = block_centers(pkg)
+    out = [-1] * n
+    for k in range(1, n):
+        p = _parent(pkg, k)
+        if p is None:
+            continue
+        if out[p] >= 0:                       # 몰딩 안 블록 위에 쌓은 블록
+            out[k] = out[p]
+        elif not pkg.blocks[k].overmold:
+            out[k] = next((m for m in molds if _parent(pkg, m) == p
+                           and min(_plane_overlap(pkg, centers, k, m)) > _BLOCK_TOL), -1)
+    return tuple(out)
+
+
 def material_slots(link_keys: tuple[str, ...], height_mm: float,
                    modes: dict[str, str] | None = None) -> tuple[Layer, ...]:
     """imported 재료 슬롯: 키 정렬, 두께 = H/n(합 = H), 같은 키의 기존 재료 모드 유지."""
@@ -292,6 +322,7 @@ class BlockGeom:
     layers: tuple[Layer, ...]                # 배치 방향 적용, 아래→위
     layer_z: tuple[float, ...]               # 층 경계 절대 z (len = 층 수 + 1)
     part_ids: tuple[int, ...] = ()           # layers와 같은 순서의 층 파트 ID(= 평탄 층 순서 1..N)
+    mold: int = field(default=-1, metadata={OMIT_DEFAULT: True})    # 이 블록을 감싸는 몰딩 블록 인덱스(없으면 -1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -520,13 +551,14 @@ def _validate_blocks(pkg: PackageSpec, bad) -> None:  # noqa: ANN001
             a, b = blocks[i], blocks[j]
             if a.on_block != b.on_block or not (sized[i] and sized[j]):
                 continue
-            ox = min(centers[i][0] + a.length_mm / 2, centers[j][0] + b.length_mm / 2) \
-                - max(centers[i][0] - a.length_mm / 2, centers[j][0] - b.length_mm / 2)
-            oy = min(centers[i][1] + a.width_mm / 2, centers[j][1] + b.width_mm / 2) \
-                - max(centers[i][1] - a.width_mm / 2, centers[j][1] - b.width_mm / 2)
+            if bool(a.overmold) != bool(b.overmold):       # 몰딩과 다이: _validate_overmold가 감싸는지 본다
+                continue
+            ox, oy = _plane_overlap(pkg, centers, i, j)
             if ox > _BLOCK_TOL and oy > _BLOCK_TOL:
                 bad(f"package.blocks[{j}]", f"블록 {b.name}와 {a.name}가 같은 블록 {blocks[b.on_block].name} 위에서 "
                                            f"겹친다({_mm(ox)} × {_mm(oy)} mm, 변 맞닿음만 허용)")
+    if any(b.overmold for b in blocks):
+        _validate_overmold(pkg, bad, sized)
     # 층: 소속 범위, 블록 순서 연속, 블록마다 1~MAX_LAYERS, 전체 ≤ MAX_TOTAL_LAYERS
     prev = 0
     in_order = True
@@ -548,6 +580,71 @@ def _validate_blocks(pkg: PackageSpec, bad) -> None:  # noqa: ANN001
             bad(f"package.blocks[{k}]", f"블록 {blocks[k].name}의 층은 최대 {MAX_LAYERS}개다: {len(idx)}")
     if len(pkg.layers) > MAX_TOTAL_LAYERS:
         bad("package.layers", f"PKG 전체 층은 최대 {MAX_TOTAL_LAYERS}개다: {len(pkg.layers)}")
+
+
+def _validate_overmold(pkg: PackageSpec, bad, sized: list[bool]) -> None:  # noqa: ANN001
+    """오버몰드 규칙(계약 stage34 §2). 평면 문제는 `package.blocks[몰딩].overmold`, 높이 문제는 몰딩 맨 위 층의
+    `thickness_mm`, 비접합 층은 그 층의 `bonded_to_below`에 건다. 치수·위치가 틀린 블록은 위 검사가 이미 알렸으므로 건너뛴다."""
+    blocks = pkg.blocks
+    n = len(blocks)
+    for k, b in enumerate(blocks):
+        if not isinstance(b.overmold, bool):
+            bad(f"package.blocks[{k}].overmold", f"오버몰드는 켬(true)이나 끔(false)이어야 한다: {b.overmold!r}")
+            return
+    if blocks[0].overmold:
+        bad("package.blocks[0].overmold", "블록 1(바닥, 기판)은 오버몰드로 쓸 수 없다 — 기판 위 몰딩 블록에서 켠다")
+    centers = block_centers(pkg)
+    groups = block_layer_indices(pkg)
+    inside = mold_indices(pkg)
+    zr = block_z_ranges(pkg)
+    for m in range(1, n):
+        b = blocks[m]
+        if not b.overmold or not sized[m]:
+            continue
+        path = f"package.blocks[{m}].overmold"
+        if inside[m] >= 0:
+            bad(path, f"몰딩 {b.name}이 다른 몰딩 {blocks[inside[m]].name} 안에 있다 — 몰딩 안에 몰딩을 둘 수 없다")
+            continue
+        inner = [j for j in range(1, n) if inside[j] == m]
+        if not inner:
+            bad(path, f"몰딩 {b.name}이 감쌀 블록이 없다 — 다이를 같은 {blocks[b.on_block].name} 윗면, 몰딩 평면 안에 놓는다")
+            continue
+        if not all(sized[j] for j in inner):
+            continue
+        out = []
+        for j in inner:
+            if blocks[j].on_block != b.on_block:            # 다이 위에 쌓은 블록은 다이 평면 안이다(블록 크기·위치 검사)
+                continue
+            size = (blocks[j].length_mm, blocks[j].width_mm)
+            over = max(abs(cj - cm) + sj / 2 - sm / 2
+                       for cj, cm, sj, sm in zip(centers[j], centers[m], size, (b.length_mm, b.width_mm)))
+            if over > _BLOCK_TOL:
+                out.append(f"블록 {blocks[j].name}가 몰딩 {b.name} 밖으로 {_excess_mm(over)} mm 나간다")
+        if out:
+            bad(path, " · ".join(out) + " — 몰딩 크기나 dx·dy를 고친다")
+            continue
+        layers = [i for j in (m, *inner) for i in groups[j]]
+        if not groups[m] or not all(_pos(pkg.layers[i].thickness_mm) for i in layers):
+            continue                                        # 층 두께 오류는 층 검사가 알린다
+        loose = [i for j in (m, *inner) for i in groups[j][1:] if not pkg.layers[i].bonded_to_below]
+        for i in loose:
+            bad(f"package.layers[{i}].bonded_to_below",
+                f"층 {pkg.layers[i].name}: 오버몰드 안에서는 층을 떼어 둘 수 없다(다이와 몰딩은 절점을 공유한다)")
+        top = max(inner, key=lambda j: zr[j][1])
+        short = zr[top][1] - zr[m][1]
+        if short > _BLOCK_TOL:
+            bad(f"package.layers[{groups[m][-1]}].thickness_mm",
+                f"몰딩 {b.name} 높이 {_mm(zr[m][1] - zr[m][0])} mm가 감싸는 블록 {blocks[top].name} 윗면 "
+                f"{_mm(zr[top][1] - zr[m][0])} mm보다 낮다 — 몰딩 두께(놓이는 면부터 잰 높이)를 {_excess_mm(short)} mm 이상 키운다")
+            continue
+        z = zr[m][0]
+        area = float(b.length_mm) * float(b.width_mm)
+        for i in groups[m]:                                 # 층마다 몰딩 재료가 남는가
+            z0, z = z, z + float(pkg.layers[i].thickness_mm)
+            filled = sum(float(blocks[j].length_mm) * float(blocks[j].width_mm)
+                         * max(0.0, min(z, zr[j][1]) - max(z0, zr[j][0])) for j in inner)
+            if filled >= area * (z - z0) * (1.0 - 1e-9):
+                bad(path, f"몰딩 {b.name}의 층 {pkg.layers[i].name} 자리를 안쪽 블록이 모두 차지한다 — 몰딩을 다이보다 크게 한다")
 
 
 def material_modes(pkg: PackageSpec) -> tuple[tuple[str, MaterialMode], ...]:
@@ -665,6 +762,7 @@ def _block_layout(pkg: PackageSpec, setup: TestSetup
     zr = block_z_ranges(pkg)
     total = max(top for _, top in zr)
     centers = block_centers(pkg)
+    inside = mold_indices(pkg)
     blocks: list[BlockGeom] = []
     for k, b in enumerate(pkg.blocks):
         cx, cy = centers[k]
@@ -685,7 +783,7 @@ def _block_layout(pkg: PackageSpec, setup: TestSetup
             z = [total - v for v in reversed(z)]
             layers = _orient_layers(layers, "rear")
             pids = tuple(reversed(pids))
-        blocks.append(BlockGeom(b.name, k, int(b.on_block), x0, x1, y0, y1, layers, tuple(z), pids))
+        blocks.append(BlockGeom(b.name, k, int(b.on_block), x0, x1, y0, y1, layers, tuple(z), pids, inside[k]))
 
     off = float(setup.span_offset_mm)
     jl = jig.jig_length_mm if jig.jig_length_mm > 0 else width + 2.0
@@ -710,10 +808,17 @@ def _block_layout(pkg: PackageSpec, setup: TestSetup
                 best = max(best, top + gap + rp if d == 0.0 else top + math.sqrt(max(0.0, rp * rp - d * d)) + gap)
         return best
 
-    # 지지: 윗점 = 블록 1 밑면(전면 0, 후면 = 위 블록들 사이 높이). 후면은 위 블록이 지지선에 걸리면 안 된다
-    zs = blocks[0].layer_z[0] - rs
+    # 지지: 윗점 = 블록 1 밑면(전면 0, 후면 = 위 블록들 사이 높이). 후면은 위 블록이 지지선에 걸리면 안 된다.
+    # 후면에서 몰딩(오버몰드)이 두 지지선을 모두 덮으면 몰딩 면이 받침에 닿는다(계약 stage34 §3)
+    base = blocks[0]
+    if rear:
+        base = min((bg for bg in blocks if pkg.blocks[bg.index].overmold and bg.x0 <= off - half - rs + tol
+                    and bg.x1 >= off + half + rs - tol), key=lambda bg: bg.layer_z[0], default=blocks[0])
+    zs = base.layer_z[0] - rs
     for xs in (off - half, off + half) if rear else ():
         for bg in blocks[1:]:
+            if bg.mold >= 0 or bg.index == base.index or (base.index > 0 and bg.layer_z[0] >= base.layer_z[0] - tol):
+                continue                                # 몰딩 안이거나, 받침에 닿은 몰딩 면보다 튀어나오지 않는다
             if bg.x0 <= xs + rs + tol and bg.x1 >= xs - rs - tol:
                 issues.append(Issue(ErrorCode.INVALID_INPUT, f"package.blocks[{bg.index}]",
                                     f"블록 {bg.name}이 지지선 x={xs:g}에 걸린다 — dx 또는 스팬 조정"))
@@ -736,6 +841,8 @@ def _block_layout(pkg: PackageSpec, setup: TestSetup
             if cyl.role != "punch":
                 continue
             for bg in blocks:
+                if bg.mold >= 0:                    # 몰딩 안 블록의 엣지에는 지그가 닿지 않는다
+                    continue
                 edges = [e for e in (bg.x0, bg.x1) if cyl.center_x - rp + tol < e < cyl.center_x + rp - tol]
                 if edges:
                     issues.append(Issue(ErrorCode.INVALID_INPUT, f"package.blocks[{bg.index}]",

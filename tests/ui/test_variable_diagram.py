@@ -114,6 +114,25 @@ def test_chit_diagram_shows_the_groove_offset(qapp):
     assert shot(0.0, side="front") == shot(0.05, side="front")
 
 
+@pytest.mark.parametrize("load,side", [("compression", "front"), ("compression", "rear"), ("bending", "front"), ("bending", "rear"),
+                                       ("direct", "front"), ("direct", "rear")])
+def test_chit_diagram_shows_the_pin(qapp, load, side):
+    """돌출 핀 값이 있으면 팁이 핀형으로 그려지고, 핀 칸을 누르면 그 치수선이 강조된다."""
+    def shot(pin, key=""):
+        d = ChitDiagram()
+        d.resize(640, 280)
+        d.set_mode(load, False)
+        d.set_values({"side": side, "tip.pin_diameter_mm": pin, "tip.pin_length_mm": pin * 2})
+        d.set_focus_key(key)
+        return d.grab().toImage()
+    plain, pin = shot(0.0), shot(4.0)
+    assert plain != pin
+    marked = [shot(4.0, k) for k in ("tip.pin_diameter_mm", "tip.pin_length_mm", "tip.length_mm", "tip.cap_radius_mm")]
+    assert all(a != pin for a in marked) and all(a != b for i, a in enumerate(marked) for b in marked[i + 1:])
+    d = ChitDiagram()
+    assert "튀어나온" in d.describe("tip.pin_diameter_mm") and "둥근 끝을 포함" in d.describe("tip.pin_length_mm")
+
+
 @pytest.mark.parametrize("load,groups", [("compression", ("plate", "pcb")), ("bending", ("supports", "pcb"))])
 def test_chit_diagram_explains_material_fields(qapp, load, groups):
     """지그·PCB의 E·ν·ρ 칸: 설명 줄이 있고, 누르면 그 부품이 강조돼 그림이 달라진다."""
@@ -127,3 +146,22 @@ def test_chit_diagram_explains_material_fields(qapp, load, groups):
             d.set_values({f"{group}.{name}": 0.3})
             d.set_focus_key(f"{group}.{name}")
             assert "재료의" in d.describe(f"{group}.{name}") and d.grab().toImage() != plain
+
+
+def test_chit_diagram_draws_the_direct_mount(qapp):
+    """직접 부착: 지그·PCB 없이 충격면 위의 패키지. 연결(TIED / 접촉만)과 앞뒤가 그림에 보이고, 설명에 지그·PCB가 나오지 않는다."""
+    def shot(contact="tied", side="front", key=""):
+        d = ChitDiagram()
+        d.resize(640, 280)
+        d.set_mode("direct", False)
+        d.set_values({"side": side, "direct_contact": contact, "point.a": 1.0, "placement.offset_a_mm": 1.0})
+        d.set_focus_key(key)
+        assert "직접 부착" in d.view_titles()[1]
+        for k in ("point.a", "point.b", "side", "tip.initial_gap_mm", "placement.offset_a_mm"):
+            assert d.describe(k) and "PCB" not in d.describe(k)
+        assert "TIED" in d.value_text("direct_contact") if contact == "tied" else "접촉만" in d.value_text("direct_contact")
+        return d.grab().toImage()
+    assert shot() != shot("automatic") and shot() != shot(side="rear")
+    assert shot(key="direct_contact") != shot()
+    for key in ("point.a", "placement.offset_b_mm", "tip.offset_a_mm", "tip.cap_radius_mm", "load"):
+        shot(key=key)

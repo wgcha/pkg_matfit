@@ -43,6 +43,10 @@
 | 29 | [stage29-compression.md](stage29-compression.md) | 압축 시험: 시험 종류 `compression.static@1`, 위·아래 강체 평판(마찰)·덱·Mock·지표(C1), 시편 설계 탭 [압축 시편](원기둥·직육면체·원뿔대, C2), 압축 탭·템플릿·라이브러리·도움말·에이전트(C3), 가져온 상세 모델(.k) 압축(C4, T3 병합 뒤) |
 | 31 | [stage31-matnexus.md](stage31-matnexus.md) | MatNexus(사내 물성 DB)에서 LS-DYNA 재료카드 찾기·받기·등록: 서버 호출, 접속 정보, 받은 카드 확인(단위계·빠짐없음), 출처 보관, 화면 |
 | 32 | [stage32-matnexus-curves.md](stage32-matnexus-curves.md) | MatNexus에서 시험 데이터 가져오기: 시험 찾기, 채널 고르기(차원·단위), 점 수 한도와 줄인 곡선, 출처를 적은 표 파일, 3번 탭의 창 |
+| 34 | [stage34-overmold.md](stage34-overmold.md) | 오버몰드: 기판 위 다이를 감싸는 n자 몰딩 블록 — 두께 기준, 검사, 한 격자(절점 공유)와 TIED, 후면 받침, 가상 솔버, 시편 설계 화면 |
+| 35 | [stage35-direct-mount.md](stage35-direct-mount.md) | 소형충격 직접 부착: 지그·PCB 없이 패키지를 시험기 충격면에 놓는 하중 조건, 충격면 연결(TIED / 접촉만), 뒤집은 후면, 접촉 번호 |
+| 36 | [stage36-fill-slots.md](stage36-fill-slots.md) | 동시 해석 칸 비우지 않기: 계획에 '한 회차의 해석 수'가 없는 피팅 단계는 다음 결과 없이 낼 수 있는 후보를 한 번에 받아 해석 하나가 끝나면 바로 다음을 넣음(결과 바이트 불변), 5번 탭 '대기 N개' |
+| 37 | [stage37-shared-slots.md](stage37-shared-slots.md) | 실행 여러 개 함께 돌리기: PC 전체 공유 동시 해석 자리(솔버 실행 설정마다, 로컬 데이터 폴더 job_slots.sqlite3), worker가 실행 중 칸이 남으면 다음 대기 실행을 보조 프로세스(worker --once)로 |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
 
 ## 1. 레이어 위치와 import 규칙

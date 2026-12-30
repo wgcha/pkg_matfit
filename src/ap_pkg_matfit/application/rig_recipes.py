@@ -407,7 +407,7 @@ class RigRecipeService(RigMethodStore[RigMethod, RigRecipe]):
         """`new_method`의 계산만: ID 중복 검사·적용 PKG 없이 rig의 현재 역할·인터페이스와 replace 파트 bbox에서 만든
         초안(쓰기 없음). 저장된 방법과 견주거나 저장하기 전에 미리 볼 때 쓴다."""
         check_method_id(method_id)
-        if load_type not in ("compression", "bending"):
+        if load_type not in ("compression", "bending", "direct"):
             raise invalid(f"하중 종류(load_type) 오류: {load_type!r}", "load_type")
         if side not in ("front", "rear"):
             raise invalid(f"방향(side) 오류: {side!r}", "side")

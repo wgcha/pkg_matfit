@@ -1,4 +1,4 @@
-"""단계 33: 5번 탭 파라미터 카드 진행 줄 — 해석 중 후보와 동시 해석 칸을 기다리는 후보 수를 나눠 보인다."""
+"""단계 36: 5번 탭 파라미터 카드 진행 줄 — 해석 중 후보와 동시 해석 칸을 기다리는 후보 수를 나눠 보인다."""
 from __future__ import annotations
 
 from ap_pkg_matfit.ui.widgets import ParamCard

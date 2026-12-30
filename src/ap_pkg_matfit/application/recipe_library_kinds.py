@@ -14,7 +14,7 @@ from ap_pkg_matfit.domain.chit_spec import RigMethod
 from ap_pkg_matfit.domain.dupont_spec import TapeImpactMethod
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec, package_test_issue
-from ap_pkg_matfit.domain.labels import internal_error
+from ap_pkg_matfit.domain.labels import DIRECT_NAME, internal_error
 from ap_pkg_matfit.domain.hashing import to_jsonable
 from ap_pkg_matfit.domain.recipe_library import flatten
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from ap_pkg_matfit.domain.rig import RigConfig
 
 MESH_HASH_KEY = "mesh_spec_hash"
-LOAD_TEXTS: Mapping[str, str] = {"compression": "압축", "bending": "굽힘"}      # 목록의 "시험" 글
+LOAD_TEXTS: Mapping[str, str] = {"compression": "압축", "bending": "굽힘", "direct": DIRECT_NAME}      # 목록의 "시험" 글
 
 
 def _invalid(msg: str) -> MatfitError:
