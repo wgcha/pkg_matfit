@@ -6,7 +6,9 @@
 
 `matnexus.py`(단계 5, `App.matnexus`)는 프로젝트 폴더에 내려받아 둔 카드를 읽는 다른 기능이고 그대로 둔다.
 
-## 1. 서버 호출 (`infrastructure/material_sources/matnexus_http.py`, `application/matnexus_import.py`)
+## 1. 서버 호출 (`infrastructure/material_sources/matnexus_http.py`, `application/matnexus_service.py`·`matnexus_import.py`)
+
+접속 정보·주소 규칙·오류 글은 `matnexus_service.py`에 있고 시험 데이터 가져오기([단계 32](stage32-matnexus-curves.md))와 함께 쓴다.
 
 | 하는 일 | 호출(`<서버>/api` 아래) | 쓰는 칸 |
 | --- | --- | --- |

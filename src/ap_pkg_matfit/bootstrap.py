@@ -36,6 +36,7 @@ from ap_pkg_matfit.application.cohesive_check import CohesiveCheckService
 from ap_pkg_matfit.application.compression_recipes import COMPRESSION_LINK, CompressionRecipeService
 from ap_pkg_matfit.application.example_loads import ExampleLoadService
 from ap_pkg_matfit.application.material_card_library import MaterialCardLibrary
+from ap_pkg_matfit.application.matnexus_curves import MatNexusCurves
 from ap_pkg_matfit.application.matnexus_import import MatNexusImport
 from ap_pkg_matfit.application.recipe_library import RecipeLibraryService
 from ap_pkg_matfit.application.recipe_library_store import LOCK_REL as RECIPE_LIBRARY_LOCK_REL
@@ -171,6 +172,7 @@ class App:
     version_guard: ProjectVersionGuard | None = None   # 버전 기록·백업·더 새 버전 프로젝트 저장 막기
     example_loads: ExampleLoadService | None = None    # 기능을 시험해 볼 예제 하중·예제 시험 데이터(가상 곡선)
     matnexus_cards: MatNexusImport | None = None       # 단계 31: MatNexus 서버에서 해석 카드를 받아 재료카드 라이브러리에 등록
+    matnexus_curves: MatNexusCurves | None = None      # 단계 32: MatNexus의 시험 곡선을 받아 시험 데이터로 넣기
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -367,6 +369,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                                  clock, sleep, links=links, package_mesh=package_mesh_loader(files))
     packages = PackageImportService(files, rig_io, projects)
     lines = LocalLineAppender(root)
+    matnexus_server = UrllibMatNexusTransport(), MatNexusAccountFile(default_account_path())
     return App(root, registry, projects, runs, worker, approval_service=approvals, publish_service=publisher,
                library=library, matnexus=matnexus, virtual_test_service=studies, profile_catalog=catalog,
                user_settings=JsonUserSettings(default_settings_path()), rigs=rigs, rig_recipes=rig_recipes,
@@ -378,8 +381,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                run_reader=reader, line_appender=lines, clock=clock,
                agent_journal=AgentJournal(files, lines, clock), project_lock=lock, project_files=files,
                knowledge=knowledge, recipe_library=recipe_library, version_guard=version_guard, example_loads=examples,
-               matnexus_cards=MatNexusImport(material_cards, UrllibMatNexusTransport(),
-                                             MatNexusAccountFile(default_account_path())))
+               matnexus_cards=MatNexusImport(material_cards, *matnexus_server), matnexus_curves=MatNexusCurves(*matnexus_server))
 
 
 def backup_settings_on_update() -> Path | None:

@@ -21,3 +21,4 @@ class AppLike(Protocol):
     recipe_links: Any           # RecipeLinkService(시험 레시피 연결 공통: 재확정 상태·새 케이스 연결), 없을 수 있음(None)
     knowledge: Any              # 단계 22 K1: KnowledgeService(재료 분류·물리 타당성), 없을 수 있음(None)
     example_loads: Any          # ExampleLoadService(예제 하중·예제 시험 데이터), 없을 수 있음(None)
+    matnexus_curves: Any        # 단계 32: MatNexusCurves(MatNexus의 시험 곡선 받기), 없을 수 있음(None)

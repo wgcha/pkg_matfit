@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 from PySide6.QtCore import QModelIndex, QSize, Qt, Signal
@@ -20,12 +21,14 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 from ap_pkg_matfit.application.curve_table import TableMapping, monotonic_end_index
 from ap_pkg_matfit.application.example_loads import ExampleInfo, answer_guide, answer_text, filled_text
+from ap_pkg_matfit.application.matnexus_curves import write_tables
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import COMPRESSION_TESTS, TAPE_TESTS, is_specimen
 from ap_pkg_matfit.domain.test_kinds import TAPE_SHEAR, TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.combo_tabs import package_makeup
+from ap_pkg_matfit.ui.pages.matnexus_curves_dialog import MatNexusCurvesDialog
 from ap_pkg_matfit.ui.pages.recipe_steps import case_status, combo_target, needs_confirm, stale_cases, status_display
 from ap_pkg_matfit.ui.pages.scatter_panel import ScatterPanel
 from ap_pkg_matfit.ui.pages.test_panel import FitTable
@@ -256,6 +259,11 @@ class TestDataPage(QWidget):
         self.path_edit.setPlaceholderText("시험 CSV/TXT 파일 (CP949·UTF-8, 쉼표·탭·공백 자동 인식)")
         self.browse_btn = QPushButton("찾아보기...")
         self.browse_btn.setToolTip("파일을 여러 개 고르면(동일 조건 반복 시험) 한 번에 등록합니다.")
+        self.matnexus_btn = QPushButton("MatNexus에서 가져오기…")
+        self.matnexus_btn.setEnabled(False)
+        self._matnexus = getattr(app, "matnexus_curves", None)
+        self._matnexus_files: TemporaryDirectory[str] | None = None      # 받은 곡선을 적은 표 파일(등록하면 프로젝트에 사본이 남는다)
+        self.run_dialog = lambda dlg: dlg.exec()
         self.example_btn = QPushButton("예제 데이터 넣기")     # 실제 시험 데이터가 없는 케이스에서만 보인다
         self.example_btn.setToolTip("기능을 시험해 볼 가상 시험 데이터를 이 케이스의 하중(속도·질량)으로 만들어 넣습니다. 실제 시험값이 "
                                     "아니며, 실제 파일을 등록하면 지워집니다.")
@@ -314,6 +322,7 @@ class TestDataPage(QWidget):
         frow.setSpacing(6)
         frow.addWidget(self.path_edit, 1)
         frow.addWidget(self.browse_btn)
+        frow.addWidget(self.matnexus_btn)
         frow.addWidget(self.example_btn)
         dl.addLayout(frow)
         dl.addWidget(self.files_label)
@@ -364,6 +373,7 @@ class TestDataPage(QWidget):
         lay.addWidget(split, 1)
 
         self.browse_btn.clicked.connect(self._browse)
+        self.matnexus_btn.clicked.connect(lambda: self.pick_matnexus())
         self.path_edit.editingFinished.connect(self._path_typed)
         self.example_btn.clicked.connect(lambda: self.fill_example())
         self.import_btn.clicked.connect(lambda: self.import_selected())
@@ -626,6 +636,7 @@ class TestDataPage(QWidget):
         has = bool(self._registered) and self._example is None      # 예제 데이터에는 덧붙이지 않는다(서비스도 같은 규칙)
         self.example_btn.setVisible(getattr(self._app, "example_loads", None) is not None and self.case_id() is not None
                                     and (not self._registered or self._example is not None))
+        self.matnexus_btn.setEnabled(self._matnexus is not None and self.case_id() is not None)
         self.import_btn.setText("이 케이스에 추가" if has and can_import else "데이터 등록")
         self.import_btn.setEnabled(can_import)
         self.replace_btn.setVisible(has and can_import)
@@ -653,6 +664,28 @@ class TestDataPage(QWidget):
                                                 "표 데이터 (*.csv *.txt *.dat);;모든 파일 (*)")
         if paths:
             self.set_sources(paths)
+
+    def pick_matnexus(self) -> bool:
+        """MatNexus에서 고른 시험의 곡선을 표 파일로 받아 파일을 고른 때와 같이 미리보기한다. 가져온 것이 없으면 False."""
+        case = self._cases.get(self.case_id() or "")
+        if case is None or self._matnexus is None:
+            return False
+        dlg = MatNexusCurvesDialog(self._matnexus, self, case.test_id)
+        self.run_dialog(dlg)
+        if not dlg.curves:
+            return False
+        folder = TemporaryDirectory(prefix="matfit_matnexus_", ignore_cleanup_errors=True)
+        try:
+            files = write_tables(dlg.curves, Path(folder.name))
+        except Exception as e:  # noqa: BLE001
+            self.message.setText(describe_error(e))
+            theme.set_tone(self.message, "danger")
+            return False
+        old, self._matnexus_files = self._matnexus_files, folder
+        shown = self.set_sources(files)
+        if old is not None:
+            old.cleanup()
+        return shown
 
     def _path_typed(self) -> None:
         src = self.path_edit.text().strip()
@@ -906,6 +939,9 @@ class TestDataPage(QWidget):
         self._set_files([])
         self._shown_path = ""
         self.preview = None
+        if self._matnexus_files is not None:
+            self._matnexus_files.cleanup()
+            self._matnexus_files = None
 
 
 __all__ = ["TestDataPage", "draw_registered", "draw_trim_preview"]
