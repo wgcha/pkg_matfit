@@ -259,8 +259,10 @@ def _run(r: Mapping[str, Any], types: Mapping[str, _TestType], kind: str) -> Mat
     t = types.get(str(r["test_type_key"]))
     if t is None:
         return None
-    xs, ys = t.channels(_X[kind], r["channels"]), t.channels(_FORCE, r["channels"])
-    if not xs or not ys:
+    # MatNexus 1.360.0까지는 `curves`가 없다: 첫 곡선의 채널만 안다
+    curves = [c["channels"] for c in r["curves"] if c["kind"] == MEASURED] if "curves" in r else [r["channels"]]
+    xs, ys = _pairs(t, kind, curves)
+    if not xs:
         return None
     given = r["conditions"]
     conditions = tuple((label, _shown(given[key], dimension, unit)) for key, label, dimension, unit in t.fields
@@ -269,6 +271,21 @@ def _run(r: Mapping[str, Any], types: Mapping[str, _TestType], kind: str) -> Mat
                        _line(r["specimen_name"]), _line(r.get("specimen_standard")), t.label, xs, ys, conditions,
                        str(r["tested_at"] or "")[:10], _line(r.get("hold_reason")),
                        "" if r.get("curve_origin", MEASURED) == MEASURED else _line(r.get("curve_origin_label") or r["curve_origin"]))
+
+
+_Channels = tuple[tuple[str, str], ...]                    # (키, 이름)
+
+
+def _pairs(t: _TestType, kind: str, curves: Iterable[Iterable[str]]) -> tuple[_Channels, _Channels]:
+    """고를 수 있는 가로축과 하중 채널(없으면 둘 다 빈 값). 어떻게 짝지어도 한 곡선에 함께 있는 것만 준다: 하중은 기본 가로축
+    (처짐계 먼저)을 가진 첫 곡선의 것, 가로축은 그 하중을 모두 한 곡선에서 만나는 것."""
+    both = [(xs, ys) for c in curves if (xs := t.channels(_X[kind], c)) and (ys := t.channels(_FORCE, c))]
+    if not both:
+        return (), ()
+    met = {(x, y) for xs, ys in both for x in xs for y in ys}
+    offered = t.channels(_X[kind], {key for xs, _ys in both for key, _label in xs})
+    forces = next(ys for xs, ys in both if offered[0] in xs)
+    return tuple(x for x in offered if all((x, y) in met for y in forces)), forces
 
 
 def _shown(value: Any, dimension: str, unit: str) -> str:
