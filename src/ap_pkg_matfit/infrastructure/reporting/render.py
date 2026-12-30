@@ -1,4 +1,4 @@
-"""자체 포함 HTML 리포트(인라인 SVG 오버레이)와 parameters.csv·metrics.csv."""
+"""자체 포함 HTML 리포트(인라인 SVG 오버레이)와 parameters.csv·metrics.csv·specimen_load.csv(소재 하중이 있을 때)."""
 from __future__ import annotations
 
 import html
@@ -7,7 +7,8 @@ from typing import Mapping, Sequence
 import numpy as np
 
 from ap_pkg_matfit.application.ports import ProjectFiles
-from ap_pkg_matfit.application.publish_service import CurveOverlay, ReportData, StageReport
+from ap_pkg_matfit.application.publish_service import SPECIMEN_LOAD, CurveOverlay, ReportData, StageReport
+from ap_pkg_matfit.application.specimen_loads import drawn, specimen_load_csv
 from ap_pkg_matfit.application.verify_service import CellCurve, VerifyRunResult
 from ap_pkg_matfit.application.virtual_test_service import DesignStudyResult
 from ap_pkg_matfit.domain import units as U
@@ -20,6 +21,7 @@ from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, Grade, causes_for, limit_mark
 from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
+from ap_pkg_matfit.domain.specimen_load import BACKING, SENSOR, SPECIMEN, SpecimenLoad, peak_of, thinned
 
 FIVE_METRICS = ("stiffness", "max_load", "failure_energy", "failure_stress", "failure_displacement")
 _FIVE_UNITS = {"stiffness": U.STIFFNESS, "max_load": U.FORCE, "failure_energy": U.ENERGY,
@@ -223,6 +225,29 @@ def _plot_svg(label: str, lines: Sequence[tuple[str, CurveSeries | None]], band:
     return "".join(out)
 
 
+class _Thin:
+    """`_plot_svg`가 읽는 곡선 칸만 가진, 점을 줄인 그림용 곡선."""
+    __slots__ = ("x", "y", "x_kind", "x_unit")
+
+    def __init__(self, c: CurveSeries) -> None:
+        self.x, self.y = thinned(c.x, c.y)
+        self.x_kind, self.x_unit = c.x_kind, c.x_unit
+
+
+# 센서 하중은 겹쳐 보기의 해석 곡선과 같은 파랑이고, 점선이라 소재 하중 위에 겹쳐도 둘 다 보인다
+_LOAD_STYLE = {SPECIMEN: "stroke:#EA580C;fill:none;stroke-width:2.2", BACKING: "stroke:#059669;fill:none;stroke-width:1.8",
+               SENSOR: "stroke:#2563EB;fill:none;stroke-width:1.8;stroke-dasharray:7 3"}
+
+
+_LOAD_FILE = SPECIMEN_LOAD.rpartition("/")[2]
+
+
+def _load_svg(ld: SpecimenLoad) -> str:
+    title = f"{ld.case_id} · 소재에 가해진 하중"
+    return _plot_svg(title, [(x.key, _Thin(x.curve)) for x in ld.lines], None, title=title,  # type: ignore[misc]
+                     names={x.key: x.label for x in ld.lines}, styles=_LOAD_STYLE)
+
+
 # ---------------------------------------------------------------- CSV
 
 def _parameters_csv(data: ReportData) -> str:
@@ -379,6 +404,36 @@ def _overlay_figs(figures: Sequence[tuple[CurveOverlay, float]], scored: bool = 
                                           for ov, hz in figures) + "</div>"
 
 
+def _loads_section(loads: Sequence[SpecimenLoad]) -> str:
+    """소재에 가해진 하중(단계 33): 무엇을 읽은 값인지, 하중마다 최대·시각·충격량, 케이스마다 그림."""
+    if not loads:
+        return ""
+    h = ["<h3>소재에 가해진 하중</h3>"]
+    notes: dict[str, list[str]] = {}
+    for ld in loads:
+        notes.setdefault(ld.note, []).append(ld.case_id)
+    for note, cases in notes.items():
+        head = "" if len(notes) == 1 else f"<b>{_esc(', '.join(cases))}</b>: "
+        h.append(f'<p class="meta">{head}{_esc(note)}</p>')
+    shown = [ld for ld in loads if ld.lines]
+    if shown:
+        rows = []
+        for ld in shown:
+            whole = peak_of(ld.lines[0].curve).force_n
+            for i, line in enumerate(ld.lines):
+                pk, by_time = peak_of(line.curve), line.curve.x_kind == AxisKind.TIME
+                rows.append((ld.case_id, line.label, _cell(pk.force_n), "-" if i == 0 or whole <= 0 else f"{100 * pk.force_n / whole:.0f}%",
+                             f"{pk.at:.4g} {line.curve.x_unit}", _cell(pk.impulse_ns) if by_time else "-"))
+        h.append(_table(("케이스", "하중", f"최대 [{U.FORCE}]", "소재 하중 대비", "최대인 때", f"충격량 [{U.IMPULSE}]"), rows, left=2))
+        h.append('<div class="figs">' + "".join(f"<figure>{_load_svg(ld)}<figcaption>{_esc(ld.case_id)}</figcaption></figure>"
+                                                for ld in shown) + "</div>")
+        when = " 시간은 해석을 시작한 때부터라 시험에 맞춰 옮긴 위 그림과 시작점이 다를 수 있습니다." if any(
+            ld.lines[0].curve.x_kind == AxisKind.TIME for ld in shown) else ""
+        h.append(f'<p class="meta">최적 후보의 해석 값이며 떨림을 거르지 않았습니다.{when} 모든 점은 같은 폴더의 '
+                 f'<code>{_LOAD_FILE}</code>에 있습니다.</p>')
+    return "".join(h)
+
+
 def _validation_section(data: ReportData) -> str:
     """검증 역할 케이스: 순위 비교, 최종 값으로 푼 곡선과 지표 오차."""
     h = ['<section class="card"><h2>검증 케이스 순위 비교</h2>'] if data.ranks else ['<section class="card"><h2>검증 케이스</h2>']
@@ -398,6 +453,8 @@ def _validation_section(data: ReportData) -> str:
         if missing:
             h.append(f'<p class="meta">해석 결과가 없어 견주지 못한 케이스: {_esc(", ".join(missing))}</p>')
         h.append(_overlay_figs([(v.overlay, v.lowpass_hz) for v in data.validation], scored=False))
+        fitted = {st.stage_id for st in data.stages}
+        h.append(_loads_section([ld for ld in data.loads if ld.stage_id not in fitted]))
     h.append("</section>")
     return "\n".join(x for x in h if x)
 
@@ -540,6 +597,8 @@ def _report_html(data: ReportData) -> str:
             h.append("<h3>지표</h3>" + errors)
         if st.overlays:
             h.append("<h3>시험·해석 곡선 겹쳐 보기</h3>" + _overlay_figs([(ov, st.lowpass_hz) for ov in st.overlays]))
+        if loads := _loads_section([ld for ld in data.loads if ld.stage_id == st.stage_id]):
+            h.append(loads)
         h.append("</section>")
     if data.given:
         units = dict(data.units)
@@ -809,13 +868,17 @@ class HtmlReportRenderer:  # ReportRenderer
 
     def render(self, data: ReportData, target: WorkspaceRef) -> Sequence[ArtifactRef]:
         base = target.path
-        return [
+        out = [
             self._files.write_bytes_atomic(f"{base}/report.html", _report_html(data).encode("utf-8"), kind="report"),
             self._files.write_bytes_atomic(f"{base}/parameters.csv", _parameters_csv(data).encode("utf-8"),
                                            kind="parameters_csv"),
             self._files.write_bytes_atomic(f"{base}/metrics.csv", _metrics_csv(data).encode("utf-8"),
                                            kind="metrics_csv"),
         ]
+        if drawn(data.loads):
+            out.append(self._files.write_bytes_atomic(f"{base}/{_LOAD_FILE}", specimen_load_csv(data.loads).encode("utf-8"),
+                                                      kind="specimen_load_csv"))
+        return out
 
     def render_study(self, result: DesignStudyResult, curves: Mapping[tuple[str, str], CurveSeries],
                      target: WorkspaceRef) -> Sequence[ArtifactRef]:

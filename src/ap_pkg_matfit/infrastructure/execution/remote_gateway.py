@@ -66,6 +66,7 @@ _MAX_INCLUDE_DEPTH = 10
 _PENDING = PENDING_STATES
 _RUNNING = RUNNING_STATES
 _FAILED = FAILED_STATES
+_LOAD_NAMES = ("rcforc",)                     # 리포트의 소재 하중이 읽는 접촉력(MPP는 binout에 있다). 없어도 실패가 아니다
 _LOG_NAMES = ("d3hsp", "messag", "status.out", LOG_FILE)
 _MES_RE = re.compile(r"^mes\d{4}$")
 
@@ -566,7 +567,7 @@ class GatewayExecutor:  # JobExecutor
             return None
         low = base.lower()
         sources = {c.source.lower() for c in job.spec.deck.output_mapping.channels}
-        if low in sources or low.startswith("binout") or low in _LOG_NAMES or _MES_RE.match(low):
+        if low in sources or low in _LOAD_NAMES or low.startswith("binout") or low in _LOG_NAMES or _MES_RE.match(low):
             return base
         return None
 
