@@ -24,6 +24,7 @@ from ap_pkg_matfit.domain.objectives import GatePolicy, ObjectiveSpec
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult
 from ap_pkg_matfit.domain.rig import RigConfig, RigMesh, RigModel
+from ap_pkg_matfit.domain.specimen_load import LoadLine
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.tests import OutputRequest, TestSetup
 
@@ -381,6 +382,16 @@ class SolverProvider(Protocol):
     def capabilities(self) -> SolverCapabilities: ...
 
     def components(self, profile: ExecutionProfile) -> SolverComponents: ...
+
+
+class SpecimenLoadReader(Protocol):
+    """소재에 가해진 하중을 읽을 줄 아는 `SolverProvider`가 더 갖는 메서드(단계 33). 재는 하중이 소재 하중과 다른 시험
+    (`TestKind.load_at_specimen` 끔)에만 부른다."""
+
+    def specimen_load(self, case: CaseSpec, snapshot: Any | None, workdir: WorkspaceRef,
+                      result: SimulationResult) -> tuple[tuple[LoadLine, ...], str]:
+        """끝난 잡의 작업 폴더와 판독해 둔 결과 → (하중 이력, 무엇을 읽은 값인지). 읽지 못하면 MatfitError."""
+        ...
 
 
 class ProjectFiles(Protocol):     # 프로젝트 루트 기준 상대 경로만 받는다

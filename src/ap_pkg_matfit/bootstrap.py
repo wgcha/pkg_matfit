@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import sys
 import time
 from dataclasses import dataclass, replace
@@ -230,6 +231,17 @@ def _remover(root: Path) -> Callable[[str], None]:
     return remove
 
 
+def _save_copy(path: str, data: bytes) -> None:
+    """사용자가 저장 창에서 고른 자리에 쓴다. 임시 파일로 쓰고 바꾸므로 쓰다 실패해도 그 자리에 있던 파일이 상하지 않는다."""
+    target = Path(path)
+    tmp = target.with_name(f".{os.getpid()}.save.tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def project_schema(root: Path) -> int | None:
     """폴더 project.json의 schema_version(없으면 None, 깨진 JSON·정수 아님 → INVALID_INPUT). 폴더를 만들지 않는다."""
     return read_schema(LocalProjectFiles(Path(root)))
@@ -347,7 +359,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     exporter = LsDynaMatExporter(files, lambda ref: registry.get("material", ref),  # type: ignore[arg-type,return-value]
                                  lambda ref: encoder if ref == encoder.model_ref else _no_encoder(ref))
     publisher = PublishService(files, store, registry, catalog, clock, HtmlReportRenderer(files), exporter,
-                               ZipArchiver(files), remove_file=_remover(root))
+                               ZipArchiver(files), remove_file=_remover(root), save_copy=_save_copy)
     approvals.attach_plausibility(knowledge.check_run)
     approvals.attach_history(knowledge.record_decision)     # 단계 22 K4: 사람 수동 승인 → 피팅 이력(사용자 설정 폴더)
     publisher.attach_plausibility(knowledge.report)

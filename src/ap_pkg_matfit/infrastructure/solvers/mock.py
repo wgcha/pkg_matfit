@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 
@@ -30,6 +30,8 @@ from ap_pkg_matfit.domain.hashing import canonical_json, content_hash, sha256_by
 from ap_pkg_matfit.domain.materials import PARAM_UNITS, MaterialState, static_field_hash
 from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult
+from ap_pkg_matfit.domain.specimen_load import SPECIMEN, LoadLine
+from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.tape_case import curve_of, laws_of, load_of, require_valid
 from ap_pkg_matfit.domain.tape_frame import TapeFrame
 from ap_pkg_matfit.domain.tape_plan import TapeLoad
@@ -773,6 +775,13 @@ class MockSolverProvider:  # SolverProvider
         return SolverComponents(MockDeckBuilder(self._files, enc),
                                 MockExecutor(self._files, self._opt, self._state, self._clock),
                                 MockResultReader(self._files), ((MODEL_REF, enc),))
+
+    def specimen_load(self, case: CaseSpec, snapshot: Any | None, workdir: WorkspaceRef,
+                      result: SimulationResult) -> tuple[tuple[LoadLine, ...], str]:
+        """`SpecimenLoadReader`: 응답 모델에 시험기의 관성이 없어 센서 하중이 곧 소재 하중이다."""
+        c = result.curve("force_time")
+        return (() if c is None else (LoadLine(SPECIMEN, "소재 하중(센서 하중과 같음)", c),)), (
+            "시험용 가상 솔버는 시험기의 관성을 계산하지 않아 소재 하중이 센서 하중과 같습니다. 둘의 차이는 LS-DYNA로 풀면 보입니다.")
 
 
 # ---------------------------------------------------------------- 압축(단계 29, 계약 stage29-compression §7)
