@@ -835,6 +835,42 @@ class MaterialCardReader(Protocol):
     def split(self, data: bytes, source_name: str) -> tuple[ParsedMaterialCard, ...]: ...
 
 
+# ---------------------------------------------------------------- 단계 31: MatNexus(사내 물성 DB) 접속
+
+@dataclass(frozen=True, slots=True)
+class MatNexusAccount:
+    """서버 주소(`http(s)://호스트[:포트][/하위 경로]`)와 개인 토큰. 이 PC의 사용자 폴더에만(MatNexus 플러그인 공통 파일) 두고 로그·오류·repr에 토큰을 넣지 않는다."""
+    server: str = ""
+    token: str = field(default="", repr=False)
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.server and self.token)
+
+
+@dataclass(frozen=True, slots=True)
+class MatNexusReply:
+    """서버의 답 그대로(상태 코드가 무엇이든). `filename` = Content-Disposition, `location` = 3xx가 가리킨 주소."""
+    status: int
+    body: bytes
+    filename: str = ""
+    location: str = ""
+
+
+class MatNexusTransport(Protocol):
+    """`<server>/api<path>` 호출 하나. `body`가 있으면 JSON POST. 다른 주소로 넘기는 답(3xx)을 따라가지 않는다(토큰이 그
+    주소로 새지 않게). 서버에 닿지 못하면 MatfitError(NOT_FOUND)."""
+
+    def send(self, account: MatNexusAccount, path: str, query: Mapping[str, str] | None = None,
+             body: object | None = None) -> MatNexusReply: ...
+
+
+class MatNexusAccountStore(Protocol):
+    def load(self) -> MatNexusAccount: ...
+
+    def save(self, account: MatNexusAccount) -> None: ...
+
+
 # ---------------------------------------------------------------- v1 변환 파일 트리(단계 18 D3 §2.3)
 
 @dataclass(frozen=True, slots=True)

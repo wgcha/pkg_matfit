@@ -9,7 +9,9 @@ from dataclasses import replace
 
 import pytest
 
-from ap_pkg_matfit.application.material_card_library import CARDS_DIR, MaterialCardLibrary, card_id_of
+from ap_pkg_matfit.application.material_card_library import (
+    CARDS_DIR, CardOrigin, MaterialCardLibrary, card_id_of,
+)
 from ap_pkg_matfit.application.project_service import RAW_CARD_EDIT_MSG
 from ap_pkg_matfit.application.rig_library import LIBRARY_ENV
 from ap_pkg_matfit.application.run_service import RunRequest
@@ -18,7 +20,9 @@ from ap_pkg_matfit.bootstrap import build_material_cards
 from ap_pkg_matfit.cli import main
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
+from ap_pkg_matfit.domain.material_cards import raw_curve_id
 from ap_pkg_matfit.infrastructure.files.profiles import FileProfileCatalog
+from ap_pkg_matfit.infrastructure.solvers.lsdyna.raw_cards import raw_card_lines
 from tests.fixtures.cards import EMC, card_text, write_card_folder
 from tests.fixtures.make_project import make_project, recipe_text, submissions, submit_and_run
 from tests.fixtures.material_card_files import (
@@ -515,3 +519,68 @@ def test_manifest_round_trip_with_links(project, tmp_path):
     assert lk == {"material": "emc", "card_id": raw_card.card_id, "sha256": raw_card.sha256, "kind": "raw",
                   "mode": "card"}
     assert replace(ps.load(), material_cards=()).card_link("emc") is None
+
+
+# ---------------------------------------------------------------- 단계 31: MatNexus가 내는 카드에서 드러난 판정과 출처 칸
+
+THERMAL = """*MAT_THERMAL_ISOTROPIC
+       501    2.0E-9
+     1.0E9       0.5
+"""
+FOAM = """*MAT_LOW_DENSITY_FOAM
+       502   1.0E-10       2.0        77       0.0       1.0
+*DEFINE_CURVE
+        77
+                 0.0                 0.0
+                 0.5                 0.2
+"""
+
+
+def test_thermal_material_is_rejected(tmp_path, lib_root):
+    for keyword in ("*MAT_THERMAL_ISOTROPIC", "*MAT_THERMAL_ISOTROPIC_TD_LC", "*MAT_T01"):
+        (c,) = _lib(lib_root).preview(_write(tmp_path, THERMAL.replace("*MAT_THERMAL_ISOTROPIC", keyword)))
+        assert c.status == "rejected" and "열해석 재료" in c.reasons[0] and c.text == ""
+
+
+def test_thermal_card_registered_before_the_rule_says_why(tmp_path, lib_root):
+    lib = _lib(lib_root)
+    (e,) = lib.commit(_write(tmp_path, THERMAL.replace("*MAT_THERMAL_ISOTROPIC", "*MAT_UNKNOWN_MODEL")))
+    text = THERMAL.encode("utf-8")
+    cid = card_id_of(THERMAL)
+    old = replace(e, card_id=cid, sha256=sha256_bytes(text), keyword="*MAT_THERMAL_ISOTROPIC",
+                  base_keyword="*MAT_THERMAL_ISOTROPIC")
+    d = lib_root / CARDS_DIR / cid
+    d.mkdir()
+    (d / "card.k").write_bytes(text)
+    (d / "card.json").write_bytes(canonical_json(old.as_json()) + b"\n")
+    assert lib.get(cid).kind == "raw"                                    # 목록에는 그대로 보인다
+    with pytest.raises(MatfitError) as err:
+        lib.card_files(cid)
+    assert "열해석 재료" in err.value.message and "손상" not in err.value.message
+
+
+def test_low_density_foam_keeps_its_curve(tmp_path, lib_root):
+    lib = _lib(lib_root)
+    (e,) = lib.commit(_write(tmp_path, FOAM))
+    assert (e.kind, e.curves) == ("raw", (77,))
+    lines = raw_card_lines(e.raw_card("foam", lib.card_text(e.card_id)), 12, "foam")
+    cid = raw_curve_id(12, 1)
+    assert lines[2] == f"        12   1.0E-10       2.0{cid:>10}       0.0       1.0" and lines[4] == f"{cid:>10}"
+
+
+def test_origin_is_written_only_when_given_and_checked(tmp_path, lib_root):
+    lib = _lib(lib_root)
+    (e,) = lib.commit(_write(tmp_path, FOAM))
+    meta = lib_root / CARDS_DIR / e.card_id / "card.json"
+    before = meta.read_bytes()
+    assert e.origin is None and b"origin" not in before
+    lib.commit(_write(tmp_path, FOAM))
+    assert meta.read_bytes() == before
+    origin = CardOrigin("matnexus", "C-000001", "uid", "draft", "dyna_foam", "LS-DYNA (폼)", "M-000001", "시험용 폼", ("근거",))
+    (new,) = lib.commit_data(FOAM.encode(), "MatNexus C-000001", origins={502: origin})
+    assert new.origin == origin and lib.get(e.card_id).origin == origin and new.source_file == e.source_file
+    data = json.loads(meta.read_bytes())
+    meta.write_text(json.dumps({**data, "origin": "C-000001"}), encoding="utf-8")
+    with pytest.raises(MatfitError) as err:
+        lib.get(e.card_id)
+    assert err.value.code is ErrorCode.INVALID_STATE

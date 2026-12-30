@@ -5,7 +5,7 @@
 마지막 줄, `$HMNAME`/`$HWCOLOR` 주석(제목 없는 키워드의 이름은 `$HMNAME MATERIAL`).
 
 판정(위에서부터 첫 일치):
-1. rejected: 강체, `*MAT_ADD_*` 단독, 긴 형식·`&` 파라미터 참조, 숫자 판독 실패, `*MAT_ADD_EROSION` 3번째 카드 이후
+1. rejected: 강체, 열해석 재료(`*MAT_THERMAL_*`), `*MAT_ADD_*` 단독, 긴 형식·`&` 파라미터 참조, 숫자 판독 실패, `*MAT_ADD_EROSION` 3번째 카드 이후
    사용, 참조 곡선·표가 파일에 없음, 좌표계 참조(`*MAT_002` AOPT < 0), 곡선 칸 위치를 모르는 키워드 + 파일에
    곡선·표·`*DEFINE_*`·`*INCLUDE`가 하나라도 있음(다른 재료가 차지한 곡선이나 INCLUDE 속 곡선을 참조할 수 있다).
 2. value: 기존 판독기(`decode_cards`·`decoded_to_parameters`) 대상이고 판독기가 버리는 칸이 모두 0/빈 칸이며
@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 
 from ap_pkg_matfit.application.ports import CardContext, ParsedMaterialCard
@@ -37,6 +38,7 @@ from .raw_cards import (
 FIELD = 10
 REL_TOL = 1e-9
 _RIGID = ("*MAT_RIGID", "*MAT_020")
+_THERMAL_RE = re.compile(r"^\*MAT_(THERMAL_|T\d\d)")      # 열해석 재료(*PART의 TMID가 가리킨다)
 _VALUE_001 = ("*MAT_ELASTIC", "*MAT_001")
 _VALUE_024 = ("*MAT_PIECEWISE_LINEAR_PLASTICITY", "*MAT_024")
 _LOGI_024 = ("*MAT_PIECEWISE_LINEAR_PLASTICITY_LOG_INTERPOLATION", "*MAT_024_LOG_INTERPOLATION")
@@ -340,6 +342,8 @@ class LsDynaMaterialCardReader:  # MaterialCardReader
             return rejected(LONG_OR_PARAM)
         if b.base in _RIGID:
             return rejected(f"강체 재료({b.kw})는 가져오지 않음")
+        if _THERMAL_RE.match(b.base):
+            return rejected(f"열해석 재료({b.kw})는 구조 해석 재료로 쓸 수 없음")
         if is_title_keyword(b.kw) and not data_lines(b.block):
             return rejected(f"{b.kw}: 제목 줄 없음")
         if b.ident is None or b.ident <= 0:

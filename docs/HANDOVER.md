@@ -71,7 +71,7 @@
 ### 3.6 하지 않은 것
 
 - PyInstaller 단일 exe와 InnoSetup 설치본의 실제 빌드(`packaging/`의 스펙은 정적 검사만).
-- MatNexus API 연동(포트만 있음. 내려받은 `card.k`+`meta.json`을 라이브러리로 임포트하는 경로만 동작).
+- MatNexus 카드 개정 확인(등록한 카드의 최신판 알림). 카드 찾기·받기는 단계 31에서 됨([계약](contracts/stage31-matnexus.md)), 실제 서버 접속은 사내 확인이 필요하다.
 - 데모 TOML 레시피 이관기, XLSX 시험 데이터.
 - 전체 재실행용 아카이브(현재 ZIP은 요약 범위).
 
