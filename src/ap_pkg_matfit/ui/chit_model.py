@@ -14,21 +14,37 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from ap_pkg_matfit.application.method_fields import METHOD_RULES
+from ap_pkg_matfit.domain.chit_geometry import NEW_DRAFT_MESH, pin_faults
 from ap_pkg_matfit.domain.chit_spec import (ChitMeshSpec, ChitSpec, ElasticSpec, PcbSpec, PlacementSpec, PlateSpec,
-                                            RigRecipeDraft, SupportSpec, TipSpec)
+                                            RigRecipeDraft, SupportSpec, TipPart, TipSpec)
 from ap_pkg_matfit.domain.friction import normalize_friction
+from ap_pkg_matfit.domain.labels import DIRECT_NAME
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.ui.view_models import quality_text
 
 RIG_LINK_KIND = "rig"      # 이 패널이 다루는 시험 레시피 연결 종류(TestKind.recipe_link)
 
 ROLE_LABELS: Mapping[str, str] = {"fixed": "그대로 사용", "replace": "새로 생성", "drop": "빼기"}
-LOAD_LABELS: Mapping[str, str] = {"compression": "압축(받침판)", "bending": "굽힘(지지 L/R)"}
+LOAD_LABELS: Mapping[str, str] = {"compression": "압축(받침판)", "bending": "굽힘(지지 L/R)",
+                                   "direct": f"{DIRECT_NAME}(지그·PCB 없음)"}
 SIDE_LABELS: Mapping[str, str] = {"front": "전면(패키지 쪽 충격)", "rear": "후면(PCB 쪽 충격)"}
+# 직접 부착에는 PCB가 없다: 후면 = 패키지를 뒤집어 놓고 밑면(솔더볼 쪽)을 친다
+DIRECT_SIDE_LABELS: Mapping[str, str] = {"front": "전면(패키지 윗면 충격)", "rear": "후면(뒤집어 놓고 밑면 충격)"}
 TIP_MATERIALS: Mapping[str, str] = {"rigid": "강체", "steel": "Steel", "aluminum": "Al", "urethane": "Urethane"}
+# 팁 형상 유형. 저장 값은 돌출 핀의 지름·길이(둘 다 0 = 원통형)이고 유형을 따로 저장하지 않는다
+CYLINDER, PIN = "cylinder", "pin"
+TIP_SHAPES: Mapping[str, str] = {CYLINDER: "원통형", PIN: "돌출 핀형"}
+PIN_KEYS = ("tip.pin_diameter_mm", "tip.pin_length_mm")
+# 핀형일 때 다르게 부르는 칸(핀이 생기면 지름·길이가 무엇의 것인지 헷갈린다)
+PIN_LABELS: Mapping[str, str] = {"tip.diameter_mm": "몸통 지름", "tip.length_mm": "전체 길이"}
 SOURCE_LABELS: Mapping[str, str] = {"mesh": "메쉬", "header": "파일 머리 주석(크기만)", "none": "없음"}
 # 메쉬 검사 결과에 저장돼 들어오는 옛 표기(recipe.json에 남는 글이라 저장 값은 그대로) → 화면 표기
 _MESH_TEXT_KO = (("rig_clearance로 검사", "시험기 간섭 항목으로 확인"), ("rig ID", "시험기 ID"), ("rig와", "시험기와"), ("rig_clearance", "시험기 간섭 검사"), ("rig", "시험기"))
+
+
+def side_label(load_type: str, side: str) -> str:
+    """방향 이름. 직접 부착은 PCB가 없어 말이 다르다."""
+    return (DIRECT_SIDE_LABELS if load_type == "direct" else SIDE_LABELS).get(side, side)
 
 
 def plain_mesh_text(text: object) -> str:
@@ -50,8 +66,31 @@ RHO_SCALE = 1.0e9          # t/mm³ → g/cm³(표시)
 TIP_DENSITY: Mapping[str, float] = {"rigid": 7.85e-9, "steel": 7.85e-9, "aluminum": 2.70e-9, "urethane": 1.20e-9}
 
 
-def tip_volume_mm3(diameter: float, length: float, cap_radius: float) -> float:
+def tip_shape(values: Mapping[str, Any]) -> str:
+    """폼 값의 팁 형상 유형: 돌출 핀 칸에 값이 있으면 핀형."""
+    return PIN if any(float(values.get(k) or 0.0) > 0 for k in PIN_KEYS) else CYLINDER
+
+
+def shape_values(values: Mapping[str, Any], shape: str) -> dict[str, float]:
+    """팁 형상 유형을 바꿀 때 채울 칸(핀 치수·끝 R·곡면 메쉬)의 처음 값. 핀형은 몸통 지름에 비례한 예시 치수이고, 메쉬는 가는 핀에서
+    요소가 지나치게 많아지지 않는 크기다."""
+    m = NEW_DRAFT_MESH
+    if shape != PIN:
+        return {**dict.fromkeys(PIN_KEYS, 0.0), "tip.cap_radius_mm": max(100.0, float(values.get("tip.diameter_mm") or 0.0)),
+                "mesh.tip_cap_size_mm": m.tip_cap_size_mm, "mesh.tip_cap_angle_deg": m.tip_cap_angle_deg,
+                "mesh.tip_front_size_mm": m.tip_front_size_mm}
+    d = float(values.get("tip.diameter_mm") or 0.0) or 20.0
+    pin = round(d / 4.0, 3)
+    length = float(values.get("tip.length_mm") or 0.0)
+    return {"tip.pin_diameter_mm": pin, "tip.pin_length_mm": round(min(d, length or d) / 2.0, 3),
+            "tip.cap_radius_mm": round(0.6 * pin, 3), "mesh.tip_cap_size_mm": round(pin / 10.0, 3),
+            "mesh.tip_cap_angle_deg": 6.0, "mesh.tip_front_size_mm": m.tip_front_size_mm}
+
+
+def tip_volume_mm3(diameter: float, length: float, cap_radius: float, pin_diameter: float = 0.0,
+                   pin_length: float = 0.0) -> float:
     """팁 체적 [mm³]: 지름 D·길이 L(앞 꼭짓점 → 뒷면) 원기둥에서 구면 캡(R, 0 = 평팁) 바깥 부분을 뺀 값.
+    돌출 핀형은 핀(둥근 끝 포함) + 몸통(L − 핀 길이)이다.
 
     메쉬(`chit_mesh._tip_block`)와 같은 형상: 앞면 n = apex + sag(ρ), sag = R − √(R² − ρ²), 뒷면 n = apex + L.
     V = πr²L − ∫₀ʳ 2πρ·sag dρ = πr²L − [πRr² − (2π/3)(R³ − (R² − r²)^{3/2})].
@@ -59,6 +98,8 @@ def tip_volume_mm3(diameter: float, length: float, cap_radius: float) -> float:
     r = diameter / 2.0
     if diameter <= 0 or length <= 0:
         return 0.0
+    if pin_diameter > 0 and pin_length > 0:
+        return tip_volume_mm3(pin_diameter, pin_length, cap_radius) + tip_volume_mm3(diameter, length - pin_length, 0.0)
     v = math.pi * r * r * length
     if cap_radius > 0:
         R = max(cap_radius, r)          # R < r는 검사(check_values)가 막는다
@@ -79,7 +120,7 @@ def tip_mesh_summary(values: Mapping[str, Any]) -> str:
     from dataclasses import replace as _rep
 
     from ap_pkg_matfit.domain.chit_mesh import tip_mesh_plan
-    from ap_pkg_matfit.domain.chit_spec import ChitMeshSpec
+    from ap_pkg_matfit.domain.tip_pin import pin_mesh_plan
     try:
         d, L = float(values["tip.diameter_mm"]), float(values["tip.length_mm"])
         R = float(values.get("tip.cap_radius_mm", 0.0)) or None
@@ -92,12 +133,20 @@ def tip_mesh_summary(values: Mapping[str, Any]) -> str:
                     tip_front_size_mm=float(values.get("mesh.tip_front_size_mm", 0.0)))
         if d <= 0 or L <= 0 or spec.tip_axial_size_mm <= 0:
             return "-"
-        p = tip_mesh_plan(d, L, R, spec)
+        if tip_shape(values) == PIN:
+            if _pin_problems(values):
+                return "-"
+            pd, pl = (float(values[k]) for k in PIN_KEYS)
+            p: Any = pin_mesh_plan(TipPart(0.0, 0.0, 0.0, d, L, R, pd, pl), spec)
+            cut = (f"핀 원주 {4 * p.quadrant_divisions} · 반경 {p.radial_divisions} · 층 {len(p.pin_planes) - 1}, "
+                   f"몸통 반경 +{len(p.body_radii[0]) - 1} · 층 {len(p.body_planes) - 1}")
+        else:
+            p = tip_mesh_plan(d, L, R, spec)
+            cut = f"원주 {4 * p.quadrant_divisions} · 반경 {p.radial_divisions} · 층 {len(p.tau) - 1}"
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         return "-"
     face = f"곡면 이웃 면 각 {p.cap_facet_deg:.2g}°" if p.cap_facet_deg is not None else "평팁"
-    txt = (f"원주 {4 * p.quadrant_divisions} · 반경 {p.radial_divisions} · 층 {len(p.tau) - 1} → "
-           f"팁 요소 {p.elements:,} · {face} · 최소 길이 ≈ {p.min_edge_mm:.3g} mm")
+    txt = (f"{cut} → 팁 요소 {p.elements:,} · {face} · 최소 길이 ≈ {p.min_edge_mm:.3g} mm")
     mat = str(values.get("tip.material", ""))
     el = _tip_elastic(mat)
     rho = TIP_DENSITY.get(mat)
@@ -112,21 +161,26 @@ def tip_mesh_summary(values: Mapping[str, Any]) -> str:
     return txt
 
 
+def tip_volume_of(values: Mapping[str, Any]) -> float:
+    """폼 값 → 팁 체적 [mm³]."""
+    return tip_volume_mm3(*(float(values.get(k) or 0.0) for k in ("tip.diameter_mm", "tip.length_mm", "tip.cap_radius_mm",
+                                                                  *PIN_KEYS)))
+
+
 def tip_mass_g(values: Mapping[str, Any]) -> float | None:
     """폼 값 → 팁 계산 질량 [g]. 재질 밀도를 모르면 None."""
     rho = TIP_DENSITY.get(str(values.get("tip.material")))
     if rho is None:
         return None
-    v = tip_volume_mm3(float(values.get("tip.diameter_mm", 0.0)), float(values.get("tip.length_mm", 0.0)),
-                       float(values.get("tip.cap_radius_mm", 0.0)))
-    return v * rho * 1.0e6          # t → g
+    return tip_volume_of(values) * rho * 1.0e6          # t → g
 
 
 def recipe_tip_mass_g(chit: ChitSpec) -> float | None:
     """확정 레시피 팁의 계산 질량 [g](폼 `tip_mass_g`와 같은 식). 재질 밀도를 모르면 None."""
     tip = chit.tip
     return tip_mass_g({"tip.material": tip.material.material, "tip.diameter_mm": tip.diameter_mm,
-                       "tip.length_mm": tip.length_mm, "tip.cap_radius_mm": tip.cap_radius_mm or 0.0})
+                       "tip.length_mm": tip.length_mm, "tip.cap_radius_mm": tip.cap_radius_mm or 0.0,
+                       "tip.pin_diameter_mm": tip.pin_diameter_mm, "tip.pin_length_mm": tip.pin_length_mm})
 
 
 MASS_MISMATCH_TOL = 0.10
@@ -194,6 +248,7 @@ GROUPS: tuple[tuple[str, str, tuple[Field, ...]], ...] = (
         _f("placement.offset_a_mm", "오프셋 a"), _f("placement.offset_b_mm", "오프셋 b"))),
     ("tip", "충격체 팁 [mm]", (
         _f("tip.diameter_mm", "지름"), _f("tip.length_mm", "길이"),
+        _f("tip.pin_diameter_mm", "돌출 지름"), _f("tip.pin_length_mm", "돌출 길이"),
         _f("tip.cap_radius_mm", "곡률 R (0=평팁)"), _f("tip.initial_gap_mm", "초기 간격", 4),
         _f("tip.offset_a_mm", "오프셋 a"), _f("tip.offset_b_mm", "오프셋 b"))),
     ("mesh", "메쉬 크기 [mm]", (
@@ -220,7 +275,7 @@ def field_label(key: str) -> str:
     return f"{_GROUP_TITLES.get(key.partition('.')[0], '')} {f.label}".strip() if f else key
 
 
-CHOICE_KEYS = ("load_type", "side", "placement.rotation_deg", "tip.material", "plate.pocket")
+CHOICE_KEYS = ("load_type", "side", "direct_contact", "placement.rotation_deg", "tip.material", "plate.pocket")
 
 _FALLBACK_ELASTIC = ElasticSpec(7.0e4, 0.33, 2.7e-9)
 
@@ -237,7 +292,7 @@ def to_values(draft: RigRecipeDraft) -> dict[str, Any]:
     """초안 → 폼 값(평평한 dict, 표시 단위)."""
     c = draft.chit
     s, p = _support(c), _plate(c)
-    v: dict[str, Any] = {"load_type": c.load_type, "side": c.side,
+    v: dict[str, Any] = {"load_type": c.load_type, "side": c.side, "direct_contact": c.direct_contact,
                          "placement.rotation_deg": int(c.placement.rotation_deg),
                          "tip.material": c.tip.material.material, "plate.pocket": bool(p.pocket)}
     for k in ("thickness_mm", "width_mm", "length_mm", "span_mm", "offset_a_mm", "offset_b_mm"):
@@ -251,7 +306,7 @@ def to_values(draft: RigRecipeDraft) -> dict[str, Any]:
         v |= {f"{group}.e_mpa": float(m.e_mpa), f"{group}.nu": float(m.nu), f"{group}.rho": float(m.rho) * RHO_SCALE}
     v["placement.offset_a_mm"] = float(c.placement.offset_a_mm)
     v["placement.offset_b_mm"] = float(c.placement.offset_b_mm)
-    for k in ("diameter_mm", "length_mm", "initial_gap_mm", "offset_a_mm", "offset_b_mm"):
+    for k in ("diameter_mm", "length_mm", "pin_diameter_mm", "pin_length_mm", "initial_gap_mm", "offset_a_mm", "offset_b_mm"):
         v[f"tip.{k}"] = float(getattr(c.tip, k))
     v["tip.cap_radius_mm"] = float(c.tip.cap_radius_mm or 0.0)
     m = c.mesh
@@ -317,7 +372,8 @@ def apply_values(draft: RigRecipeDraft, values: Mapping[str, Any]) -> RigRecipeD
     tip = replace(c.tip, cap_radius_mm=(c.tip.cap_radius_mm if cap == (c.tip.cap_radius_mm or 0.0)
                                         else (float(cap) if float(cap) > 0 else None)),
                   material=c.tip.material if tmat == c.tip.material.material else ImpactorSpec(tmat),  # type: ignore[arg-type]
-                  **pk(c.tip, "tip", ("diameter_mm", "length_mm", "initial_gap_mm", "offset_a_mm", "offset_b_mm")))
+                  **pk(c.tip, "tip", ("diameter_mm", "length_mm", "pin_diameter_mm", "pin_length_mm", "initial_gap_mm",
+                                      "offset_a_mm", "offset_b_mm")))
     mesh = replace(c.mesh, **pk(c.mesh, "mesh", ("fixture_size_mm", "pcb_size_mm", "pkg_size_mm",
                                                 "pkg_max_size_n_mm", "tip_axial_size_mm",
                                                 "tip_quadrant_divisions", "tip_radial_divisions",
@@ -334,6 +390,7 @@ def apply_values(draft: RigRecipeDraft, values: Mapping[str, Any]) -> RigRecipeD
                        friction_decay=_pick(values, old, "contacts.friction_decay", co.friction_decay))
     chit = replace(c, load_type=str(values.get("load_type", c.load_type)),  # type: ignore[arg-type]
                    side=str(values.get("side", c.side)),  # type: ignore[arg-type]
+                   direct_contact=str(values.get("direct_contact", c.direct_contact)),  # type: ignore[arg-type]
                    supports=supports if (c.supports is not None or supports != _support(c)) else None,
                    plate=plate if (c.plate is not None or plate != _plate(c)) else None,
                    pcb=pcb, placement=placement, tip=tip, mesh=mesh,
@@ -357,17 +414,26 @@ def edited_values(values: Mapping[str, Any], shown: Mapping[str, Any]) -> dict[s
     return {k: v for k, v in values.items() if k not in shown or not _same_value(k, v, shown[k])}
 
 
+def _pin_problems(values: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """돌출 핀 치수 문제(서비스와 같은 규칙): (칸, 까닭)."""
+    d, length, pd, pl = (float(values.get(k) or 0.0) for k in ("tip.diameter_mm", "tip.length_mm", *PIN_KEYS))
+    tip = TipSpec(d, length, float(values.get("tip.cap_radius_mm") or 0.0) or None, ImpactorSpec("rigid"),
+                  pin_diameter_mm=pd, pin_length_mm=pl)
+    return [(f"tip.{f}", msg) for f, msg in pin_faults(tip)]
+
+
 def check_values(values: Mapping[str, Any]) -> list[tuple[str, str]]:
     """즉시 검사(입력 중 표시용): 치수 양수, 지지 간격 > 폭, 팁 분할. 최종 판정은 서비스."""
     out: list[tuple[str, str]] = []
     load = values.get("load_type")
-    need = ["pcb.thickness_mm", "pcb.size_a_mm", "pcb.size_b_mm", "tip.diameter_mm", "tip.length_mm",
-            "mesh.fixture_size_mm", "mesh.pcb_size_mm", "mesh.pkg_size_mm", "mesh.pkg_max_size_n_mm",
-            "mesh.tip_axial_size_mm", "pcb.e_mpa", "pcb.rho"]
+    need = ["tip.diameter_mm", "tip.length_mm", "mesh.pkg_size_mm", "mesh.pkg_max_size_n_mm", "mesh.tip_axial_size_mm"]
+    if load != "direct":                # 직접 부착은 지그·PCB 칸을 쓰지 않는다
+        need += ["pcb.thickness_mm", "pcb.size_a_mm", "pcb.size_b_mm", "pcb.e_mpa", "pcb.rho", "mesh.fixture_size_mm",
+                 "mesh.pcb_size_mm"]
     if load == "bending":
         need += ["supports.thickness_mm", "supports.width_mm", "supports.length_mm", "supports.span_mm",
                  "supports.e_mpa", "supports.rho"]
-    else:
+    elif load != "direct":
         need += ["plate.thickness_mm", "plate.size_a_mm", "plate.size_b_mm", "plate.e_mpa", "plate.rho"]
     for k in need:
         v = values.get(k)
@@ -376,6 +442,7 @@ def check_values(values: Mapping[str, Any]) -> list[tuple[str, str]]:
     if load == "bending":
         if float(values.get("supports.span_mm", 0)) <= float(values.get("supports.width_mm", 0)):
             out.append(("supports.span_mm", "지지 간격은 지지 폭보다 커야 합니다(두 지지가 겹침)"))
+    out += _pin_problems(values)
     if float(values.get("tip.initial_gap_mm", 0)) <= 0:
         out.append(("tip.initial_gap_mm", "초기 간격은 0보다 커야 합니다"))
     for k in ("mesh.tip_quadrant_divisions", "mesh.tip_radial_divisions"):
@@ -533,7 +600,9 @@ def check_summary(quality: Any) -> str:
     return quality_text(quality.n_nodes, quality.n_elements, quality.min_scaled_jacobian, quality.max_aspect_ratio)
 
 
-__all__ = ["field_label", "FRICTION_FIELDS", "FRICTION_KEYS", "TIP_DENSITY", "tip_volume_mm3", "tip_mass_g", "GROUPS", "FIELDS", "CHOICE_KEYS", "ROLE_LABELS", "LOAD_LABELS", "SIDE_LABELS", "TIP_MATERIALS",
+__all__ = ["field_label", "FRICTION_FIELDS", "FRICTION_KEYS", "TIP_DENSITY", "TIP_SHAPES", "PIN_KEYS", "PIN_LABELS", "tip_shape",
+           "shape_values", "tip_volume_mm3", "tip_volume_of", "tip_mass_g", "GROUPS", "FIELDS", "CHOICE_KEYS", "ROLE_LABELS", "LOAD_LABELS", "SIDE_LABELS",
+           "DIRECT_SIDE_LABELS", "side_label", "TIP_MATERIALS",
            "CHECK_LABELS", "to_values", "apply_values", "same_values", "check_values", "part_rows", "bbox_text",
            "recipe_label", "safe_rig_id", "scene_arrays", "mesh_arrays", "default_view", "impact_direction",
            "check_summary", "explode_offsets", "rear_view", "RIG_LINK_KIND"]

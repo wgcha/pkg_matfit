@@ -300,6 +300,8 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
               _row((1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0))]
     # 다단 블록 사이 TIED(단계 16): 항상 지그 접촉 뒤 — rcforc 지그 접촉 순번·출력 매핑 불변
     for b in geo.blocks[1:]:
+        if b.mold >= 0:              # 몰딩 안 블록은 몰딩과 절점을 공유하고, 밑면은 몰딩의 TIED에 들어 있다
+            continue
         slave, master = lay.sets.get(f"tied_{b.name}_slave"), lay.sets.get(f"tied_{b.name}_master")
         if slave is None or master is None:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"TIED 세트 없음: 블록 {b.name}")

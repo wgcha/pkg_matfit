@@ -95,6 +95,56 @@ def test_channel_with_another_unit_is_not_used(service, site):
     assert not found.rows and found.without == 5
 
 
+def _only(channels: dict, *keys: str) -> dict:
+    return {k: channels[k] for k in keys}
+
+
+def test_channels_of_every_measured_curve_are_seen(service, site):
+    """MatNexus 1.361.0부터 목록이 모든 곡선의 채널을 알려 준다. 1.360.0까지는 첫 곡선만 알 수 있어 빠진다."""
+    c = bending(deflection=True)
+    site.runs[0].curves = [("raw", "measured", _only(c, "force", "time")), ("ext", "measured", _only(c, "force", "displacement"))]
+    assert "T-000201" not in [r.code for r in service.search("", BEND).rows]
+    site.run_curves = True
+    found = service.search("", BEND)
+    row = next(r for r in found.rows if r.code == "T-000201")
+    assert row.x_channels == (("displacement", "크로스헤드 변위"),) and row.y_channels == (("force", "하중"),)
+    got = service.fetch(row, BEND, "displacement", "force")
+    assert list(got.x) == c["displacement"] and not got.warnings and site.requests[-1][2]["curve"] == "ext"
+    assert found.without == 1                                        # 읽은 곡선이 없는 시험
+
+
+@pytest.mark.parametrize("curves", [
+    [("raw", "measured", ("force", "time")), ("ext", "measured", ("displacement", "time"))],     # 하중과 변위를 따로 쟀다
+    [("raw", "measured", ("force", "time")), ("calc", "derived", ("force", "displacement"))],    # 잰 곡선이 아니다
+])
+def test_force_and_displacement_must_be_in_one_measured_curve(service, site, curves):
+    site.run_curves = True
+    site.runs[0].curves = [(key, kind, _only(bending(), *names)) for key, kind, names in curves]
+    assert "T-000201" not in [r.code for r in service.search("", BEND).rows]
+
+
+def test_every_offered_pair_can_be_received(service, site):
+    """곡선마다 채널이 달라도 고를 수 있는 짝은 모두 한 곡선에 있다. 처짐계를 가진 곡선이 뒤에 있어도 그것이 기본이다."""
+    site.run_curves = True
+    site.types[1]["channels"].append({**FORCE, "key": "force_2", "label": "보조 하중"})
+    c = {**bending(deflection=True), "force_2": bending(0.5)["force"]}
+    run = site.runs[0]
+    run.curves = [("raw", "measured", _only(c, "force", "displacement")), ("ext", "measured", _only(c, "force", "deflection"))]
+    row = service.search("T-000201", BEND).rows[0]
+    assert [k for k, _l in row.x_channels] == ["deflection", "displacement"] and [k for k, _l in row.y_channels] == ["force"]
+    assert all(not service.fetch(row, BEND, x, y).problem for x, _l in row.x_channels for y, _m in row.y_channels)
+    run.curves[1] = ("ext", "measured", _only(c, "force_2", "deflection"))
+    row = service.search("T-000201", BEND).rows[0]
+    assert [k for k, _l in row.x_channels] == ["deflection"] and [k for k, _l in row.y_channels] == ["force_2"]
+    assert not service.fetch(row, BEND, "deflection", "force_2").problem
+
+
+def test_new_list_gives_the_same_runs(service, site):
+    old = service.search("", BEND, "")
+    site.run_curves = True
+    assert service.search("", BEND, "") == old
+
+
 def test_other_answer_is_an_address_error(service, site):
     site.override["/api/test-types"] = (200, b'[{"key": "x"}]', {})
     with pytest.raises(MatfitError, match="답을 읽을 수 없습니다"):
