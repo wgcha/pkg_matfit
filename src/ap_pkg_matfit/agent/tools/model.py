@@ -232,7 +232,8 @@ def _package_detail(pkg: PackageSpec, combos: Sequence[Mapping[str, Any]]) -> di
                     "material_model": la.material_model, "block": int(la.block)} for i, la in enumerate(pkg.layers)],
         "blocks": [{"index": i, "name": b.name, "length_mm": float(b.length_mm), "width_mm": float(b.width_mm),
                     "on_block": int(b.on_block), "offset_x_mm": float(b.offset_x_mm),
-                    "offset_y_mm": float(b.offset_y_mm)} for i, b in enumerate(pkg.blocks)],
+                    "offset_y_mm": float(b.offset_y_mm), "overmold": bool(b.overmold)}
+                   for i, b in enumerate(pkg.blocks)],
         **_specimen_row(pkg),
         "combos": list(combos)}
 
@@ -257,17 +258,18 @@ PACKAGE_GET = ToolSpec(
     input_schema=object_schema({"package_id": id_prop("PKG ID(안 주면 PKG 목록)")}),
     hints=_hints(NOT_FOUND=("project_overview",)),
     description=(
-        "화면: 2. 모델(시편 설계). PKG(패키지 시편)와 테이프·압축 시편의 형상을 읽는다. package_id를 안 주면 목록(최대 20): "
+        "화면: 2. 모델(시편 설계). PKG와 테이프·압축 시편의 형상을 읽는다. package_id를 안 주면 목록(최대 20): "
         "package_id, kind(layered|imported|tape|compression), length_mm·width_mm·height_mm, layers_n·blocks_n, materials, "
-        "combos[{kind, method_id, state}](시험 모델 확정 상태: confirmed 확정|reconfirm 다시 확정 필요|unconfirmed "
-        "미확정). 주면 그 PKG의 layers[{index, name, thickness_mm, material, material_model, block}]·blocks[{index, name, "
-        "length_mm, width_mm, on_block, offset_x_mm, offset_y_mm}]까지 준다. 테이프 시편(kind=tape)이면 tape{kind(dcb|enf), "
-        "length_mm, width_mm, arm_thickness_mm(판 한 장), tape_thickness_mm, crack_length_mm(초기 균열), arm_material, "
-        "tape_material}이나, 듀폰 프레임이면 frame{tape_a_mm·tape_b_mm(테이프 테두리의 바깥 가로·세로), tape_width_mm(테이프 폭), "
+        "combos[{kind, method_id, state}](시험 모델 확정 상태: confirmed|reconfirm 다시 확정 필요|unconfirmed). "
+        "주면 그 PKG의 layers[{index, name, thickness_mm, material, material_model, block}]·blocks[{index, name, "
+        "length_mm, width_mm, on_block, offset_x_mm, offset_y_mm, overmold(다이를 감싸는 몰딩, 두께는 놓이는 면부터)}]까지 "
+        "준다. 테이프 시편(kind=tape)이면 tape{kind(dcb|enf), "
+        "length_mm, width_mm, arm_thickness_mm(판 한 장), tape_thickness_mm, crack_length_mm, arm_material, "
+        "tape_material}이나, 듀폰 프레임이면 frame{tape_a_mm·tape_b_mm(테두리 바깥 가로·세로), tape_width_mm(폭), "
         "tape_thickness_mm, panel_a_mm·panel_b_mm·panel_thickness_mm(창판), panel_shift_b_mm(창판 벗어남, 고속 전단용), "
         "panel_material, tape_material}도 준다(지그 판·구멍은 method_get kind tape_impact·tape_shear). 압축 시편이면 "
-        "compression{shape(cylinder|box|frustum), 치수(_mm), material}도 준다. 칸은 이 index나 "
-        "tape·frame·compression 칸으로 package_patch가 고친다. "
+        "compression{shape(cylinder|box|frustum), 치수(_mm), material}도 준다. 고치기는 package_patch(이 index나 "
+        "tape·frame·compression 칸). "
         "길이 mm. 읽기만 한다."))
 
 

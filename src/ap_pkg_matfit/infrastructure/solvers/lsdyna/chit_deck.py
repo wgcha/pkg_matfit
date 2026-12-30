@@ -34,7 +34,7 @@ from ap_pkg_matfit.domain.chit_mesh import (
 )
 from ap_pkg_matfit.domain.chit_spec import ElasticSpec, RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import is_imported
+from ap_pkg_matfit.domain.geometry import is_imported, mold_indices
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
 from ap_pkg_matfit.domain.mesh import MeshResult, PartInfo
 from ap_pkg_matfit.domain.package_import import package_source_rel
@@ -201,9 +201,11 @@ def _sensor_section(recipe: RigRecipe) -> list[str]:
 
 def _block_tied(lay: "_Parts", recipe: RigRecipe, cid0: int) -> list[str]:
     """다단 블록 TIED(계약 stage16b §4): 블록 인덱스 순으로 slave·master `*SET_SEGMENT`와
-    `*CONTACT_TIED_SURFACE_TO_SURFACE_ID`(제목 matfit_block_<name>, sstyp = mstyp = 0, 마찰 0). cid = cid0 + (k − 1)."""
+    `*CONTACT_TIED_SURFACE_TO_SURFACE_ID`(제목 matfit_block_<name>, sstyp = mstyp = 0, 마찰 0). cid = cid0부터 차례로.
+    몰딩 안 블록은 몰딩과 절점을 공유하므로 카드가 없다(밑면은 몰딩의 slave 면에 들어 있다, 계약 stage34 §3)."""
     L: list[str] = []
-    for k, blk in enumerate(recipe.package.blocks[1:]):
+    inside = mold_indices(recipe.package)
+    for k, blk in enumerate(b for b, m in zip(recipe.package.blocks[1:], inside[1:]) if m < 0):
         ids = []
         for role in ("slave", "master"):
             s = lay.sets.get(f"tied_{blk.name}_{role}")

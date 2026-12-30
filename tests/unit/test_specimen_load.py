@@ -7,6 +7,8 @@ import io
 
 import numpy as np
 import pytest
+from chit_block_helpers import deep, mid_map, standin_bundle
+from test_overmold import om
 
 from ap_pkg_matfit.application.specimen_loads import CSV_HEADER, drawn, specimen_load_csv
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
@@ -105,6 +107,16 @@ def test_chit_reads_the_tip_and_groove_contacts_of_the_deck(name):
     assert got == {SPECIMEN: ids["matfit_tip_target"], **groove} and bool(groove) == name.startswith("compression_rear")
     assert {(c.component, c.sign) for c in plan.contacts} == {("x", -1.0)}              # 충격 방향 -x로 미는 힘이 +
     assert ("보드 뒷면" in plan.note) == ("rear" in name) and ("받침판" in plan.note) == bool(groove)
+
+
+@pytest.mark.parametrize("make", [deep, om], ids=["blocks", "overmold"])
+@pytest.mark.parametrize("side", ["front", "rear"])
+def test_chit_contacts_of_block_and_overmold_packages(make, side):
+    """블록 안 비접합 경계와 블록·몰딩 TIED가 있어도 덱에 적힌 팁·홈 접촉의 번호를 읽는다(단계 16b·34)."""
+    b = standin_bundle(make(), "compression", side)
+    ids = titles(chit_deck.model_text(b.recipe, b.mesh, mid_map(b.recipe.ids.mid)))
+    want = {SPECIMEN: ids["matfit_tip_target"]} | ({BACKING: ids["matfit_package_groove"]} if side == "rear" else {})
+    assert {c.key: c.contact_id for c in load_plan("rig", b.recipe).contacts} == want
 
 
 @pytest.mark.parametrize(("link", "cases"), [("tape_impact", dupont_cases), ("tape_shear", shear_cases)])
