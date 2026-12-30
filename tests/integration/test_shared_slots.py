@@ -13,7 +13,7 @@ import pytest
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.ports import JobState, JobStatus
 from ap_pkg_matfit.application.run_service import RunRequest
-from ap_pkg_matfit.bootstrap import _run_slots_reader, user_settings_dir
+from ap_pkg_matfit.bootstrap import _run_slots_reader, local_data_dir
 from ap_pkg_matfit.infrastructure.execution.job_slots import SLOTS_DB_NAME, SqliteJobSlots
 from ap_pkg_matfit.infrastructure.execution.local_worker import LocalRunHelpers
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
@@ -117,7 +117,7 @@ def test_verify_then_optimization_run_together_within_two_slots(template, tmp_pa
     helper_submit = [i for i, (k, t, _) in enumerate(trace.log) if k == "submit" and t.startswith("helper")]
     assert helper_submit and main_done and helper_submit[0] < main_done[-1], trace.log
     assert trace.peak <= 2                                               # PC 전체 자리 2개를 넘지 않았다
-    assert SqliteJobSlots(user_settings_dir() / SLOTS_DB_NAME).in_use("mock_test") == []
+    assert SqliteJobSlots(local_data_dir() / SLOTS_DB_NAME).in_use("mock_test") == []
 
 
 def test_one_slot_keeps_runs_in_order(template, tmp_path, monkeypatch):

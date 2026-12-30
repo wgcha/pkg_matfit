@@ -54,7 +54,7 @@ from ap_pkg_matfit.application.virtual_test_service import VirtualTestService
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
-from ap_pkg_matfit.infrastructure.execution.frozen_app import is_frozen, update_waiting  # noqa: F401 - cli가 쓴다
+from ap_pkg_matfit.infrastructure.execution.frozen_app import is_frozen, local_data_dir, update_waiting  # noqa: F401 - cli가 쓴다
 from ap_pkg_matfit.infrastructure.execution.job_slots import SLOTS_DB_NAME, SqliteJobSlots
 from ap_pkg_matfit.infrastructure.execution.local_worker import LocalRunHelpers, LocalWorkerLauncher
 from ap_pkg_matfit.infrastructure.files.agent_settings import (
@@ -361,8 +361,9 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                 if e.code != ErrorCode.INVALID_STATE:
                     raise
 
-    # PC 전체의 동시 해석 자리(단계 37): 같은 솔버 실행 설정을 쓰는 실행·프로젝트가 '최대 동시 작업 수'를 나눠 쓴다
-    slots = SqliteJobSlots(user_settings_dir() / SLOTS_DB_NAME)
+    # PC 전체의 동시 해석 자리(단계 37): 같은 솔버 실행 설정을 쓰는 실행·프로젝트가 '최대 동시 작업 수'를 나눠 쓴다.
+    # 로컬 데이터 폴더(%LOCALAPPDATA%): 로밍·네트워크로 옮겨질 수 있는 사용자 설정 폴더에 SQLite를 두지 않는다
+    slots = SqliteJobSlots(local_data_dir() / SLOTS_DB_NAME)
     executor = RunExecutor(registry, files, store, catalog, clock, sleep, slots=slots)
     # 보조 실행 프로세스(단계 37): 실행 하나를 도는 동안 다음 대기 실행(예: 가상검증 뒤 최적화)을 함께 돌린다
     helpers = LocalRunHelpers(root, profile) if ov.launch_worker else None

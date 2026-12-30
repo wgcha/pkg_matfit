@@ -40,6 +40,8 @@ def _isolated_machine_profile(tmp_path, monkeypatch):
     # 사용자 설정 폴더(설정·재료 카탈로그·피팅 이력 history.jsonl)도 같은 임시 폴더로: 개발 환경에
     # AP_PKG_MATFIT_SETTINGS가 있어도 실제 폴더에 쓰지 않는다(값은 APPDATA 기본 위치와 같다)
     monkeypatch.setenv("AP_PKG_MATFIT_SETTINGS", str(tmp_path / "_appdata" / "ap_pkg_matfit" / "settings.json"))
+    # 로컬 데이터 폴더(PC 전체 동시 해석 자리 job_slots.sqlite3 등, 단계 37)도 시험마다 따로: 병렬 시험이 자리를 나눠 쓰지 않게
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "_localappdata"))
 
 
 @pytest.fixture

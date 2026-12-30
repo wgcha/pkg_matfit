@@ -9,9 +9,9 @@
 
 ## 2. 규칙
 
-1. **공유 자리(JobSlots)**: 잡 하나 = 자리 하나. 키 = 솔버 실행 설정 ID(`ExecutionProfile.profile_id`), 한도 = 그 실행의 `max_parallel_jobs`(제출 때 고정한 값). 같은 PC(사용자 설정 폴더)의 모든 실행·프로젝트·가상검증·설계안 비교가 함께 센다. 한도는 자리를 잡는 쪽의 값으로 판단한다(키의 자리 수 < 내 한도면 잡음).
+1. **공유 자리(JobSlots)**: 잡 하나 = 자리 하나. 키 = 솔버 실행 설정 ID(`ExecutionProfile.profile_id`), 한도 = 그 실행의 `max_parallel_jobs`(제출 때 고정한 값). 같은 PC(같은 Windows 사용자)의 모든 실행·프로젝트·가상검증·설계안 비교가 함께 센다. 한도는 자리를 잡는 쪽의 값으로 판단한다(키의 자리 수 < 내 한도면 잡음).
 2. **평가 실행기**: 제출 직전에 자리를 잡는다. 못 잡으면 제출하지 않고 조회 간격(`poll_interval_s`)만큼 기다린다. 잡이 끝나거나(성공·실패·취소) 덱 생성·제출이 실패하면 놓는다. `run()`이 예외로 끝나도 쥔 자리를 모두 놓는다. 재시작 때 이미 도는 잡을 다시 붙잡으면(`_adopt`) 한도와 관계없이 센다(`force`).
-3. **자리 기록**: `<사용자 설정 폴더>/job_slots.sqlite3`, 표 `slots(holder PK, key, host, pid, expires)`. holder = 실행기마다 다른 접두어 + 잡 id. 잡을 때 만료된 행과 이 PC에서 끝난 프로세스의 행을 지운다. 만료 = `max(2 × lease_s, 300 s)`, 실행기 반복마다 연장(지워졌으면 다시 넣음). 기록을 열 수 없으면 막지 않고 허락한다(실행마다 세던 예전 동작).
+3. **자리 기록**: 로컬 데이터 폴더 `%LOCALAPPDATA%\ap_pkg_matfit\job_slots.sqlite3`(Linux `~/ap_pkg_matfit/`, 지워도 됨 — 사용자 설정 폴더는 로밍·네트워크 폴더일 수 있어 SQLite를 두지 않고, 에이전트가 사용자 설정 폴더에서 바꾸는 것은 `agent/`·`settings.json`뿐이라는 규칙도 지킨다), 표 `slots(holder PK, key, host, pid, expires)`. holder = 실행기마다 다른 접두어 + 잡 id. 잡을 때 만료된 행과 이 PC에서 끝난 프로세스의 행을 지운다. 만료 = `max(2 × lease_s, 300 s)`, 실행기 반복마다 연장(지워졌으면 다시 넣음). 기록을 열 수 없으면 막지 않고 허락한다(실행마다 세던 예전 동작).
 4. **보조 실행 프로세스**: 프로젝트 worker가 실행 하나를 도는 동안 대기 실행이 있고, 그 실행의 솔버 실행 설정으로 도는 실행 수(lease가 살아 있는 RUNNING·WAITING_LICENSE)가 그 설정의 `max_parallel_jobs`보다 적으면 `worker --project P --once`를 띄운다. 보조 프로세스는 등록부에 오르지 않고(프로젝트 worker는 여전히 하나) 대기 실행 하나를 `claim_next`로 가져가 끝내고 종료한다. 로그 `.runtime/worker-helper.log`.
    - 띄운 뒤 그 실행이 아직 대기 중이면 60 s 기다린다. 끝내 못 가져가면 기다림을 두 배씩(최대 600 s) 늘려 다시 띄운다.
    - worker가 쉬는 중이면 띄우지 않는다(worker 반복이 직접 가져간다). 업데이트 대기(`STOP_FILE`)·대체됨이면 띄우지 않는다.
