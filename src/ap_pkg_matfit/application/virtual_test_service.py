@@ -28,7 +28,8 @@ from .evaluations import (
     BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context, material_rate,
 )
 from .ports import (
-    Clock, ExecutionProfile, MaterialLibrary, ProfileCatalog, ProjectFiles, ReportRenderer, SolverComponents,
+    Clock, ExecutionProfile, JobSlots, MaterialLibrary, ProfileCatalog, ProjectFiles, ReportRenderer,
+    SolverComponents,
 )
 from .project_service import ProjectManifest, dataset_meta_path, load_observation
 from .recipe_links import RECIPE_LINKS, RecipeLink, SnapshotKey, link_for, snapshot_key
@@ -135,7 +136,7 @@ class VirtualTestService:
     def __init__(self, registry: Registry, project: ProjectManifest | Callable[[], ProjectManifest],
                  library: MaterialLibrary, catalog: ProfileCatalog, files: ProjectFiles, renderer: ReportRenderer,
                  clock: Clock, sleep: Callable[[float], None], links: object | None = None,
-                 package_mesh: Callable[[PackageSpec], RigMesh] | None = None) -> None:
+                 package_mesh: Callable[[PackageSpec], RigMesh] | None = None, slots: JobSlots | None = None) -> None:
         # links: RecipeLinkService. 모델을 시험 레시피 스냅샷에서 만드는 연결(예: CHIT)의 확정 서비스로
         # 설계안별 패키지 레시피를 파생한다(단계 9). 서비스가 없으면 그런 케이스는 S9 미지원.
         self._links = links
@@ -148,6 +149,7 @@ class VirtualTestService:
         self._renderer = renderer
         self._clock = clock
         self._sleep = sleep
+        self._slots = slots                  # PC 전체의 동시 해석 자리(단계 37)
 
     def _link_service(self, link: RecipeLink) -> object | None:
         fn = getattr(self._links, "service", None)
@@ -336,7 +338,7 @@ class VirtualTestService:
         contexts: dict[str, _PackageModels] = {spec.package_id: self._package_models(spec, project, package, profile)}
         provider = self._registry.get("solver", profile.solver_ref)
         comps: SolverComponents = provider.components(profile)  # type: ignore[attr-defined]
-        runner = EvaluationRunner(comps, profile, self._files, self._clock, self._sleep, ledger=None)
+        runner = EvaluationRunner(comps, profile, self._files, self._clock, self._sleep, ledger=None, slots=self._slots)
         curves: dict[tuple[str, str], CurveSeries] = {}
         variants: list[VariantResult] = []
         for v in spec.variants:

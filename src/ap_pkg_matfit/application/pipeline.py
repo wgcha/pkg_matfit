@@ -46,7 +46,7 @@ from .knowledge_service import (
 )
 from .events import MessageCode, NewEvent, RunStatus
 from .ports import (
-    CardContext, CheckpointPointer, Claim, Clock, JobHandle, JobRecord, JobState, ProfileCatalog,
+    CardContext, CheckpointPointer, Claim, Clock, JobHandle, JobRecord, JobSlots, JobState, ProfileCatalog,
     ProjectFiles, RunStore, RunUpdate, SimulationCase, SolverComponents, _cached_mesh_fingerprint,
 )
 from .project_service import load_observation
@@ -467,13 +467,15 @@ def _metric_of(curve: CurveSeries | None, metric: str, geom) -> float | None:
 
 class RunExecutor:
     def __init__(self, registry: Registry, files: ProjectFiles, store: RunStore, catalog: ProfileCatalog,
-                 clock: Clock, sleep: Callable[[float], None]) -> None:
+                 clock: Clock, sleep: Callable[[float], None], slots: JobSlots | None = None) -> None:
+        """`slots`: PC 전체의 동시 해석 자리(단계 37) — 평가 실행기마다 넘긴다(최적화·가상검증·LS-DYNA 검증 모두)."""
         self._registry = registry
         self._files = files
         self._store = store
         self._catalog = catalog
         self._clock = clock
         self._sleep = sleep
+        self._slots = slots
 
     # ================================================================ 진입
 
@@ -611,7 +613,7 @@ class RunExecutor:
             ledger.record(jid, JobState.FAILED, 0, "", outcome=o)
             outcomes[jid] = o
         runner = EvaluationRunner(comps, plan.profile, self._files, self._clock, self._heartbeat_sleep(ctx),
-                                  ledger, should_cancel=lambda: self._cancel_requested(ctx))
+                                  ledger, should_cancel=lambda: self._cancel_requested(ctx), slots=self._slots)
         outcomes.update((o.job_id, o) for o in runner.run(requests))
         ledger.on_outcome = None
         result = verify_run.finish(self._files, plan, plan_hash, ctx.run_id, outcomes, built)
@@ -647,7 +649,7 @@ class RunExecutor:
                 f"{ctx.run_id}.{tst.stage_id}.c0001.{c.case_id}":
                     f"{cont.parent_run_id}.{tst.stage_id}.{cont.parent_candidate_id}.{c.case_id}" for c in tst.cases})
         runner = EvaluationRunner(comps, plan.profile, self._files, self._clock, self._heartbeat_sleep(ctx),
-                                  ledger, should_cancel=lambda: self._cancel_requested(ctx))
+                                  ledger, should_cancel=lambda: self._cancel_requested(ctx), slots=self._slots)
         cctx = self._card_context(plan)
         units = dict(plan.units)
         # 체크포인트의 계획 해시는 제출 때 기록한 값(옛 실행은 새 필드 없는 원본 dict 해시)
@@ -1277,7 +1279,7 @@ class RunExecutor:
         assert vp is not None
         comps = self._registry.get("solver", vp.solver_ref).components(vp)  # type: ignore[attr-defined]
         runner = EvaluationRunner(comps, vp, self._files, self._clock, self._heartbeat_sleep(ctx),
-                                  ledger, should_cancel=lambda: self._cancel_requested(ctx))
+                                  ledger, should_cancel=lambda: self._cancel_requested(ctx), slots=self._slots)
         targets: list[tuple[StagePlan, str, dict[str, BuiltModel], list[EvalRequest]]] = []
         for st in sorted(plan.stages, key=lambda s: s.index):
             res = state.results.get(st.stage_id)

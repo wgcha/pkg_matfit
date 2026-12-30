@@ -113,3 +113,67 @@ def test_cancel_stops_new_submissions(tmp_path, model):
     outs = runner.run(reqs)
     assert len(submitted) == 1
     assert [o.status for o in outs][1:] == ["cancelled", "cancelled"]
+
+
+# ---- 단계 37: PC 전체 공유 자리
+
+def _slot_runner(tmp_path, model, slots, sleeper, options=None, n=3):
+    files = LocalProjectFiles(tmp_path)
+    provider = MockSolverProvider(files, options or MockOptions(), FakeClock())
+    runner = EvaluationRunner(provider.components(PROFILE), PROFILE, files, FakeClock(), sleeper, slots=slots)
+    reqs = [EvalRequest(f"r.s.c{i:04d}.b1", model, MAT, CTX, WorkspaceRef(f"runs/r/jobs/s.c{i:04d}.b1"))
+            for i in range(1, n + 1)]
+    return runner, reqs
+
+
+def test_shared_slots_cap_jobs_with_other_runs(tmp_path, model):
+    """다른 실행이 자리 하나를 쥐고 있으면 이 실행은 한도 2 중 남은 1개로만 돈다. 끝나면 자기 자리를 모두 놓는다."""
+    from ap_pkg_matfit.infrastructure.execution.job_slots import SqliteJobSlots
+
+    slots = SqliteJobSlots(tmp_path / "slots.sqlite3")
+    assert slots.acquire(PROFILE.profile_id, 2, "other-run:job", 600)
+    peak: list[int] = []
+    runner, reqs = _slot_runner(tmp_path, model, slots, Sleeper(),
+                                MockOptions(on_submit=lambda _j: peak.append(len(slots.in_use(PROFILE.profile_id)))))
+    outs = runner.run(reqs)
+    assert all(o.status == "finished" for o in outs)
+    assert peak and max(peak) == 2                            # 다른 실행 1 + 이 실행 1
+    assert slots.in_use(PROFILE.profile_id) == ["other-run:job"]
+
+
+def test_shared_slots_wait_then_proceed_when_freed(tmp_path, model):
+    """자리가 다 차 있으면 제출하지 않고 조회 간격만큼 기다렸다 다시 본다."""
+    from ap_pkg_matfit.infrastructure.execution.job_slots import SqliteJobSlots
+
+    slots = SqliteJobSlots(tmp_path / "slots.sqlite3")
+    for h in ("o1", "o2"):
+        assert slots.acquire(PROFILE.profile_id, 2, h, 600)
+    submitted: list[str] = []
+
+    class FreeOnSleep(Sleeper):
+        def __call__(self, s):
+            super().__call__(s)
+            slots.release("o1")                              # 다른 실행의 잡 하나가 끝났다
+
+    sleeper = FreeOnSleep()
+    runner, reqs = _slot_runner(tmp_path, model, slots, sleeper, MockOptions(on_submit=submitted.append), n=2)
+    outs = runner.run(reqs)
+    assert sleeper.calls[0] == PROFILE.poll_interval_s and all(o.status == "finished" for o in outs)
+    assert len(submitted) == 2 and slots.in_use(PROFILE.profile_id) == ["o2"]
+
+
+def test_shared_slots_released_when_run_raises(tmp_path, model):
+    from ap_pkg_matfit.infrastructure.execution.job_slots import SqliteJobSlots
+
+    slots = SqliteJobSlots(tmp_path / "slots.sqlite3")
+    seen: list[str] = []
+
+    def boom(job_id):
+        seen.append(job_id)
+        if len(seen) == 2:
+            raise RuntimeError("worker crash")
+
+    runner, reqs = _slot_runner(tmp_path, model, slots, Sleeper(), MockOptions(on_submit=boom))
+    with pytest.raises(RuntimeError):
+        runner.run(reqs)
+    assert slots.in_use(PROFILE.profile_id) == []

@@ -154,6 +154,17 @@ class SqliteRunStore:  # RunStore
                         (RunStatus.RUNNING.value, gen, worker_id, now, self._lease(now), now, run_id))
             return Claim(run_id, gen)
 
+    def queue_state(self) -> tuple[str | None, tuple[str, ...]]:
+        """(다음에 claim될 대기 실행 ID 또는 None, lease가 살아 있는 실행 중 실행 ID들) — 보조 실행 프로세스를 띄울지
+        판단용(단계 37). 쓰기 없이 읽기만 한다."""
+        now = self._now()
+        con = self._connect()
+        head = con.execute("SELECT run_id FROM runs WHERE status=? ORDER BY created_order LIMIT 1",
+                           (RunStatus.QUEUED.value,)).fetchone()
+        active = con.execute("SELECT run_id FROM runs WHERE status IN (?,?) AND lease_expires_utc >= ? "
+                             "ORDER BY created_order", (*_ACTIVE, now)).fetchall()
+        return (head["run_id"] if head else None), tuple(r["run_id"] for r in active)
+
     def heartbeat(self, claim: Claim) -> None:
         now = self._now()
         with self._tx() as con:
