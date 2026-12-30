@@ -106,7 +106,7 @@ def test_the_table_reader_recommends_the_sign_and_the_end():
     y -= np.median(y) + 1.0                                         # 쉬는 동안의 하중이 조금 음수다
     data = ("Time (s),Load (N)\n" + "".join(f"{a!r},{b!r}\n" for a, b in zip(t.tolist(), y.tolist()))).encode()
     pv, plain = preview(data, None, "time", True), preview(data, None, "time")
-    assert (pv.mapping.sign_y, plain.mapping.sign_y) == (1.0, -1.0)
+    assert (pv.mapping.sign_y, plain.mapping.sign_y) == (1.0, 1.0)  # 충격 기록 정리를 하지 않는 시험(소형충격)도 부호는 같게 정한다
     assert t[pv.trim.recommended_end_index] < 6.0e-3 and plain.trim.recommended_end_index == t.size - 1
     curve, trim = build_curve(data, pv.mapping, None, "0" * 64, "r01", impact=True)
     assert trim.end_index == pv.trim.recommended_end_index == curve.x.size - 1

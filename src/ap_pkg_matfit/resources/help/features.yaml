@@ -1566,6 +1566,10 @@ tabs:
       hide_own: true
       text: 시험 파일을 고릅니다. 같은 조건의 반복 시험이면 여러 개를 한꺼번에 고르세요.
       ex: 01~10번 파일을 함께 골라 한 번에 등록
+    - id: TestDataPage.matnexus_btn
+      title: MatNexus에서 가져오기
+      text: 사내 물성 DB(MatNexus)에 올린 시험을 찾아 곡선을 받습니다. 받은 뒤에는 파일을 고른 것과 같이 미리보기와 끝점을 확인하고 등록합니다. 처음 한 번 서버 주소와 토큰을 넣습니다.
+      ex: 3점굽힘 케이스를 고르고 누르면 MatNexus의 굽힘 시험이 먼저 보입니다.
     - id: TestDataPage.example_btn
       title: 예제 데이터 넣기
       hide_own: true
@@ -2221,7 +2225,7 @@ tabs:
       title: MatNexus 재료 찾기
       text: 재료 이름·번호나 그 재료를 쓰는 제품·부품으로 찾습니다. 비워 두고 [찾기]를 누르면 최근 재료를 보입니다.
       ex: "'SAC305' 또는 'M-000012'"
-    - id: MatNexusDialog.account_btn
+    - id: [MatNexusDialog.account_btn, MatNexusCurvesDialog.account_btn]
       title: 연결 설정
       text: MatNexus 서버 주소와 토큰을 바꿉니다. 토큰이 만료됐을 때도 여기서 새 토큰을 넣습니다.
       ex: 토큰은 MatNexus의 플러그인 연결 화면에서 발급합니다(1년). 다른 해석 프로그램용으로 발급한 토큰도 됩니다.
@@ -2248,6 +2252,47 @@ tabs:
       title: 라이브러리에 등록
       text: 보고 있는 카드를 재료카드 라이브러리에 넣습니다. 창은 열려 있어 다른 카드를 이어서 고를 수 있습니다.
       ex: 단위계가 다르거나 일부만 담기는 카드는 등록할 수 없고 까닭을 보입니다.
+    - id: [MatNexusCurvesDialog.search_edit, MatNexusCurvesDialog.search_btn]
+      title: MatNexus 시험 찾기
+      text: 재료·시편 이름, 시험 번호, 올린 파일 이름으로 찾습니다. 낱말을 여러 개 넣으면 모두 든 시험만 보입니다. 비워 두고 [찾기]를 누르면 최근 시험을 보입니다.
+      ex: "'EMC' 또는 'T-000203'"
+    - id: MatNexusCurvesDialog.type_combo
+      title: 시험 종류
+      text: MatNexus의 시험 종류로 좁힙니다. 이 케이스에 쓸 하중 곡선이 있는 종류만 보입니다.
+      ex: 3점굽힘 케이스 = 굽힘시험, 압축 케이스 = 압축시험이 처음에 골라져 있습니다.
+    - id: MatNexusCurvesDialog.table
+      title: MatNexus 시험 목록
+      text: 줄을 고르면 곡선을 받아 아래에 그립니다. 같은 조건의 반복 시험은 Ctrl·Shift로 여러 줄을 고르면 한 번에 가져옵니다. MatNexus에서 사용을 보류한 시험은 흐리게 보이고 고를 수 없습니다.
+      ex: 같은 재료·같은 시험 속도의 시험 5개를 함께 고르기
+      cols:
+        시험 번호: {text: "MatNexus의 시험 번호입니다.", ex: "T-000203"}
+        재료: {text: "MatNexus의 재료 이름입니다."}
+        시편: {text: "시험한 시편의 이름입니다."}
+        시편 규격: {text: "MatNexus에 적힌 시편 규격입니다. 굽힘 시험은 3점과 4점이 한 종류이므로 여기서 가려 고르세요."}
+        시험 종류: {text: "MatNexus의 시험 종류입니다."}
+        조건: {text: "시험 온도·속도 등 MatNexus에 적힌 조건입니다. 2. 모델의 케이스별 하중에 넣은 속도와 맞는지 보세요."}
+        시험일: {text: "시험한 날짜입니다."}
+        비고: {text: "사용을 보류한 까닭, 또는 잰 곡선이 아니면 그 출처입니다.", ex: "그림에서 읽음(디지타이즈)"}
+    - id: MatNexusCurvesDialog.x_combo
+      title: 가로축 채널
+      text: 변위(또는 시간) 기록이 여러 개인 시험에서 가로축으로 쓸 것을 고릅니다. 처짐계 기록이 있으면 그것이 처음에 골라져 있습니다.
+      ex: 크로스헤드 변위에는 장비가 휜 양이 섞이므로 처짐계 기록이 있으면 그것을 쓰세요.
+    - id: MatNexusCurvesDialog.y_combo
+      title: 하중 채널
+      text: 하중 기록이 여러 개인 시험에서 쓸 것을 고릅니다.
+      ex: 충격 시험기의 하중 센서가 둘이면 시편 쪽 센서
+    - id: MatNexusCurvesDialog.reduced_check
+      title: 점을 줄인 곡선도 가져오기
+      text: MatNexus가 한 번에 내주는 점 수보다 점이 많은 시험은 곡선 모양을 지키며 줄여서 옵니다. 켜야 가져올 수 있습니다.
+      ex: 느린 굽힘 시험은 보통 줄여도 차이가 작고, 충격 시험은 최대 하중이 달라질 수 있습니다.
+    - id: MatNexusCurvesDialog.retry_btn
+      title: 다시 받기
+      text: 받지 못한 곡선을 다시 받습니다.
+      ex: 서버가 잠시 답하지 않았을 때
+    - id: MatNexusCurvesDialog.import_btn
+      title: 가져오기
+      text: 고른 시험의 곡선을 3번 탭의 미리보기로 가져옵니다. 아직 등록된 것은 아닙니다. 끝점을 확인하고 [데이터 등록]을 누르세요.
+      ex: 여러 시험을 고르면 반복 시험으로 함께 등록됩니다.
     - id: MatNexusAccountDialog.server_edit
       title: MatNexus 서버 주소
       text: 브라우저로 MatNexus를 열 때 쓰는 주소입니다. 뒤에 화면 경로가 붙어 있어도 됩니다.
@@ -2259,7 +2304,7 @@ tabs:
     - id: MatNexusAccountDialog.save_btn
       title: 저장하고 연결
       text: 서버에 물어 주소와 토큰이 맞을 때만 저장합니다.
-      ex: 연결되면 바로 재료를 찾습니다.
+      ex: 연결되면 바로 찾기를 합니다.
     - id: CardPickDialog.table
       title: 재료카드 고르기
       text: 이 재료에 쓸 카드를 고릅니다. 값을 읽은 카드는 재료 표에 값이 채워지고(최적화 결과로 등록한 카드는 정적 E·동적 E 등 승인한 값), 원본 그대로 넣는 카드는 최적화에서 고정됩니다. 예전에 원본 그대로 넣는 카드로 적용한 탄성+파단 카드는 다시 골라 [적용]하면 값을 읽은 카드로 바뀝니다.

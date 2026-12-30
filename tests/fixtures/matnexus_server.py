@@ -1,4 +1,4 @@
-"""MatNexus 흉내 서버(단계 31 시험): 플러그인용 API의 답 모양과 LS-DYNA 덱의 배치만 따라 한 합성 자료.
+"""MatNexus 흉내 서버(단계 31·32 시험): 플러그인용 API와 시험 조회 API의 답 모양, LS-DYNA 덱의 배치만 따라 한 합성 자료.
 
 값·이름·번호는 모두 지어낸 것이다. `serve()`는 127.0.0.1에 띄우고 받은 요청을 `requests`에 남긴다.
 """
@@ -118,12 +118,85 @@ def _default_cards() -> dict[tuple[str, str], Card]:
     }
 
 
+# ---------------------------------------------------------------- 시험(단계 32)
+
+def _channel(key: str, label: str, dimension: str, unit: str) -> dict:
+    return {"key": key, "label": label, "dimension": dimension, "si_unit": unit, "is_required": False, "sort_order": 0}
+
+
+FORCE = _channel("force", "하중", "force", "N")
+STROKE = _channel("displacement", "크로스헤드 변위", "length", "m")
+DEFLECTION = _channel("deflection", "처짐(처짐계)", "length", "m")
+TIME = _channel("time", "시간", "time", "s")
+SPEED = {**_channel("test_speed", "시험 속도", "velocity", "m/s"), "value_type": "number", "choices": None}
+TEMPERATURE = {**_channel("temperature", "시험 온도", "temperature", "K"), "value_type": "number", "choices": None}
+GROUP = {"key": "testing_group", "label": "시험 그룹", "dimension": None, "si_unit": None, "value_type": "text", "choices": None}
+
+
+def test_type(key: str, label: str, *channels: dict, runs: int = 1, active: bool = True) -> dict:
+    return {"key": key, "label": label, "run_count": runs, "is_active": active, "channels": list(channels),
+            "conditions": [TEMPERATURE, SPEED, GROUP]}
+
+
+test_type.__test__ = False                            # pytest 수집 대상 아님
+
+
+def _default_types() -> list[dict]:
+    return [test_type("tensile", "인장시험", _channel("stress", "응력", "stress", "Pa"), _channel("strain", "변형률", "strain", "1")),
+            test_type("flexural", "굽힘시험", FORCE, STROKE, DEFLECTION, TIME),
+            test_type("compression", "압축시험", FORCE, STROKE, runs=0),
+            test_type("drop_small", "소형 낙하", FORCE, TIME, active=False)]
+
+
+@dataclass
+class Run:
+    """시험 하나. `curves` = (키, 종류, 채널 → SI 값). 처음 것이 목록의 `channels`·`row_count`에 보인다."""
+    code: str
+    kind: str
+    curves: list[tuple[str, str, dict[str, list[float | None]]]]
+    material: str = "시험용 EMC A"
+    conditions: dict = field(default_factory=lambda: {"temperature": 298.15, "test_speed": 1e-4})
+    extra: dict = field(default_factory=dict)         # 목록·상세의 칸을 덮어쓴다(`hold_reason`, `curve_origin` 등)
+
+    def row(self, types: list[dict]) -> dict:
+        first = self.curves[0][2] if self.curves else {}
+        name = f"{self.material}__S1__P{self.code[-1]}"
+        return {"id": f"run-{self.code}", "code": self.code, "record_name": f"{name}__{self.kind}_1", "material_name": self.material,
+                "specimen_name": name, "specimen_standard": "ISO 178 (플라스틱 3점 굽힘)", "test_type_key": self.kind,
+                "test_type_label": next(t["label"] for t in types if t["key"] == self.kind), "conditions": self.conditions,
+                "tested_at": "2026-12-01T09:00:00+09:00", "hold_reason": None, "curve_origin": "measured", "curve_origin_label": "실측",
+                "channels": list(first), "row_count": len(next(iter(first.values()), [])), **self.extra}
+
+
+def bending(scale: float = 1.0, n: int = 41, deflection: bool = False) -> dict[str, list[float | None]]:
+    """하중–변위 직선에 끝에서 떨어지는 점 둘(SI)."""
+    x = [5e-5 * i for i in range(n)]
+    y = [scale * 2.0e4 * v for v in x]
+    y[-2:] = [y[-3] * 0.2, 0.0]
+    more = {"deflection": [0.9 * v for v in x]} if deflection else {}
+    return {"force": y, "displacement": x, **more, "time": [v / 1e-4 for v in x]}
+
+
+def _default_runs() -> list[Run]:
+    pulse = [0.0, 0.0, 20.0, 60.0, 80.0, 60.0, 20.0, 0.0, 0.0]
+    return [Run("T-000201", "flexural", [("raw", "measured", bending())]),
+            Run("T-000202", "flexural", [("raw", "measured", bending(1.1))]),
+            Run("T-000203", "flexural", [("raw", "measured", bending(1.2, deflection=True))], "시험용 EMC B"),
+            Run("T-000204", "flexural", [("raw", "measured", bending())], extra={"hold_reason": "지그 어긋남"}),
+            Run("T-000205", "tensile", [("raw", "measured", {"stress": [0.0, 1e6, 2e6], "strain": [0.0, 0.01, 0.02]})]),
+            Run("T-000206", "drop_small", [("raw", "measured", {"force": pulse, "time": [2e-5 * i for i in range(9)]})]),
+            Run("T-000207", "flexural", [])]
+
+
 @dataclass
 class MatNexusSite:
     """흉내 서버의 자료와 받은 요청."""
     url: str = ""
     materials: dict[str, dict] = field(default_factory=_default_materials)
     cards: dict[tuple[str, str], Card] = field(default_factory=_default_cards)
+    types: list[dict] = field(default_factory=_default_types)
+    runs: list[Run] = field(default_factory=_default_runs)
+    points_cap: int = 5000                            # `/curve`의 max_points 상한(넘게 물으면 422)
     total: int | None = None                          # 재료 수(None = 찾은 수 그대로)
     requests: list[tuple[str, str, dict, object]] = field(default_factory=list)      # (방식, 경로, 질의, 본문)
     cut: int = 0                                      # 답 본문의 끝에서 이만큼을 보내지 않고 끊는다
@@ -151,6 +224,15 @@ def _answer(site: MatNexusSite, path: str, query: dict, body: object) -> tuple[i
         return 200, json.dumps(PURPOSES).encode("utf-8"), {}
     if path == "/api/fitting/purpose-readiness":
         return 200, json.dumps([site.materials[i] for i in body["material_ids"]]).encode("utf-8"), {}  # type: ignore[index]
+    if path == "/api/test-types":
+        return 200, json.dumps([t for t in site.types if t["is_active"] or query.get("include_inactive")]).encode(), {}
+    if path == "/api/test-runs":
+        found = [r.row(site.types) for r in site.runs if r.kind == query.get("test_type_key", r.kind)]
+        found = [r for r in found if all(w in f"{r['record_name']} {r['code']}" for w in query.get("q", "").split())]
+        page = found[:int(query["limit"])]
+        return 200, json.dumps({"items": page, "total": site.total or len(found), "limit": 200, "offset": 0}).encode(), {}
+    if path.startswith("/api/test-runs/"):
+        return _run_answer(site, path.split("/")[3:], query)
     parts = path.split("/")
     if len(parts) == 6 and parts[2:4] == ["fitting", "cards"] and parts[5] == "export":
         card = site.cards.get((unquote(parts[4]), query["format"]))
@@ -161,6 +243,24 @@ def _answer(site: MatNexusSite, path: str, query: dict, body: object) -> tuple[i
         disposition = {"Content-Disposition": f'attachment; filename="{card.filename}"'} if card.filename else {}
         return 200, card.text.encode("utf-8"), disposition
     return 404, b'{"detail":"Not Found"}', {}
+
+
+def _run_answer(site: MatNexusSite, parts: list[str], query: dict) -> tuple[int, bytes, dict]:
+    run = next((r for r in site.runs if f"run-{r.code}" == unquote(parts[0])), None)
+    if run is None:
+        return _error(404, "시험을 찾을 수 없습니다")
+    if len(parts) == 1:
+        curves = [{"key": key, "label": None, "kind": kind, "row_count": len(next(iter(ch.values()))), "channels": list(ch)}
+                  for key, kind, ch in run.curves]
+        return 200, json.dumps({**run.row(site.types), "curves": curves}).encode(), {}
+    cap = int(query["max_points"])
+    if cap > site.points_cap:
+        return 422, b'{"detail":[{"msg":"Input should be less than or equal"}]}', {}
+    channels = next(ch for key, _kind, ch in run.curves if key == query["curve"])
+    points = [(x, y) for x, y in zip(channels[query["x"]], channels[query["y"]], strict=True) if x is not None and y is not None]
+    step = max(1, -(-len(points) // cap))
+    return 200, json.dumps({"x": query["x"], "y": query["y"], "row_count": len(channels["force"]), "returned": len(points[::step]),
+                            "points": points[::step]}).encode(), {}
 
 
 @contextmanager

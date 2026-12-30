@@ -1,5 +1,6 @@
 """MatNexus(사내 물성 DB)에서 재료카드 가져오기 창(단계 31, 계약 stage31-matnexus.md §4).
 
+- `MatNexusFindDialog`: 찾기 줄(검색 칸·[찾기]·[연결 설정…])과 상태 글. 시험 데이터 가져오기 창(`matnexus_curves_dialog`)과 함께 쓴다.
 - `MatNexusDialog`: 재료 찾기 → 줄을 고르면 카드를 받아 판정·본문을 보임 → [라이브러리에 등록]. 창은 닫지 않아 이어서 고를 수 있다.
 - `MatNexusAccountDialog`: 서버 주소와 토큰. 서버에서 확인된 것만 저장한다.
 
@@ -155,35 +156,92 @@ class MatNexusAccountDialog(QDialog):
         self._fit()
 
 
-class MatNexusDialog(QDialog):
-    """MatNexus 재료 찾기와 카드 등록. 등록한 항목은 `registered`(등록한 순서)."""
+class MatNexusFindDialog(QDialog):
+    """찾기 줄과 배경 호출. 이어받은 창이 `_ask`(배경에서 할 일)·`_found`(답을 보이기)를 채운다."""
 
-    def __init__(self, service: Any, owner: QWidget) -> None:
+    def __init__(self, service: Any, owner: QWidget, title: str, hint: str) -> None:
         super().__init__(owner)
         self._service = service
         self._searching = _Requests(self, owner)
         self._fetching = _Requests(self, owner)
+        self.run_dialog: Callable[[QDialog], Any] = lambda dlg: dlg.exec()
+        self.setWindowTitle(title)
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText(hint)
+        self.search_btn = QPushButton("찾기")
+        self.account_btn = QPushButton("연결 설정…")
+        self.status = _server_text()
+        self.find_row = QHBoxLayout()
+        self.find_row.addWidget(self.search_edit, 1)
+        self.find_row.addWidget(self.search_btn)
+        self.find_row.addSpacing(16)
+        self.find_row.addWidget(self.account_btn)
+        # Enter는 찾기에만: 다른 단추가 기본 단추로 눌리지 않게 한다
+        for b in (self.search_btn, self.account_btn):
+            b.setAutoDefault(False)
+        self.search_btn.clicked.connect(self.search)
+        self.search_edit.returnPressed.connect(self.search)
+        self.account_btn.clicked.connect(self.open_account)
+        self.finished.connect(lambda _r: (self._searching.drop(), self._fetching.drop()))
+
+    def _ask(self) -> Callable[[], object]:
+        raise NotImplementedError
+
+    def _found(self, result: Any) -> None:
+        raise NotImplementedError
+
+    def open_account(self) -> bool:
+        dlg = MatNexusAccountDialog(self._service, self.parent(), self)
+        if self.run_dialog(dlg) != QDialog.Accepted:
+            return False
+        self._connected()
+        self.search()
+        return True
+
+    def _connected(self) -> None:
+        """연결을 바꾼 뒤, 다시 찾기 전."""
+
+    def search(self) -> None:
+        """찾는다. 연결 정보가 없으면 먼저 [연결 설정]을 연다(저장하면 이어서 찾는다)."""
+        if not self._service.account().ready:
+            self.open_account()
+            return
+        self.search_btn.setEnabled(False)
+        _say(self.status, "MatNexus에서 찾는 중…")
+        self._searching.start(self._ask(), self._search_done, self._search_failed)
+
+    def _search_done(self, result: Any) -> None:
+        self.search_btn.setEnabled(True)
+        self._found(result)
+
+    def _search_failed(self, e: BaseException) -> None:
+        self.search_btn.setEnabled(True)
+        _say(self.status, _error_text(e), "danger")
+
+
+def _server_text() -> QLabel:
+    """재료 이름 등 서버 글을 보이는 이름표: 서식(HTML)으로 읽지 않는다."""
+    lab = QLabel("")
+    lab.setWordWrap(True)
+    lab.setTextFormat(Qt.PlainText)
+    return lab
+
+
+class MatNexusDialog(MatNexusFindDialog):
+    """MatNexus 재료 찾기와 카드 등록. 등록한 항목은 `registered`(등록한 순서)."""
+
+    def __init__(self, service: Any, owner: QWidget) -> None:
+        super().__init__(service, owner, "MatNexus에서 재료카드 가져오기", "재료 이름·번호, 적용 제품·부품")
         self.rows: tuple[Any, ...] = ()
         self.card: Any = None
         self.registered: list[Any] = []
-        self.run_dialog: Callable[[QDialog], Any] = lambda dlg: dlg.exec()
-        self.setWindowTitle("MatNexus에서 재료카드 가져오기")
         self.resize(1120, 640)
 
-        self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("재료 이름·번호, 적용 제품·부품")
-        self.search_btn = QPushButton("찾기")
-        self.account_btn = QPushButton("연결 설정…")
-        self.status = QLabel("")
-        self.status.setWordWrap(True)
         self.table = CappedTable(COLUMNS, EMPTY_TEXT, {0: 110, 1: 230, 2: 190, 3: 300, 4: 110})
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setMinimumHeight(150)
         self.chip = chip_label()
-        self.verdict = QLabel("")
-        self.verdict.setWordWrap(True)
-        for lab in (self.status, self.verdict):          # 재료 이름 등 서버 글이 서식으로 읽히지 않게
-            lab.setTextFormat(Qt.PlainText)
+        self.verdict = _server_text()
         self.name_edit = QLineEdit()
         self.body = QPlainTextEdit()
         self.body.setReadOnly(True)
@@ -191,20 +249,14 @@ class MatNexusDialog(QDialog):
         theme.style_code(self.body)
         self.close_btn = QPushButton("닫기")
         self.register_btn = QPushButton("라이브러리에 등록")
-        # Enter는 찾기에만: 다른 단추가 기본 단추로 눌리지 않게 한다
-        for b in (self.search_btn, self.account_btn, self.close_btn, self.register_btn):
+        for b in (self.close_btn, self.register_btn):
             b.setAutoDefault(False)
         theme.set_role("primary", self.register_btn)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(8)
-        top = QHBoxLayout()
-        top.addWidget(self.search_edit, 1)
-        top.addWidget(self.search_btn)
-        top.addSpacing(16)
-        top.addWidget(self.account_btn)
-        lay.addLayout(top)
+        lay.addLayout(self.find_row)
         lay.addWidget(self.status)
         lower = QWidget()
         ll = QVBoxLayout(lower)
@@ -228,44 +280,21 @@ class MatNexusDialog(QDialog):
         bottom.addWidget(self.register_btn)
         lay.addLayout(bottom)
 
-        self.search_btn.clicked.connect(self.search)
-        self.search_edit.returnPressed.connect(self.search)
-        self.account_btn.clicked.connect(self.open_account)
         self.table.itemSelectionChanged.connect(self._pick)
         self.register_btn.clicked.connect(self.register)
         self.close_btn.clicked.connect(self.accept)
-        self.finished.connect(lambda _r: (self._searching.drop(), self._fetching.drop()))
         self._show_card(None, PICK_TEXT)
 
-    # ---- 연결
-    def open_account(self) -> bool:
-        dlg = MatNexusAccountDialog(self._service, self.parent(), self)
-        if self.run_dialog(dlg) != QDialog.Accepted:
-            return False
-        self.search()
-        return True
-
     # ---- 찾기
-    def search(self) -> None:
-        """찾는다. 연결 정보가 없으면 먼저 [연결 설정]을 연다(저장하면 이어서 찾는다)."""
-        if not self._service.account().ready:
-            self.open_account()
-            return
+    def _ask(self) -> Callable[[], object]:
         text = self.search_edit.text()
-        self.search_btn.setEnabled(False)
-        _say(self.status, "MatNexus에서 찾는 중…")
-        self._searching.start(lambda: self._service.search(text), self._found, self._search_failed)
+        return lambda: self._service.search(text)
 
     def _found(self, result: Any) -> None:
-        self.search_btn.setEnabled(True)
         cards = sum(1 for r in result.rows if r.ready)
         text = f"받을 수 있는 카드 {cards}개" if result.rows else NOTHING_TEXT
         _say(self.status, f"{text}. {MORE_TEXT}" if result.more else text)
         self._fill(result.rows)
-
-    def _search_failed(self, e: BaseException) -> None:
-        self.search_btn.setEnabled(True)
-        _say(self.status, _error_text(e), "danger")
 
     def _fill(self, rows: tuple[Any, ...]) -> None:
         self.table.blockSignals(True)
