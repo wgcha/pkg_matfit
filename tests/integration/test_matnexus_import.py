@@ -67,6 +67,7 @@ def _refusal(call) -> MatfitError:
     ("http://matnexus.example:8000", "http://matnexus.example:8000"),
     (" HTTPS://MatNexus.Example/?x=1#y ", "https://matnexus.example"),
     ("http://matnexus.example/api/", "http://matnexus.example"),
+    ("http://api", "http://api"),                                   # 호스트 이름이 api
     ("http://portal.example/Matnexus/api", "http://portal.example/Matnexus"),      # 프록시 하위 경로는 둔다
     ("http://127.0.0.1:8000/", "http://127.0.0.1:8000"),
     ("http://[::1]:8000/", "http://[::1]:8000"),

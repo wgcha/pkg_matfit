@@ -79,7 +79,7 @@ class UrllibMatNexusTransport:  # MatNexusTransport
             if not part:
                 break
             out += part
-            if time.monotonic() > until:
+            if time.monotonic() >= until:          # Windows 시계는 약 16 ms마다 바뀐다
                 raise TimeoutError
         return bytes(out)
 
