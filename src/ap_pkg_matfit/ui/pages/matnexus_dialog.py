@@ -15,6 +15,7 @@ from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                                QPlainTextEdit, QPushButton, QSplitter, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.application.matnexus_service import TOKEN_PLACE
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._tasks import start_task
 
@@ -98,9 +99,9 @@ class MatNexusAccountDialog(QDialog):
         self.token_edit = QLineEdit()
         self.token_edit.setEchoMode(QLineEdit.Password)
         self.token_edit.setPlaceholderText("저장된 토큰 사용(바꿀 때만 넣기)" if saved.token else "MatNexus에서 발급한 토큰")
-        note = QLabel("토큰은 한 사람에 하나면 됩니다. 다른 프로그램용으로 발급한 MatNexus 토큰을 넣어도 되고, 없으면 MatNexus 웹의 "
-                      "[Abaqus 연결] 같은 플러그인 연결 화면에서 발급합니다(읽기 전용, 1년). 주소와 토큰은 이 PC의 MatNexus 공통 "
-                      "파일에만 저장하고, 이 파일을 읽는 MatNexus 플러그인도 함께 씁니다.")
+        note = QLabel(f"토큰은 한 사람에 하나면 됩니다. 다른 프로그램용으로 발급한 MatNexus 토큰을 넣어도 되고, 없으면 {TOKEN_PLACE}에서 "
+                      "발급합니다(읽기 전용, 1년). 주소와 토큰은 이 PC의 MatNexus 공통 파일에만 저장하고, 이 파일을 읽는 MatNexus "
+                      "플러그인도 함께 씁니다.")
         note.setWordWrap(True)
         theme.muted(note)
         self.message = QLabel("")
