@@ -53,7 +53,7 @@ class MatNexusCurvesDialog(MatNexusFindDialog):
         self.type_combo = QComboBox()
         self.type_combo.addItem(ALL_TYPES, None)                # 처음 찾기 전: 케이스의 시험에 맞는 종류를 서비스가 고른다
         self.find_row.insertWidget(1, self.type_combo)
-        self.table = CappedTable(COLUMNS, EMPTY_TEXT, {0: 100, 1: 160, 2: 170, 3: 140, 4: 100, 5: 230, 6: 104})
+        self.table = CappedTable(COLUMNS, EMPTY_TEXT, {0: 100, 1: 150, 2: 150, 3: 205, 4: 86, 5: 205, 6: 104})
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setMinimumHeight(150)
         self.verdict = _server_text()

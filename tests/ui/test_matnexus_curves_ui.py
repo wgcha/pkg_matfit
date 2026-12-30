@@ -78,7 +78,7 @@ def test_first_use_connects_picks_repeats_and_registers(page, site, pump):
         assert pump(lambda: not dlg._searching.busy)
         assert dlg.type_combo.currentText() == "굽힘시험" and [dlg.type_combo.itemText(i) for i in range(2)] == ["모든 시험 종류", "굽힘시험"]
         assert dlg.status.text() == "시험 4건 (하중–변위 기록이 없는 1건은 뺌)."
-        assert dlg.table.item(0, 3).text() == "시험용 3점 규격" and dlg.table.item(0, 5).text() == "시험 온도 25 °C, 시험 속도 0.1 mm/s"
+        assert dlg.table.item(0, 3).text() == "ISO 178 (플라스틱 3점 굽힘)" and dlg.table.item(0, 5).text() == "시험 온도 25 °C, 시험 속도 0.1 mm/s"
         _pick(dlg, pump, "T-000202", "T-000201")
         assert dlg.verdict.text() == "받았습니다 — T-000201: 점 41개, T-000202: 점 41개" and dlg.import_btn.text() == "2개 가져오기"
         assert not dlg.x_combo.isVisible() and not dlg.reduced_check.isVisible()
