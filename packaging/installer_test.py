@@ -1,6 +1,8 @@
 """설치 파일 실기 시험(Windows 전용, GitHub Actions가 부른다): 설치 → 실행 → 업데이트 → 되돌리기 → 제거.
 
-    python packaging/installer_test.py --old Setup_0.2.0.exe --new Setup_99.0.0.exe --new-version 99.0.0 --shots DIR
+    python packaging/installer_test.py --old Setup_0.3.0.exe --new Setup_99.0.0.exe --new-version 99.0.0 --shots DIR
+
+`--old-version`: 앞서 나눠 준 설치 파일에서 올려 볼 때 그 버전(기본은 이 소스의 버전).
 
 프로젝트는 이 저장소의 시험 픽스처로 만들고, 조작은 모두 **설치된 exe**로 한다. 실제 사용자 폴더(%APPDATA%·%LOCALAPPDATA%)를
 쓰므로 개인 PC에서 돌리지 않는다(CI가 아니면 멈춘다).
@@ -186,10 +188,12 @@ def import_data(project: Path, value: int, expect: int = 0) -> str:
 
 
 def main() -> int:
-    from ap_pkg_matfit import __version__ as OLD
+    from ap_pkg_matfit import __version__
+    from ap_pkg_matfit.infrastructure.files.version_guard import PROJECT_STAMP
     from tests.fixtures.make_project import make_project
 
     a = ARGS
+    OLD = a.old_version or __version__
     work = Path(os.environ["RUNNER_TEMP"]) / "시험 폴더"           # 한글·빈칸이 있는 경로
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
@@ -208,6 +212,8 @@ def main() -> int:
     step("2. mock 실행(설치된 worker)")
     fx = make_project(work / "proj", budgets=(8, 6))
     proj = Path(fx.root)
+    # 픽스처는 이 소스의 버전을 적는다. 이전 버전에서 만든 프로젝트로 맞춘다(아니면 첫 저장부터 버전이 바뀐 것으로 보고 백업한다)
+    (proj / PROJECT_STAMP).write_text(json.dumps({"last": OLD, "newest": OLD}), encoding="utf-8")
     finish(proj, submit(proj, fx.recipe_path, "mock_test"), "succeeded")
     gen, pid, _ = worker_row(proj)
     finish(proj, submit(proj, fx.recipe_path, "mock_test"), "succeeded")
@@ -336,6 +342,7 @@ if __name__ == "__main__":
         raise SystemExit("CI의 Windows에서만 돌린다(실제 사용자 폴더에 설치·제거한다)")
     parser = argparse.ArgumentParser()
     parser.add_argument("--old", type=Path, required=True)
+    parser.add_argument("--old-version", default="")
     parser.add_argument("--new", type=Path, required=True)
     parser.add_argument("--new-version", required=True)
     parser.add_argument("--shots", type=Path, required=True)

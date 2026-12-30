@@ -341,6 +341,7 @@ def test_static_then_impact_pass_lock_and_publish(flow_a):
 def test_quasi_static_plan_hash_is_unchanged(tmp_path, monkeypatch):
     """C1 프로젝트(세 모양 준정적, 직육면체 위 평판 질량)의 계획 해시: 충격 압축을 더한 뒤에도 같다."""
     _isolated(monkeypatch, tmp_path)
+    monkeypatch.setattr("ap_pkg_matfit.application.recipe_compiler.APP_BUILD", "0.2.0")   # 해시를 잰 때의 버전
     fx, app = make_compression_project(tmp_path, datasets=False)
     for cid, (package_id, end_mm) in CASES.items():
         add_measured_dataset(app, cid, end_mm, package_id)

@@ -138,6 +138,7 @@ def compile_error(e, stages: str) -> MatfitError:  # noqa: ANN001
                     reason="메쉬 좌표(cos·sin)·합성 곡선의 부동소수 끝자리가 Windows numpy에서 달라 계획 해시가 다름")
 def test_c1b_plan_hashes_are_unchanged(c1b, tmp_path, monkeypatch):
     _isolated(monkeypatch, tmp_path)
+    monkeypatch.setattr("ap_pkg_matfit.application.recipe_compiler.APP_BUILD", "0.2.0")   # 해시를 잰 때의 버전
     e = _open(c1b)
     for stages, want in ((FLOW_A, FLOW_A_HASH), (FLOW_B, FLOW_B_HASH)):
         plan, _profile, _w = e.runs.compile_plan(write_recipe(e.root, stages))
