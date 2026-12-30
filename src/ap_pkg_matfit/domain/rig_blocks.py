@@ -121,8 +121,10 @@ def _box_block(ns: np.ndarray, as_: np.ndarray, bs: np.ndarray,
 
 # ---------------------------------------------------------------- 팁
 
-def _disk(r: float, q: int, m: int, core_fraction: float) -> tuple[np.ndarray, np.ndarray, int]:
+def _disk(r: float, q: int, m: int, core_fraction: float, rings_at: Sequence[float] | None = None
+          ) -> tuple[np.ndarray, np.ndarray, int]:
     """원형 단면 butterfly(O-grid): 중심 정사각형(반대각 = core_fraction·r, q×q) + 링 4개(q×m).
+    rings_at = 고리 m개의 자리(0 = 정사각형 둘레, 1 = 원), None이면 같은 간격.
     반환 (점 (K,2) 국소 a·b, 사각형 (F,4) 반시계, 중심 점 인덱스)."""
     s = core_fraction * r / math.sqrt(2.0)
     t = np.linspace(-s, s, q + 1)
@@ -144,7 +146,7 @@ def _disk(r: float, q: int, m: int, core_fraction: float) -> tuple[np.ndarray, n
     circ = r * np.stack([np.cos(theta), np.sin(theta)], axis=1)
     circ[np.abs(circ) < 1e-12 * r] = 0.0
     sq = core[perim]
-    rings = [sq + (circ - sq) * (k / m) for k in range(1, m + 1)]
+    rings = [sq + (circ - sq) * f for f in (rings_at or [k / m for k in range(1, m + 1)])]
     rings[-1] = circ
     pts = np.concatenate([core] + rings)
     n_core = len(core)

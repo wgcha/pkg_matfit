@@ -12,6 +12,7 @@ from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
 from ap_pkg_matfit.domain.labels import DIRECT_CONTACT_KO, DIRECT_NAME
+from ap_pkg_matfit.ui.chit_model import PIN, tip_shape
 from ap_pkg_matfit.ui.variable_diagram import ACCENT, COL, FAINT, INK, VariableDiagram
 
 __all__ = ["ACCENT", "COL", "DESCRIPTIONS", "FAINT", "INK", "ChitDiagram", "describe"]
@@ -33,8 +34,11 @@ DESCRIPTIONS: Mapping[str, str] = {
                               "0 = 닿은 채 시작.",
     "pcb.thickness_mm": "PCB의 n 방향 두께.", "pcb.size_a_mm": "PCB의 a 방향 크기.",
     "pcb.size_b_mm": "PCB의 b 방향 크기.",
-    "tip.diameter_mm": "팁 원기둥 지름.", "tip.length_mm": "팁 앞 꼭짓점에서 뒷면까지 n 방향 길이.",
-    "tip.cap_radius_mm": "팁 앞면 구면 곡률 반경 R(0 = 평팁).",
+    "tip.diameter_mm": "팁 원기둥 지름(돌출 핀형이면 몸통 지름).",
+    "tip.length_mm": "팁 앞 꼭짓점에서 뒷면까지 n 방향 길이(돌출 핀형이면 돌출 길이를 포함).",
+    "tip.pin_diameter_mm": "몸통 충격면 가운데에 튀어나온 원기둥(핀)의 지름.",
+    "tip.pin_length_mm": "몸통 앞면에서 핀 끝 꼭짓점까지 n 방향 길이(둥근 끝을 포함).",
+    "tip.cap_radius_mm": "때리는 끝의 구면 곡률 반경 R(0 = 평팁). 돌출 핀형이면 핀 끝의 R이고, 핀 반지름과 같으면 반구.",
     "tip.initial_gap_mm": "팁 앞 꼭짓점과 대상 면(전면: 패키지 윗면, 후면: PCB) 사이 n 방향 간격.",
     # 위치 조건 탭
     "load": "하중 조건: 압축 = 받침판 위의 PCB·패키지를 팁이 누릅니다, 굽힘 = 두 지지 블록 사이의 PCB를 팁이 칩니다, "
@@ -114,6 +118,9 @@ class ChitDiagram(VariableDiagram):
     def _rear_bend(self) -> bool:
         return self.load == "bending" and self.values.get("side") == "rear"
 
+    def _pin(self) -> bool:
+        return tip_shape(self.values) == PIN
+
     def _material(self, group: str) -> bool:
         """그 부품의 재료 칸(E·ν·ρ)을 보고 있는가: 부품 테두리를 강조한다."""
         return self._is(*(f"{group}.{k}" for k in _ELASTIC))
@@ -186,6 +193,9 @@ class ChitDiagram(VariableDiagram):
         p.setPen(self._pen(self._is("tip.diameter_mm")))
         p.setBrush(QBrush(COL["tip"]))
         p.drawEllipse(tc, rad, rad)
+        if self._pin():
+            p.setPen(self._pen(self._is("tip.pin_diameter_mm")))
+            p.drawEllipse(tc, rad * 0.35, rad * 0.35)
         # 원점 표시
         p.setPen(QPen(INK, 1.6))
         p.drawLine(o + QPointF(-6, 0), o + QPointF(6, 0))
@@ -241,7 +251,7 @@ class ChitDiagram(VariableDiagram):
         if self.load == "direct":
             pw = (x1 - x0) * 0.42
             pkg_top = self._direct_side(p, x0, x1, base, u, pw)
-            self._tip_side(p, mid, x0, u, pw, pkg_top)
+            self._tip_side(p, r, mid, x0, u, pw, pkg_top)
             self._n_axis(p, r, base)
             return
         # 지그
@@ -311,7 +321,7 @@ class ChitDiagram(VariableDiagram):
             self._box(p, QRectF(mid - pw / 2, pkg_top, pw, pk), COL["pkg"])
             p.setPen(INK)
             p.drawText(QPointF(mid + pw / 2 + 6, pkg_top + pk / 2 + 4), "패키지")
-        self._tip_side(p, mid, x0, u, pw, pkg_top)
+        self._tip_side(p, r, mid, x0, u, pw, pkg_top)
         self._n_axis(p, r, base)
 
     def _direct_side(self, p: QPainter, x0: float, x1: float, base: float, u: float, pw: float) -> float:
@@ -336,23 +346,47 @@ class ChitDiagram(VariableDiagram):
         p.restore()
         return base - pk
 
-    def _tip_side(self, p: QPainter, mid: float, x0: float, u: float, pw: float, pkg_top: float) -> None:
+    def _tip_side(self, p: QPainter, r: QRectF, mid: float, x0: float, u: float, pw: float, pkg_top: float) -> None:
         """초기 간격 + 팁."""
         gap = 0.8 * u
         apex = pkg_top - gap
         tl = 3.2 * u
         tw = pw * 0.55
+        pin = self._pin()
+        half = tw * 0.17 if pin else tw / 2                       # 때리는 끝의 반폭
+        rise = 0.35 * u
+        shoulder = apex - 1.7 * u                                 # 핀형: 몸통 앞면
         path = QPainterPath()
         path.moveTo(mid - tw / 2, apex - tl)
-        path.lineTo(mid - tw / 2, apex - 0.35 * u)
-        path.quadTo(QPointF(mid, apex + 0.35 * u), QPointF(mid + tw / 2, apex - 0.35 * u))
+        if pin:
+            path.lineTo(mid - tw / 2, shoulder)
+            path.lineTo(mid - half, shoulder)
+        path.lineTo(mid - half, apex - rise)
+        path.quadTo(QPointF(mid, apex + rise), QPointF(mid + half, apex - rise))
+        if pin:
+            path.lineTo(mid + half, shoulder)
+            path.lineTo(mid + tw / 2, shoulder)
         path.lineTo(mid + tw / 2, apex - tl)
         path.closeSubpath()
         p.setPen(self._pen(self._is("tip.cap_radius_mm")))
         p.setBrush(QBrush(COL["tip"]))
         p.drawPath(path)
         p.setPen(self._pen(self._is("tip.cap_radius_mm")))
-        p.drawText(QPointF(mid - 8, apex - 0.6 * u), "R")
+        p.drawText(QPointF(mid - half - 14, apex - 1) if pin else QPointF(mid - 8, apex - 0.6 * u), "R")
+        if pin:
+            on_d, on_l = self._is("tip.pin_diameter_mm"), self._is("tip.pin_length_mm")
+            y = apex - 0.85 * u
+            self._dim(p, QPointF(mid - half, y), QPointF(mid + half, y), "", on_d)
+            self._dim(p, QPointF(mid - tw / 2 - 6, apex), QPointF(mid - tw / 2 - 6, shoulder), "", on_l)
+            p.save()                    # 굵은 글꼴이 아래 그림으로 넘어가지 않게
+            p.setPen(self._pen(on_l))
+            p.setFont(self._small_font(on_l))
+            p.drawText(QRectF(r.left(), (apex + shoulder) / 2 - 9, mid - tw / 2 - 11 - r.left(), 18),
+                       Qt.AlignRight | Qt.AlignVCenter, "돌출 길이")
+            p.setPen(QPen(ACCENT if on_d else FAINT, 1))
+            p.drawLine(QPointF(mid + half, y), QPointF(mid + tw / 2 + 13, y))
+            self._label(p, QPointF(mid + tw / 2 + 16, y + 4), "돌출 지름", on_d)
+            p.restore()
         self._dim(p, QPointF(mid - pw / 2 - 16, apex), QPointF(mid - pw / 2 - 16, pkg_top), "",
                   self._is("tip.initial_gap_mm"))
         p.setPen(self._pen(self._is("tip.initial_gap_mm")))
@@ -360,8 +394,8 @@ class ChitDiagram(VariableDiagram):
         self._dim(p, QPointF(mid + tw / 2 + 10, apex), QPointF(mid + tw / 2 + 10, apex - tl), "",
                   self._is("tip.length_mm"))
         p.setPen(self._pen(self._is("tip.length_mm")))
-        p.drawText(QPointF(mid + tw / 2 + 16, apex - tl / 2 + 4), "팁 길이")
-        self._dim(p, QPointF(mid - tw / 2, apex - tl - 8), QPointF(mid + tw / 2, apex - tl - 8), "지름",
+        p.drawText(QPointF(mid + tw / 2 + 16, apex - tl * (0.75 if pin else 0.5) + 4), "전체 길이" if pin else "팁 길이")
+        self._dim(p, QPointF(mid - tw / 2, apex - tl - 8), QPointF(mid + tw / 2, apex - tl - 8), "몸통 지름" if pin else "지름",
                   self._is("tip.diameter_mm"), QPointF(0, -10))
 
     def _n_axis(self, p: QPainter, r: QRectF, base: float) -> None:

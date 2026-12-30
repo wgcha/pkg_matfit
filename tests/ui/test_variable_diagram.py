@@ -114,6 +114,25 @@ def test_chit_diagram_shows_the_groove_offset(qapp):
     assert shot(0.0, side="front") == shot(0.05, side="front")
 
 
+@pytest.mark.parametrize("load,side", [("compression", "front"), ("compression", "rear"), ("bending", "front"), ("bending", "rear"),
+                                       ("direct", "front"), ("direct", "rear")])
+def test_chit_diagram_shows_the_pin(qapp, load, side):
+    """돌출 핀 값이 있으면 팁이 핀형으로 그려지고, 핀 칸을 누르면 그 치수선이 강조된다."""
+    def shot(pin, key=""):
+        d = ChitDiagram()
+        d.resize(640, 280)
+        d.set_mode(load, False)
+        d.set_values({"side": side, "tip.pin_diameter_mm": pin, "tip.pin_length_mm": pin * 2})
+        d.set_focus_key(key)
+        return d.grab().toImage()
+    plain, pin = shot(0.0), shot(4.0)
+    assert plain != pin
+    marked = [shot(4.0, k) for k in ("tip.pin_diameter_mm", "tip.pin_length_mm", "tip.length_mm", "tip.cap_radius_mm")]
+    assert all(a != pin for a in marked) and all(a != b for i, a in enumerate(marked) for b in marked[i + 1:])
+    d = ChitDiagram()
+    assert "튀어나온" in d.describe("tip.pin_diameter_mm") and "둥근 끝을 포함" in d.describe("tip.pin_length_mm")
+
+
 @pytest.mark.parametrize("load,groups", [("compression", ("plate", "pcb")), ("bending", ("supports", "pcb"))])
 def test_chit_diagram_explains_material_fields(qapp, load, groups):
     """지그·PCB의 E·ν·ρ 칸: 설명 줄이 있고, 누르면 그 부품이 강조돼 그림이 달라진다."""

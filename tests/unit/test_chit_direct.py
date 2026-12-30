@@ -13,6 +13,7 @@ from chit_block_helpers import assemble, deep, mesh_for, mid_map, side3, sim_cas
 from chit_q2_helpers import MOUNT_PID, fixed_parts, package
 from test_overmold import ALL as OVERMOLDS
 from test_overmold import CAP, DIE, _part_volumes, _want_volumes, full, om
+from test_tip_pin import FINE, PIN
 
 from ap_pkg_matfit.application import method_fields as mf
 from ap_pkg_matfit.application.rig_recipes import RigMethod
@@ -106,6 +107,16 @@ def test_overmolded_package_mesh(name, side):
     assert _part_volumes(mesh) == pytest.approx(_want_volumes(pkg), rel=1e-6)
     mold = next(b.name for b in pkg.blocks if b.overmold)
     assert [s.name for s in mesh.segment_sets if s.name.startswith("tied_")] == [f"tied_{mold}_slave", f"tied_{mold}_master"]
+
+
+@pytest.mark.parametrize("pkg", [package(), tower(), om(DIE)], ids=["layers", "tower", "exposed"])
+@pytest.mark.parametrize("side", SIDES)
+def test_pin_tip_starts_from_the_package(pkg, side):
+    """돌출 핀형 팁과 함께: 뒤집어 놓아도 핀 끝이 패키지 맨 위 면에서 초기 간격만큼 떨어져 시작한다."""
+    mesh, _ids, asm, spec = mesh_for(pkg, "direct", side, tip=PIN, mesh=FINE)
+    assert mesh.ok, [c for c in mesh.checks if not c.passed]
+    assert asm.tip.pin_length == PIN["pin_length_mm"]
+    assert asm.tip.apex_n == pytest.approx(package_height(pkg) + spec.tip.initial_gap_mm)
 
 
 def test_package_outside_the_impact_face_is_refused():

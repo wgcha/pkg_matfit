@@ -158,6 +158,10 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self.tip_mat_combo = QComboBox()
         for k, v in cm.TIP_MATERIALS.items():
             self.tip_mat_combo.addItem(v, k)
+        self.tip_shape_combo = QComboBox()
+        for k, v in cm.TIP_SHAPES.items():
+            self.tip_shape_combo.addItem(v, k)
+        self._shape_memory: dict[str, dict[str, float]] = {}     # 유형을 바꾸기 전 값(되돌아오면 다시 채운다)
         self.tip_mesh_label = QLabel("-")
         self.tip_mesh_label.setWordWrap(True)
         self.tip_mesh_label.setToolTip("팁 곡면(타격면)이 매끄럽도록 원주·반경 분할을 '곡면 요소'·'곡면 각도' 중 "
@@ -230,7 +234,9 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             form = QFormLayout(box)
             form.setVerticalSpacing(4)
             form.setHorizontalSpacing(5)     # 'ρ [g/cm³]' 칸이 두 열에 있어도 1280×720에서 팁 열이 더 밀려나지 않게
-            if gk == "tip":                  # 재질을 먼저 고른다(밀도 → 계산 질량)
+            if gk == "tip":                  # 형상과 재질을 먼저 고른다(보이는 칸, 밀도 → 계산 질량)
+                self._tip_form = form
+                form.addRow("형상", self.tip_shape_combo)
                 form.addRow("재질", self.tip_mat_combo)
             for f in fields:
                 sp: QDoubleSpinBox | QSpinBox
@@ -266,6 +272,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             c.addStretch(1)
         for c in (self.load_combo, self.side_combo, self.contact_combo, self.rot_combo, self.tip_mat_combo):
             c.currentIndexChanged.connect(self._form_changed)
+        self.tip_shape_combo.currentIndexChanged.connect(self._tip_shape_changed)
         self.pocket_check.toggled.connect(self._form_changed)
         holder = QWidget()
         hl = QVBoxLayout(holder)
@@ -498,6 +505,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         rid = m.rig.rig_id
         if self.rig_combo.findData(rid) >= 0 and self.rig_combo.currentData() != rid:
             self.select_rig(rid, show=self.tabs.currentIndex() == self.tab_index("rig"))
+        self._shape_memory.clear()
         self.set_values(cm.to_values(m))
         self._saved_values = self.values()
         self._form_changed()
@@ -646,7 +654,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         """폼에서 고친 칸만 지금 파일의 방법에 얹어 저장한다. 다른 곳에서 바꾼 칸이 있으면 폼도 새 값으로 다시 채운다."""
         with self._app.project_service.hold_lock():
             new, clashes = self._merge_edits(self.svc.method(method_id))
-            problems = cm.check_values(self.values()) or cm.check_values(cm.to_values(new))
+            problems = self._form_problems() or cm.check_values(cm.to_values(new))
             if problems:
                 raise MatfitError(ErrorCode.INVALID_INPUT, "입력 오류: " + " / ".join(msg for _k, msg in problems))
             self.links.save_method(KIND, self._with_rig(new))
@@ -902,6 +910,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             self.contact_combo.setCurrentIndex(max(0, self.contact_combo.findData(values.get("direct_contact", "tied"))))
             self.rot_combo.setCurrentIndex(max(0, self.rot_combo.findData(values.get("placement.rotation_deg", 0))))
             self.tip_mat_combo.setCurrentIndex(max(0, self.tip_mat_combo.findData(values.get("tip.material"))))
+            self.tip_shape_combo.setCurrentIndex(self.tip_shape_combo.findData(cm.tip_shape(self.values())))
             self.pocket_check.setChecked(bool(values.get("plate.pocket", True)))
             if "contacts.friction" in values:
                 self.friction.set_values(values["contacts.friction"], values.get("contacts.friction_dynamic"),
@@ -926,6 +935,9 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         """칸 값 변경(시험·캡처용 공개 진입점)."""
         self.spins[key].setValue(value)
 
+    def set_tip_shape(self, shape: str) -> None:
+        self.tip_shape_combo.setCurrentIndex(self.tip_shape_combo.findData(shape))
+
     def set_load(self, load_type: str, side: str | None = None) -> None:
         self.load_combo.setCurrentIndex(self.load_combo.findData(load_type))
         if side is not None:
@@ -937,8 +949,31 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         if m is None or m <= 0:
             self.tip_mass_label.setText("-")
             return
-        vol = cm.tip_volume_mm3(float(v["tip.diameter_mm"]), float(v["tip.length_mm"]), float(v["tip.cap_radius_mm"]))
-        self.tip_mass_label.setText(f"{m:.2f} g  (체적 {vol:,.0f} mm³)")
+        self.tip_mass_label.setText(f"{m:.2f} g  (체적 {cm.tip_volume_of(v):,.0f} mm³)")
+
+    def _tip_shape_changed(self, _i: int) -> None:
+        """팁 형상 유형을 바꾸면 그 유형의 칸(핀 치수·끝 R·곡면 메쉬)을 채운다: 이 레시피에서 쓰던 값이 있으면 그 값, 없으면 처음 값."""
+        if self._loading:
+            return
+        shape = str(self.tip_shape_combo.currentData())
+        old = cm.PIN if shape != cm.PIN else cm.CYLINDER
+        v = self.values()
+        first = cm.shape_values(v, shape)
+        self._shape_memory[old] = {k: float(v[k]) for k in first}
+        self._loading = True
+        try:
+            for k, x in (self._shape_memory.get(shape) or first).items():
+                self.spins[k].setValue(x)
+        finally:
+            self._loading = False
+        self._form_changed()
+
+    def _form_problems(self) -> list[tuple[str, str]]:
+        """폼 값의 문제. 핀형을 골랐는데 핀 칸이 모두 0이면 값만으로는 원통형과 같으므로 여기서 알린다."""
+        v = self.values()
+        empty = self.tip_shape_combo.currentData() == cm.PIN and cm.tip_shape(v) != cm.PIN
+        return ([(cm.PIN_KEYS[0], "돌출 핀형은 돌출 지름과 돌출 길이를 넣어야 합니다(원통형이면 형상을 바꾸세요)")] if empty
+                else []) + cm.check_values(v)
 
     def _update_visibility(self) -> None:
         """하중 조건·시험기 PCB 사용 여부에 맞춰 지그·PCB 칸을 보이거나 숨긴다. 직접 부착은 지그·PCB 칸이 없고 충격면 연결 칸이 있다."""
@@ -953,6 +988,13 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             self._forms["mesh"].setRowVisible(self.spins[key], not direct)
         for i in range(self.side_combo.count()):
             self.side_combo.setItemText(i, cm.side_label(str(load), self.side_combo.itemData(i)))
+        pin = self.tip_shape_combo.currentData() == cm.PIN
+        for k in cm.PIN_KEYS:
+            self._tip_form.setRowVisible(self.spins[k], pin)
+        for k, name in cm.PIN_LABELS.items():
+            label = self._tip_form.labelForField(self.spins[k])
+            assert isinstance(label, QLabel)
+            label.setText(name if pin else cm.FIELDS[k].label)
         self.rig_board_note.setVisible(direct or bool(rig_pcb))
         theme.set_badge(self.rig_board_note, "warning" if direct and rig_pcb else "info")
         if direct:
@@ -1048,7 +1090,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         load = self.load_combo.currentData()
         for w in (self.pocket_check, self.spins["plate.groove_offset_mm"]):      # 홈은 후면 압축에만 판다
             w.setEnabled(load == "compression" and self.side_combo.currentData() == "rear")
-        problems = cm.check_values(self.values())
+        problems = self._form_problems()
         if problems:
             self._say("입력 확인: " + " / ".join(m for _k, m in problems[:3]), "warning")
         if hasattr(self, "applies"):

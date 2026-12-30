@@ -472,7 +472,8 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
             k = blocks[k].on_block
     elif blocks and side == "front":
         best = contact_block(blocks, float(tip["center_a"]), float(tip["center_b"]), float(tip["diameter"]),
-                             None if tip["cap_radius"] is None else float(tip["cap_radius"]))
+                             None if tip["cap_radius"] is None else float(tip["cap_radius"]),
+                             (float(tip.get("pin_diameter", 0.0)), float(tip.get("pin_length", 0.0))))
         touch = k = best[0] if best is not None else 0
         if blocks[k].mold >= 0:
             k = blocks[k].mold
@@ -493,7 +494,7 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
     tip_el = _tip_elastic(spec["tip"]["material"])
     if tip_el is not None:
         inv_e += (1.0 - tip_el[1] ** 2) / tip_el[0]
-    r_tip = float(tip["diameter"]) / 2.0
+    r_tip = float(tip.get("pin_diameter") or tip["diameter"]) / 2.0     # 돌출 핀형은 핀 끝이 닿는다
     a_c = r_tip if tip["cap_radius"] is None else min(r_tip, math.sqrt(float(tip["cap_radius"]) * 0.01))
     k_c = 2.0 * a_c / inv_e
     # 보드 강성

@@ -376,8 +376,10 @@ def _validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
     if t.cap_radius_mm is not None:
         if not _pos(t.cap_radius_mm):
             bad("tip.cap_radius_mm", "양수이거나 None(평팁)이어야 한다")
-        elif _pos(t.diameter_mm) and t.cap_radius_mm < t.diameter_mm / 2:
+        elif not (t.pin_diameter_mm or t.pin_length_mm) and _pos(t.diameter_mm) and t.cap_radius_mm < t.diameter_mm / 2:
             bad("tip.cap_radius_mm", "구면 캡 반경은 팁 반지름 이상이어야 한다")
+    for f, msg in pin_faults(t):
+        bad(f"tip.{f}", msg)
 
     m = spec.mesh
     need_pos(m, "mesh", ("fixture_size_mm", "pcb_size_mm", "pkg_size_mm", "pkg_max_size_n_mm",
@@ -463,6 +465,31 @@ def _validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
         if pkg_a[0] < inner[0] + tol or pkg_a[1] > inner[1] - tol:
             bad("placement", "rear·bending: 패키지가 두 지지 사이에 들어가지 않는다")
     return tuple(issues)
+
+
+def pin_faults(t: TipSpec) -> list[tuple[str, str]]:
+    """돌출 핀 치수 검사(서비스·화면 공용): (팁 칸, 까닭). 핀이 없으면(지름·길이 모두 0) 빈 목록."""
+    d, length = t.pin_diameter_mm, t.pin_length_mm
+    out = [(f, f"돌출 핀 {name}은(는) 0(돌출 없음) 이상이어야 합니다: {v!r}")
+           for f, name, v in (("pin_diameter_mm", "지름", d), ("pin_length_mm", "길이", length)) if not (_fin(v) and v >= 0)]
+    if out or not (d or length):
+        return out
+    if not d or not length:
+        f, name = ("pin_length_mm", "길이") if d else ("pin_diameter_mm", "지름")
+        return [(f, f"돌출 핀 {name}이(가) 0입니다 — 돌출 핀형은 지름과 길이를 모두 넣고, 원통형은 둘 다 0으로 하세요")]
+    if _pos(t.diameter_mm) and d >= t.diameter_mm:
+        out.append(("pin_diameter_mm", f"돌출 핀 지름 {d:.6g} mm는 팁 몸통 지름 {t.diameter_mm:.6g} mm보다 작아야 합니다"))
+    if _pos(t.length_mm) and length >= t.length_mm:
+        out.append(("pin_length_mm", f"돌출 핀 길이 {length:.6g} mm는 팁 전체 길이 {t.length_mm:.6g} mm보다 짧아야 합니다"
+                                     "(전체 길이 = 핀 끝에서 몸통 뒷면까지)"))
+    R = t.cap_radius_mm
+    if R is not None and _pos(R):
+        if R < d / 2:
+            out.append(("cap_radius_mm", f"핀 끝 곡률 R {R:.6g} mm는 핀 반지름 {d / 2:.6g} mm 이상이어야 합니다(같으면 반구)"))
+        elif length <= tip_sag(d / 2, R):
+            out.append(("pin_length_mm", f"돌출 핀 길이 {length:.6g} mm는 핀 끝 곡면의 높이 {tip_sag(d / 2, R):.6g} mm보다 "
+                                         "길어야 합니다(길이에 둥근 끝이 들어갑니다)"))
+    return out
 
 
 def _side_mount_hint(pkg: PackageSpec, H: float) -> str:
@@ -607,7 +634,8 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
     tip = TipPart(apex_n=target_n + float(t.initial_gap_mm), center_a=ca + float(t.offset_a_mm),
                   center_b=cb + float(t.offset_b_mm), diameter=float(t.diameter_mm),
                   length=float(t.length_mm),
-                  cap_radius=None if t.cap_radius_mm is None else float(t.cap_radius_mm))
+                  cap_radius=None if t.cap_radius_mm is None else float(t.cap_radius_mm),
+                  pin_diameter=float(t.pin_diameter_mm), pin_length=float(t.pin_length_mm))
     return ChitAssembly(axis=config.interface.impact_axis, origin=origin, boxes=tuple(boxes), tip=tip,
                         layer_n=layer_n, target=target, mount_pid=int(mount.pid),  # type: ignore[arg-type]
                         rig_board=rig_board, direct=direct)
@@ -623,21 +651,29 @@ def tip_sag(rho: float, cap_radius: float | None) -> float:
     return R - math.sqrt(max(0.0, R * R - float(rho) ** 2))
 
 
+NO_PIN = (0.0, 0.0)                     # 돌출 핀 (지름, 길이): 원통형 팁
+
+
+def tip_rise(rho: float, cap_radius: float | None, pin: tuple[float, float] = NO_PIN) -> float:
+    """팁 앞면의 축 거리 ρ에서 꼭짓점 대비 높이. 핀형은 핀 안에서 끝 곡면의 높이, 핀 밖(몸통 앞면)에서 핀 길이다."""
+    return float(pin[1]) if pin[0] > 0 and rho > pin[0] / 2.0 + _TIP_TOL else tip_sag(rho, cap_radius)
+
+
 def _rect_distance(a0: float, a1: float, b0: float, b1: float, ta: float, tb: float) -> float:
     """팁 축 (ta, tb)에서 평면 사각형까지 거리(축을 덮으면 0)."""
     return math.hypot(max(a0 - ta, 0.0, ta - a1), max(b0 - tb, 0.0, tb - b1))
 
 
 def apex_terms(blocks: Sequence[ChitBlock], center_a: float, center_b: float, diameter: float,
-               cap_radius: float | None) -> tuple[tuple[int, float, float], ...]:
+               cap_radius: float | None, pin: tuple[float, float] = NO_PIN) -> tuple[tuple[int, float, float], ...]:
     """전면 팁 꼭짓점 식의 항(계약 stage16b §2): 팁 원판(닫힌 범위, d_b ≤ r + 1e-9)에 드는 블록마다
-    (블록 인덱스, top_b − sag(d_b), d_b). top_b = 블록 바깥면 n, d_b = 팁 축에서 블록 평면 사각형까지 거리."""
+    (블록 인덱스, top_b − rise(d_b), d_b). rise = 팁 앞면 높이(`tip_rise`: 원통형은 sag). top_b = 블록 바깥면 n, d_b = 팁 축에서 블록 평면 사각형까지 거리."""
     r = float(diameter) / 2.0
     out: list[tuple[int, float, float]] = []
     for b in blocks:
         d = _rect_distance(b.a0, b.a1, b.b0, b.b1, float(center_a), float(center_b))
         if d <= r + _TIP_TOL:
-            out.append((b.index, max(b.layer_n) - tip_sag(d, cap_radius), d))
+            out.append((b.index, max(b.layer_n) - tip_rise(d, cap_radius, pin), d))
     return tuple(out)
 
 
@@ -645,14 +681,14 @@ _APEX_TIE_TOL = 1e-9                    # 꼭짓점 항 동률 허용차(mm): �
 
 
 def contact_block(blocks: Sequence[ChitBlock], center_a: float, center_b: float, diameter: float,
-                  cap_radius: float | None) -> tuple[int, float, float] | None:
+                  cap_radius: float | None, pin: tuple[float, float] = NO_PIN) -> tuple[int, float, float] | None:
     """전면 팁이 먼저 닿는 블록(계약 stage16b §2·§6). 조립 꼭짓점·`chit_warnings`·메쉬 tip_gap·Mock이 함께 쓴다.
 
-    반환 (접촉 블록 인덱스, 꼭짓점 항 최댓값 max_b(top_b − sag(d_b)), 접촉 블록 d_b). 팁 원판에 드는 블록이 없으면 None.
+    반환 (접촉 블록 인덱스, 꼭짓점 항 최댓값 max_b(top_b − rise(d_b)), 접촉 블록 d_b). 팁 원판에 드는 블록이 없으면 None.
     항은 블록 0의 PCB 쪽 면(layer_n[0]) 기준 높이로 비교한다(경고는 n_face = 0, 조립·Mock은 실제 PCB 면이라 같은
     기준으로 맞춘다). 최대 항에서 1e-9 mm 안의 항은 동률이고, 동률이면 축을 덮는 블록(d_b ≤ 1e-9)이 먼저, 그다음 몰딩 안
     블록(윗면이 드러난 다이), 그다음 작은 인덱스다(0.1 + 0.35와 0.1 + 0.1 + 0.25처럼 부동소수 끝자리만 다른 높이에서 거짓 모서리 경고를 내지 않는다)."""
-    terms = apex_terms(blocks, center_a, center_b, diameter, cap_radius)
+    terms = apex_terms(blocks, center_a, center_b, diameter, cap_radius, pin)
     if not terms:
         return None
     face = float(blocks[0].layer_n[0])
@@ -708,15 +744,17 @@ def _block_assembly(config: RigConfig, spec: ChitSpec, pkg: PackageSpec, origin:
     ta = float(spec.placement.offset_a_mm) + float(t.offset_a_mm)
     tb = float(spec.placement.offset_b_mm) + float(t.offset_b_mm)
     cap = None if t.cap_radius_mm is None else float(t.cap_radius_mm)
+    pin = (float(t.pin_diameter_mm), float(t.pin_length_mm))
     if front or direct:
-        best = contact_block(blocks, ta, tb, float(t.diameter_mm), cap)
+        best = contact_block(blocks, ta, tb, float(t.diameter_mm), cap, pin)
         if best is None:        # 타점 한도(validate_chit)가 막으므로 내부 오류
             raise MatfitError(ErrorCode.INVALID_INPUT, BLOCK_TIP_OUTSIDE_MSG)
         target_n, target = best[1], "package"
     else:
         target_n, target = pcb_top, "pcb"
     tip = TipPart(apex_n=target_n + float(t.initial_gap_mm), center_a=ta, center_b=tb,
-                  diameter=float(t.diameter_mm), length=float(t.length_mm), cap_radius=cap)
+                  diameter=float(t.diameter_mm), length=float(t.length_mm), cap_radius=cap,
+                  pin_diameter=pin[0], pin_length=pin[1])
     return ChitAssembly(axis=config.interface.impact_axis, origin=origin, boxes=tuple(boxes), tip=tip,
                         layer_n=blocks[0].layer_n, target=target, mount_pid=int(mount.pid),  # type: ignore[arg-type]
                         rig_board=rig_board, blocks=blocks, direct=direct)
@@ -735,7 +773,7 @@ def chit_warnings(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
     ta = float(spec.placement.offset_a_mm) + float(t.offset_a_mm)
     tb = float(spec.placement.offset_b_mm) + float(t.offset_b_mm)
     cap = None if t.cap_radius_mm is None else float(t.cap_radius_mm)
-    best = contact_block(blocks, ta, tb, float(t.diameter_mm), cap)
+    best = contact_block(blocks, ta, tb, float(t.diameter_mm), cap, (float(t.pin_diameter_mm), float(t.pin_length_mm)))
     if best is None or best[2] <= _TIP_TOL:
         return ()
     name = blocks[best[0]].name
