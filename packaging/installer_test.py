@@ -202,6 +202,8 @@ def main() -> int:
     ok(setup(a.old, "1_install") == 0, "설치 종료 코드 0")
     for p in (GUI, CLI, BAT, BAT_DEFAULT, *(APP / b for b in CLIENT_BATS)):
         ok(p.is_file(), f"{p.relative_to(APP)} 있음")
+    ok(any((APP / "_internal").rglob("_ssl*.pyd")) and any((APP / "_internal").rglob("libssl*.dll")),
+       "HTTPS에 쓰는 SSL 파일 있음(원격 HPC·MatNexus 연결)")
     ok(installed_version() == OLD, f"제어판 버전 {OLD}")
     ok((subsystem(GUI), subsystem(CLI)) == (2, 3), "AP_PKG_MatFit.exe는 창 전용, matfit.exe는 콘솔")
     names = sorted(p.stem for p in MENU.glob("*.lnk"))
