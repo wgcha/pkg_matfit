@@ -41,9 +41,13 @@ def app(tmp_path):
 
 @pytest.fixture
 def service(app, site) -> MatNexusImport:
-    app.matnexus_cards.connect(site.url, TOKEN)
+    _connect(app.matnexus_cards, site.url, TOKEN)
     site.requests.clear()
     return app.matnexus_cards
+
+
+def _connect(service: MatNexusImport, server: str, token: str) -> None:
+    service.save(service.check(server, token))
 
 
 def _row(service, code: str, key: str):
@@ -79,19 +83,20 @@ def test_connect_saves_only_what_the_server_accepted(app, site):
     svc = app.matnexus_cards
     assert not svc.account().ready
     assert _refusal(lambda: svc.search("")).code == ErrorCode.INVALID_STATE            # 연결 설정 전
-    assert "토큰을 받지 않았습니다" in _refusal(lambda: svc.connect(site.url, "wrong-token")).message
-    assert "한 줄" in _refusal(lambda: svc.connect(site.url, "두 줄\ntoken")).message
-    assert "연결하지 못했습니다" in _refusal(lambda: svc.connect("http://127.0.0.1:1", TOKEN)).message
-    assert not default_account_path().exists()
-    svc.connect(site.url + "/me", f" {TOKEN}\n")
+    assert "토큰을 받지 않았습니다" in _refusal(lambda: svc.check(site.url, "wrong-token")).message
+    assert "한 줄" in _refusal(lambda: svc.check(site.url, "두 줄\ntoken")).message
+    assert "연결하지 못했습니다" in _refusal(lambda: svc.check("http://127.0.0.1:1", TOKEN)).message
+    account = svc.check(site.url + "/me", f" {TOKEN}\n")
+    assert not default_account_path().exists()                       # 확인만으로는 저장하지 않는다
+    svc.save(account)
     assert svc.account() == MatNexusAccount(site.url, TOKEN)
     assert json.loads(default_account_path().read_text(encoding="utf-8")) == {"server": site.url, "token": TOKEN}
 
 
 def test_saved_token_is_not_sent_to_another_server(service, site):
-    service.connect(site.url, "")                                    # 같은 서버: 저장된 토큰을 그대로 쓴다
+    _connect(service, site.url, "")                                    # 같은 서버: 저장된 토큰을 그대로 쓴다
     with serve() as other:
-        assert "토큰을 확인하세요" in _refusal(lambda: service.connect(other.url, "")).message
+        assert "토큰을 확인하세요" in _refusal(lambda: service.check(other.url, "")).message
         assert other.requests == []
     assert service.account().server == site.url
 
@@ -108,6 +113,18 @@ def test_token_stays_out_of_repr_projects_and_backups(service, app, tmp_path):
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX 권한")
 def test_account_file_is_private(service):
     assert os.stat(default_account_path()).st_mode & 0o077 == 0
+
+
+def test_failed_save_leaves_no_token_file(service, monkeypatch):
+    before = default_account_path().read_bytes()
+
+    def busy(_src, _dst):
+        raise PermissionError("잡혀 있음")
+
+    monkeypatch.setattr("os.replace", busy)
+    assert "저장하지 못했습니다" in _refusal(lambda: service.save(MatNexusAccount("http://a", TOKEN))).message
+    folder = default_account_path().parent
+    assert default_account_path().read_bytes() == before and not list(folder.glob("matnexus.json.*"))
 
 
 def test_damaged_account_file_means_not_connected(tmp_path):
@@ -205,6 +222,31 @@ def test_register_again_keeps_name_and_refreshes_origin(service, app, site):
     assert not service.register(third).hidden
 
 
+def test_damaged_library_card_can_be_registered_again(service, app, site):
+    """라이브러리 파일이 없어지거나 판정 값이 바뀐 카드는 '이미 등록됨'으로 막지 않고 다시 써서 고친다."""
+    row = _row(service, "C-000011", "dyna_elastic")
+    entry = service.register(service.fetch(row))
+    folder = app.material_cards._files.root / "materials" / entry.card_id
+    text = (folder / "card.k").read_bytes()
+    meta = (folder / "card.json").read_text(encoding="utf-8")
+
+    def broken_then_fixed() -> None:
+        card = service.fetch(row)
+        assert card.problem == "" and not card.registered and card.damaged
+        assert service.register(card).card_id == entry.card_id
+        assert app.material_cards.card_files(entry.card_id)[0].origin == entry.origin
+        assert (folder / "card.k").read_bytes() == text and service.fetch(row).registered
+
+    (folder / "card.k").unlink()
+    broken_then_fixed()
+    changed = json.loads(meta)
+    changed["values"] = {k: v * 2 for k, v in changed["values"].items()}
+    (folder / "card.json").write_text(json.dumps(changed), encoding="utf-8")
+    broken_then_fixed()
+    (folder / "card.json").write_text("{", encoding="utf-8")
+    broken_then_fixed()
+
+
 def test_file_import_of_same_card_keeps_origin(service, app, site, tmp_path):
     entry = service.register(service.fetch(_row(service, "C-000011", "dyna_elastic")))
     f = tmp_path / "downloaded.k"
@@ -230,13 +272,15 @@ def _deck(**kw) -> str:
 
 @pytest.mark.parametrize("card,says", [
     (Card(_deck(), "CARD_si.k"), "다른 단위계"),                                       # 형식이 단위계를 정해 둠
-    (Card(_deck(units="$ Consistent units: kg, m, s, Pa"), ""), "단위계를 확인할 수 없습니다"),
+    (Card(_deck(units="$ 단위 줄 없음"), ""), "단위계를 확인할 수 없습니다"),
     (Card(_deck().replace("*END", "*MAT_ADD_FATIGUE\n   1100011\n*END")), "묶지 않음"),
     (Card(_deck().replace("*END", "*SECTION_SOLID\n         1         1\n*END")), "*SECTION_SOLID"),
     (Card(_deck().replace("*END", "*MAT_ELASTIC\n   1100012    2.0E-9   10000.0       0.3\n*END")), "재료가 2개"),
     (Card(_deck().replace("*MAT_ELASTIC", "*MAT_THERMAL_ISOTROPIC")), "열해석 재료"),
     (Card("*KEYWORD\n$ 빈 카드\n*END\n"), "재료(*MAT)가 없습니다"),
     (Card(""), "비었거나"),
+    (Card(_deck().replace("*END\n", "")), "끝 표시(*END)"),
+    (Card(_deck(units="$ Consistent units: kg, m, s, Pa")), "단위계가 다릅니다"),            # 파일 이름과 덱이 어긋남
 ])
 def test_cards_that_would_differ_are_not_registered(service, app, site, card, says):
     site.cards[(CARD_A, "dyna_elastic")] = card
@@ -253,7 +297,25 @@ def test_units_from_header_when_file_name_is_missing(service, site):
 
 def test_unconverted_values_are_warned(service, site):
     site.cards[(CARD_A, "dyna_elastic")].text = _deck(units=UNITS_LINE + "\n$ 단위가 선언돼 있지 않아 SI 로 남긴 값: 감쇠")
-    assert any("감쇠" in w for w in service.fetch(_row(service, "C-000011", "dyna_elastic")).warnings)
+    row = _row(service, "C-000011", "dyna_elastic")
+    assert any("감쇠" in w for w in service.fetch(row).warnings)
+    long = "\n".join(["$ 실측 아님"] * 80 + ["$ 단위가 선언돼 있지 않아 SI 로 남긴 값: 감쇠"])       # 머리 글이 길어도 놓치지 않는다
+    site.cards[(CARD_A, "dyna_elastic")].text = _deck(units=UNITS_LINE + "\n" + long)
+    card = service.fetch(row)
+    assert any("감쇠" in w for w in card.warnings) and len(card.origin.header) == 60
+
+
+@pytest.mark.parametrize("path", ["/materials", "/fitting/cards/x/export"])
+def test_answer_cut_short_is_refused(service, site, path):
+    row = _row(service, "C-000011", "dyna_rate")
+    site.cut = 46                                                    # 마지막 곡선 점과 *END가 빠질 만큼
+    assert "중간에 끊겼습니다" in _refusal(lambda: service.search("") if path == "/materials" else service.fetch(row)).message
+
+
+def test_endless_answer_times_out(site):
+    """조금씩 계속 오는 답도 전체 시간이 지나면 그만둔다(한 번 읽을 때의 시간 제한에는 걸리지 않는다)."""
+    http = UrllibMatNexusTransport(total=0.0)
+    assert "시간 초과" in _refusal(lambda: http.send(MatNexusAccount(site.url, TOKEN), "/materials", {"limit": "1"})).message
 
 
 # ---------------------------------------------------------------- 서버가 거절할 때
@@ -262,7 +324,10 @@ def test_unconverted_values_are_warned(service, site):
     ("/api/materials", (200, b"<html>login</html>", {}), "답을 읽을 수 없습니다"),
     ("/api/materials", (200, b'{"rows": []}', {}), "답을 읽을 수 없습니다"),
     ("/api/materials", (302, b"", {"Location": "https://other.example/login?next=x"}), "https://other.example(으)로"),
-    ("/api/materials", (302, b"", {"Location": "/login"}), "다른 주소"),
+    ("/api/materials", (302, b"", {"Location": "/login"}), "다른 화면으로"),
+    ("/api/materials", (200, b'{"items": [], "total": Infinity}', {}), "답을 읽을 수 없습니다"),
+    ("/api/materials", (200, b"[" * 100_000, {}), "답을 읽을 수 없습니다"),
+    ("/api/materials", (403, b'{"error":{"message":null}}', {}), "HTTP 403"),
     ("/api/materials", (500, b"oops", {}), "HTTP 500"),
     ("/api/fitting/purpose-readiness", (404, b'{"detail":"Not Found"}', {}), "필요한 기능이 없습니다"),
     ("/api/fitting/purpose-readiness", (403, '{"error":{"message":"볼 권한이\\n없습니다"}}'.encode(), {}), "볼 권한이 없습니다"),

@@ -8,12 +8,15 @@ import http.client
 import json
 import os
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections.abc import Mapping
 from email.message import Message
 from pathlib import Path
+from typing import Any
 
 from ap_pkg_matfit.application.ports import MatNexusAccount, MatNexusReply
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -21,7 +24,8 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ..files.profiles import default_machine_profile_path
 
 ACCOUNT_FILE = "matnexus.json"
-TIMEOUT_S = 30.0
+TIMEOUT_S = 30.0                           # 서버가 아무 말이 없을 때
+TOTAL_S = 60.0                             # 본문을 조금씩 끝없이 보낼 때
 MAX_BYTES = 20 * 1024 * 1024
 
 
@@ -35,8 +39,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class UrllibMatNexusTransport:  # MatNexusTransport
     """TLS 검증은 끄지 않는다(Windows 인증서 저장소 사용). 프록시는 시스템 설정을 따른다."""
 
-    def __init__(self, timeout: float = TIMEOUT_S, max_bytes: int = MAX_BYTES) -> None:
+    def __init__(self, timeout: float = TIMEOUT_S, max_bytes: int = MAX_BYTES, total: float = TOTAL_S) -> None:
         self._timeout = timeout
+        self._total = total
         self._max = max_bytes
         self._opener = urllib.request.build_opener(_NoRedirect)
 
@@ -53,14 +58,30 @@ class UrllibMatNexusTransport:  # MatNexusTransport
             except urllib.error.HTTPError as e:       # 200대가 아닌 답도 본문·머리글이 있는 답이다
                 resp = e
             with resp:
-                data = resp.read(self._max + 1)
+                data = self._body(resp)
                 status, headers = int(resp.status), resp.headers
         except (OSError, http.client.HTTPException, ValueError) as e:   # URLError·시간 초과는 OSError, 호스트 이름 오류는 ValueError
             raise MatfitError(ErrorCode.NOT_FOUND, f"MatNexus 서버에 연결하지 못했습니다({_why(e)}). 서버 주소와 사내망 연결을 "
                                                    "확인하세요") from None
         if len(data) > self._max:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"MatNexus의 답이 너무 큽니다({self._max // (1 << 20)} MB 초과)")
+        declared = headers.get("Content-Length") or ""
+        if declared.isdecimal() and len(data) < int(declared):      # 중간에 끊긴 답: urllib은 오류 없이 받은 만큼만 준다
+            raise MatfitError(ErrorCode.INVALID_STATE, "MatNexus의 답이 중간에 끊겼습니다. 다시 하세요")
         return MatNexusReply(status, data, _filename(headers), headers.get("Location") or "")
+
+    def _body(self, resp: Any) -> bytes:
+        """본문을 크기 상한 + 1바이트까지 읽는다. 전체 시간이 넘으면 TimeoutError."""
+        until = time.monotonic() + self._total
+        out = bytearray()
+        while len(out) <= self._max:
+            part = resp.read1(min(1 << 16, self._max + 1 - len(out)))
+            if not part:
+                break
+            out += part
+            if time.monotonic() > until:
+                raise TimeoutError
+        return bytes(out)
 
 
 def _filename(headers: Message) -> str:
@@ -99,12 +120,17 @@ class MatNexusAccountFile:  # MatNexusAccountStore
             return MatNexusAccount()
 
     def save(self, account: MatNexusAccount) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_name(f"{self._path.name}.{os.getpid()}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)      # Windows는 사용자 폴더 ACL에 맡긴다
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"server": account.server, "token": account.token}, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self._path)
+        text = json.dumps({"server": account.server, "token": account.token}, ensure_ascii=False, indent=2)
+        tmp = self._path.with_name(f"{self._path.name}.{uuid.uuid4().hex[:12]}.tmp")
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.touch(mode=0o600, exist_ok=False)                # 글을 쓰기 전에 권한부터(Windows는 사용자 폴더 ACL에 맡긴다)
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, self._path)
+        except OSError as e:
+            raise MatfitError(ErrorCode.INVALID_STATE, f"접속 정보를 저장하지 못했습니다({type(e).__name__}): {self._path}") from e
+        finally:
+            tmp.unlink(missing_ok=True)                          # 바꾸지 못했으면 토큰이 든 임시 파일을 남기지 않는다
 
 
 __all__ = ["UrllibMatNexusTransport", "MatNexusAccountFile", "default_account_path", "ACCOUNT_FILE"]

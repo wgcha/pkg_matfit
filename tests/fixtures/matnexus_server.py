@@ -126,6 +126,7 @@ class MatNexusSite:
     cards: dict[tuple[str, str], Card] = field(default_factory=_default_cards)
     total: int | None = None                          # 재료 수(None = 찾은 수 그대로)
     requests: list[tuple[str, str, dict, object]] = field(default_factory=list)      # (방식, 경로, 질의, 본문)
+    cut: int = 0                                      # 답 본문의 끝에서 이만큼을 보내지 않고 끊는다
     override: dict[str, tuple[int, bytes, dict]] = field(default_factory=dict)       # 경로 → 정해 둔 답
 
     def paths(self) -> list[str]:
@@ -182,7 +183,7 @@ def serve(site: MatNexusSite | None = None) -> Iterator[MatNexusSite]:
                 self.send_header(k, v)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            self.wfile.write(data[:len(data) - site.cut])
 
         do_GET = do_POST = _reply
 

@@ -32,8 +32,13 @@ def panel(project, qapp):
     return p
 
 
+def _connect(panel, site) -> None:  # noqa: ANN001
+    service = panel._app.matnexus_cards
+    service.save(service.check(site.url, TOKEN))
+
+
 def _connected(panel, site) -> MatNexusDialog:  # noqa: ANN001
-    panel._app.matnexus_cards.connect(site.url, TOKEN)
+    _connect(panel, site)
     dlg = MatNexusDialog(panel._app.matnexus_cards, panel)
     dlg.show()
     return dlg
@@ -138,7 +143,7 @@ def test_search_error_keeps_the_dialog_usable(panel, site, pump):
 
 
 class _SlowService:
-    """`fetch`가 신호를 줄 때까지 답하지 않는 서비스(답 순서가 바뀌는 경우)."""
+    """`fetch`·`check`가 신호를 줄 때까지 답하지 않는 서비스(답 순서가 바뀌는 경우)."""
 
     def __init__(self, real) -> None:  # noqa: ANN001
         self._real = real
@@ -151,9 +156,13 @@ class _SlowService:
         self.gates.setdefault(row.format_key, threading.Event()).wait(10)
         return self._real.fetch(row)
 
+    def check(self, server, token):  # noqa: ANN001, ANN201
+        self.gates.setdefault("check", threading.Event()).wait(10)
+        return self._real.check(server, token)
+
 
 def test_late_answer_of_the_previous_row_is_dropped(panel, site, pump):
-    panel._app.matnexus_cards.connect(site.url, TOKEN)
+    _connect(panel, site)
     slow = _SlowService(panel._app.matnexus_cards)
     slow.gates = {"dyna_rate": threading.Event(), "dyna_elastic": threading.Event()}
     dlg = MatNexusDialog(slow, panel)
@@ -169,7 +178,7 @@ def test_late_answer_of_the_previous_row_is_dropped(panel, site, pump):
 
 
 def test_closing_while_waiting_is_safe(panel, site, pump):
-    panel._app.matnexus_cards.connect(site.url, TOKEN)
+    _connect(panel, site)
     slow = _SlowService(panel._app.matnexus_cards)
     gate = slow.gates["dyna_rate"] = threading.Event()
     dlg = MatNexusDialog(slow, panel)
@@ -193,13 +202,67 @@ def test_register_failure_stays_inline(panel, site, pump):
 
 def test_saved_token_is_reused_but_never_shown(panel, site, pump):
     service = panel._app.matnexus_cards
-    service.connect(site.url, TOKEN)
+    _connect(panel, site)
     dlg = MatNexusAccountDialog(service, panel)
     assert dlg.server_edit.text() == site.url and dlg.token_edit.text() == ""
     assert "저장된 토큰" in dlg.token_edit.placeholderText()
     dlg.show()
     QTest.mouseClick(dlg.save_btn, Qt.LeftButton)
     assert pump(lambda: not dlg.isVisible()) and service.account() == MatNexusAccount(site.url, TOKEN)
+
+
+def test_cancel_while_checking_saves_nothing(panel, site, pump):
+    slow = _SlowService(panel._app.matnexus_cards)
+    gate = slow.gates["check"] = threading.Event()
+    dlg = MatNexusAccountDialog(slow, panel)
+    dlg.show()
+    dlg.server_edit.setText(site.url)
+    dlg.token_edit.setText(TOKEN)
+    QTest.mouseClick(dlg.save_btn, Qt.LeftButton)
+    QTest.mouseClick(dlg.cancel_btn, Qt.LeftButton)
+    gate.set()
+    assert pump(lambda: bool(site.requests))
+    pump(lambda: False, 0.3)
+    assert not slow.account().ready
+
+
+def test_failed_save_stays_in_the_dialog(panel, site, pump, monkeypatch):
+    service = panel._app.matnexus_cards
+
+    def refuse(_account):  # noqa: ANN001, ANN202
+        raise MatfitError(ErrorCode.INVALID_STATE, "접속 정보를 저장하지 못했습니다")
+
+    monkeypatch.setattr(service, "save", refuse)
+    dlg = MatNexusAccountDialog(service, panel)
+    dlg.show()
+    dlg.server_edit.setText(site.url)
+    dlg.token_edit.setText(TOKEN)
+    QTest.mouseClick(dlg.save_btn, Qt.LeftButton)
+    assert pump(lambda: dlg.save_btn.isEnabled())
+    assert dlg.isVisible() and "저장하지 못했습니다" in dlg.message.text()
+
+
+def test_damaged_library_card_is_offered_again(panel, site, pump):
+    dlg = _connected(panel, site)
+    _search(dlg, pump)
+    _pick(dlg, pump, 1)
+    QTest.mouseClick(dlg.register_btn, Qt.LeftButton)
+    library = panel._app.material_cards
+    (library._files.root / "materials" / dlg.registered[0].card_id / "card.k").unlink()
+    dlg.table.clearSelection()
+    _pick(dlg, pump, 1)
+    assert "손상됐습니다" in dlg.verdict.text() and dlg.register_btn.isEnabled()
+    QTest.mouseClick(dlg.register_btn, Qt.LeftButton)
+    assert "등록했습니다" in dlg.verdict.text() and library.card_files(dlg.registered[0].card_id)
+
+
+def test_server_names_are_shown_as_plain_text(panel, site, pump):
+    name = "<img src='file://x/y.png'> A & B"
+    site.materials["m-1"]["material_name"] = name
+    dlg = _connected(panel, site)
+    _search(dlg, pump)
+    it = dlg.table.item(0, 1)
+    assert it.text() == name and "<img" not in it.toolTip() and "&lt;img" in it.toolTip()
 
 
 def test_button_is_off_without_the_service(project, qapp):

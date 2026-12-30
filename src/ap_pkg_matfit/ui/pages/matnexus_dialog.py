@@ -103,6 +103,7 @@ class MatNexusAccountDialog(QDialog):
         theme.muted(note)
         self.message = QLabel("")
         self.message.setWordWrap(True)
+        self.message.setTextFormat(Qt.PlainText)
         self.cancel_btn = QPushButton("취소")
         self.save_btn = QPushButton("저장하고 연결")
         theme.set_role("primary", self.save_btn)
@@ -130,9 +131,15 @@ class MatNexusAccountDialog(QDialog):
         server, token = self.server_edit.text(), self.token_edit.text()
         self.save_btn.setEnabled(False)
         _say(self.message, "연결을 확인하는 중…")
-        self._requests.start(lambda: self._service.connect(server, token), self._connected, self._failed)
+        self._requests.start(lambda: self._service.check(server, token), self._checked, self._failed)
 
-    def _connected(self, _account: Any) -> None:
+    def _checked(self, account: Any) -> None:
+        """확인이 끝났고 그 사이 [취소]하지 않았다: 저장한다(취소했으면 답을 버리므로 여기 오지 않는다)."""
+        try:
+            self._service.save(account)
+        except Exception as e:  # noqa: BLE001
+            self._failed(e)
+            return
         self.accept()
 
     def _failed(self, e: BaseException) -> None:
@@ -315,6 +322,8 @@ class MatNexusDialog(QDialog):
         if card.existing is not None:
             if card.registered:
                 lines.insert(0, f"이미 등록된 카드입니다: {card.existing.name}")
+            elif card.damaged:
+                lines.insert(0, f"이미 있는 카드의 파일이 손상됐습니다: {card.existing.name}. 등록하면 다시 씁니다.")
             elif card.existing.hidden:
                 lines.insert(0, f"숨긴 카드로 이미 있습니다: {card.existing.name}. 등록하면 다시 보입니다.")
             else:

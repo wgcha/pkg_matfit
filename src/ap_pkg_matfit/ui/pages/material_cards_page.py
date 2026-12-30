@@ -16,6 +16,7 @@ from typing import Any, Callable, Mapping
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
+from PySide6.QtGui import Qt as GuiQt
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
                                QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea,
                                QSplitter, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -168,7 +169,8 @@ def _ro_item(text: str, tip: bool = False) -> QTableWidgetItem:
     it = QTableWidgetItem(text)
     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
     if tip:
-        it.setToolTip(text)
+        # 밖에서 온 이름이 서식(HTML)으로 읽히지 않게
+        it.setToolTip(GuiQt.convertFromPlainText(text) if GuiQt.mightBeRichText(text) else text)
     return it
 
 
@@ -541,7 +543,8 @@ class MaterialCardsPanel(QWidget):
         self.unit_label = QLabel("")
         self.source_label = QLabel("")
         self.origin_label = QLabel("")
-        self.origin_label.setTextFormat(Qt.PlainText)    # 서버에서 온 글이 서식으로 읽히지 않게
+        for lab in (self.source_label, self.origin_label):    # 서버에서 온 글이 서식으로 읽히지 않게
+            lab.setTextFormat(Qt.PlainText)
         theme.muted(self.origin_label)
         for lab in (self.kw_label, self.mid_label, self.unit_label, self.source_label, self.origin_label):
             lab.setWordWrap(True)

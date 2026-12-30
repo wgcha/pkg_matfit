@@ -28,14 +28,15 @@ SYSTEM = "matnexus"
 SOLVER = "dyna"
 EXTENSION = "k"
 UNITS = "mm_n_tonne"                       # MatNexus 단위계 이름 = ton-mm-s-N-MPa(U.REQUIRED_UNIT_SYSTEM)
-UNITS_LINE = "Consistent units: tonne, mm, s, MPa"      # 덱 머리에 적히는 같은 단위계
+UNITS_HEAD = "Consistent units:"           # 덱 머리의 단위계 줄
+UNITS_LINE = f"{UNITS_HEAD} tonne, mm, s, MPa"          # 같은 단위계면 이렇게 적힌다
 NOT_CONVERTED = "SI 로 남긴 값"             # MatNexus가 단위를 못 바꾼 값이 있을 때 덱 머리에 적는 글
 OTHER_PURPOSES = ("forming",)              # 판재 성형(셸 요소): 이 프로그램의 해석이 아니라 목적·모자란 물성에서 뺀다
 MATERIALS_MAX = 50                         # 검색 한 번에 받는 재료 수(플러그인과 같다)
 PUBLISHED = "published"
 HEADER_LINES = 60
 # 덱 머리 글 가운데 화면의 다른 칸이 이미 말하는 줄(`header_notes`가 뺀다)
-_REPEATED = ("MatNexus 물성 카드", "재료 ", "카드 ", "Consistent units:", "(LS-DYNA declares no units")
+_REPEATED = ("MatNexus 물성 카드", "재료 ", "카드 ", UNITS_HEAD, "(LS-DYNA declares no units")
 _MESSAGE_LEN = 300
 TOKEN_HELP = "MatNexus 웹의 [Abaqus 연결] 같은 플러그인 연결 화면에서 토큰을 발급해 [연결 설정]에 넣으세요"
 
@@ -83,11 +84,13 @@ class MatNexusCard:
     warnings: tuple[str, ...] = ()
     problem: str = ""
     existing: CardEntry | None = None                # 같은 내용이 이미 라이브러리에 있으면 그 항목
+    damaged: bool = False                            # 그 항목의 파일이 손상돼 PKG 재료에 적용할 수 없다
 
     @property
     def registered(self) -> bool:
         """이미 등록돼 있고 다시 등록해도 바뀔 것이 없다."""
-        return self.existing is not None and not self.existing.hidden and self.existing.origin == self.origin
+        return (self.existing is not None and not self.damaged and not self.existing.hidden
+                and self.existing.origin == self.origin)
 
 
 def normalize_server(text: str) -> str:
@@ -113,7 +116,7 @@ def _check_token(text: str) -> str:
 
 
 class MatNexusImport:
-    """화면이 쓰는 서비스. `search`·`fetch`·`connect`는 네트워크를 기다리므로 배경에서 부른다."""
+    """화면이 쓰는 서비스. `search`·`fetch`·`check`는 네트워크를 기다리므로 배경에서 부른다."""
 
     def __init__(self, library: MaterialCardLibrary, transport: MatNexusTransport, accounts: MatNexusAccountStore) -> None:
         self._library = library
@@ -125,8 +128,8 @@ class MatNexusImport:
     def account(self) -> MatNexusAccount:
         return self._accounts.load()
 
-    def connect(self, server: str, token: str) -> MatNexusAccount:
-        """주소·토큰을 서버에서 확인한 뒤에만 저장한다. 토큰을 비우면 저장된 것을 쓴다 — 같은 서버일 때만(저장된 토큰을 다른
+    def check(self, server: str, token: str) -> MatNexusAccount:
+        """주소·토큰을 서버에서 확인한다(저장하지 않는다). 토큰을 비우면 저장된 것을 쓴다 — 같은 서버일 때만(저장된 토큰을 다른
         주소로 보내지 않는다)."""
         address = normalize_server(server)
         saved = self._accounts.load()
@@ -135,8 +138,11 @@ class MatNexusImport:
         else:
             account = MatNexusAccount(address, _check_token(token))
         self._read(account, lambda page: page["items"], "/materials", {"limit": "1"})
-        self._accounts.save(account)
         return account
+
+    def save(self, account: MatNexusAccount) -> None:
+        """확인된 접속 정보를 이 PC에 저장한다. `check`와 나눈 까닭: 기다리는 사이 사용자가 취소하면 저장하지 않는다."""
+        self._accounts.save(account)
 
     # -------------------------------------------------------------- 찾기
 
@@ -173,21 +179,26 @@ class MatNexusImport:
             text = ""
         header = _header(text)
         origin = CardOrigin(SYSTEM, row.card_code, row.card_id, row.status, row.format_key, row.format_label,
-                            row.material_code, row.material_name, header)
+                            row.material_code, row.material_name,
+                            tuple(ln[:_MESSAGE_LEN] for ln in header[:HEADER_LINES]))
         candidate, problem = None, _units_problem(reply.filename, header)
         if not text.strip():
             problem = "받은 카드가 비었거나 글자를 읽을 수 없습니다"
+        elif not any(ln.upper() == "*END" for ln in _lines(text)):          # MatNexus의 덱은 모두 *END로 끝난다
+            problem = "받은 카드에 끝 표시(*END)가 없습니다. 중간에 끊긴 것일 수 있으니 다시 받으세요"
         if not problem:
             found = self._library.preview_data(reply.body, _source(row))
             problem = _problem(text, found)
             candidate = found[0] if len(found) == 1 else None
-        existing = None
+        existing, damaged = None, False
         if not problem and candidate is not None and candidate.existing_card_id:
             try:
                 existing = self._library.get(candidate.existing_card_id)
-            except MatfitError:                       # 손상된 card.json: 등록하면 라이브러리가 새로 쓴다
-                pass
-        return MatNexusCard(row, reply.body, text, origin, name, candidate, _warnings(row, header), problem, existing)
+                self._library.card_files(existing.card_id)
+            except MatfitError:                       # 읽을 수 없거나 내용이 어긋난 항목: 다시 등록할 수 있게 둔다
+                damaged = True
+        return MatNexusCard(row, reply.body, text, origin, name, candidate, _warnings(row, header), problem, existing,
+                            damaged)
 
     def register(self, card: MatNexusCard, name: str = "") -> CardEntry:
         """판정한 바이트를 그대로 등록한다. 이미 있으면 이름·메모는 그대로 두고 출처를 새로 쓰며, 숨겼던 카드는 다시 보인다."""
@@ -218,7 +229,7 @@ class MatNexusImport:
         reply = self._get(account, path, query, body)
         try:
             return take(json.loads(reply.body))
-        except (ValueError, KeyError, TypeError, AttributeError) as e:
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError) as e:
             raise MatfitError(ErrorCode.INVALID_INPUT, "MatNexus의 답을 읽을 수 없습니다. 서버 주소가 MatNexus가 맞는지, "
                                                        "MatNexus가 최신 버전인지 확인하세요") from e
 
@@ -230,17 +241,18 @@ def _refused(reply: MatNexusReply) -> MatfitError:
     if 300 <= reply.status < 400:
         try:
             to = normalize_server(reply.location)
-        except MatfitError:
-            to = "다른 주소"
+        except MatfitError:                           # 같은 서버의 다른 화면(로그인 등)
+            return MatfitError(ErrorCode.INVALID_INPUT, "서버가 다른 화면으로 넘깁니다. [연결 설정]의 서버 주소가 MatNexus가 "
+                                                        "맞는지 확인하세요")
         return MatfitError(ErrorCode.INVALID_INPUT, f"서버가 {to}(으)로 넘깁니다. [연결 설정]의 서버 주소를 그 주소로 바꾸세요")
     if reply.status == 401:
         return MatfitError(ErrorCode.INVALID_INPUT, f"MatNexus가 토큰을 받지 않았습니다(만료·폐기됐거나 잘못 붙여 넣음). {TOKEN_HELP}")
     why = ""
     try:
-        why = str(json.loads(reply.body)["error"]["message"])
-    except (ValueError, KeyError, TypeError):
+        why = json.loads(reply.body)["error"]["message"]
+    except (ValueError, KeyError, TypeError, RecursionError):
         pass
-    if why:
+    if isinstance(why, str) and why.strip():
         why = "".join(ch if ch.isprintable() else " " for ch in why[:_MESSAGE_LEN])
         return MatfitError(ErrorCode.INVALID_INPUT, f"MatNexus가 거절했습니다: {why}")
     if reply.status == 404:
@@ -300,8 +312,8 @@ def _header(text: str) -> tuple[str, ...]:
         if ln.startswith("*") and ln.split()[0].upper() != "*KEYWORD":
             break
         if ln.startswith("$") and ln.strip("$ "):
-            out.append(ln.lstrip("$").strip()[:_MESSAGE_LEN])
-    return tuple(out[:HEADER_LINES])
+            out.append(ln.lstrip("$").strip())
+    return tuple(out)
 
 
 def header_notes(header: tuple[str, ...]) -> tuple[str, ...]:
@@ -311,9 +323,13 @@ def header_notes(header: tuple[str, ...]) -> tuple[str, ...]:
 
 def _units_problem(filename: str, header: tuple[str, ...]) -> str:
     """받은 카드의 단위계 확인. 형식이 단위계를 정해 두면 요청과 다른 계로 올 수 있어, 서버가 실제 단위계를 적는 파일 이름을
-    보고, 이름이 없으면 덱 머리 글을 본다."""
+    보고, 이름이 없으면 덱 머리 글을 본다. 덱 머리 글이 다른 단위계를 적었으면 파일 이름과 관계없이 받지 않는다."""
+    declared = [ln for ln in header if ln.startswith(UNITS_HEAD)]
+    other = next((ln for ln in declared if not ln.startswith(UNITS_LINE)), "")
+    if other:
+        return f"받은 카드의 단위계가 다릅니다({other[:_MESSAGE_LEN]}). 이 프로그램은 {U.REQUIRED_UNIT_SYSTEM}만 씁니다"
     stem = filename.lower().rpartition(".")[0]
-    if stem.endswith(f"_{UNITS}") or (not stem and UNITS_LINE in header):
+    if stem.endswith(f"_{UNITS}") or (not stem and declared):
         return ""
     if stem:
         return f"이 형식은 다른 단위계로 나옵니다({filename}). 이 프로그램은 {U.REQUIRED_UNIT_SYSTEM}만 씁니다"
@@ -366,7 +382,7 @@ def _warnings(row: MatNexusRow, header: tuple[str, ...]) -> tuple[str, ...]:
     if row.draft:
         out.append("MatNexus에서 아직 확정하지 않은 초안 카드입니다.")
     out += [f"{label} 해석에는 간이 카드입니다" + (f": {note}" if note else "") for label, note in row.basic]
-    out += [f"MatNexus가 단위를 바꾸지 못한 값이 있습니다. {ln}" for ln in header if NOT_CONVERTED in ln]
+    out += [f"MatNexus가 단위를 바꾸지 못한 값이 있습니다. {ln[:_MESSAGE_LEN]}" for ln in header if NOT_CONVERTED in ln]
     return tuple(out)
 
 
