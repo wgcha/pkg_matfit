@@ -210,7 +210,8 @@ def _unit_of(header: str, dimension: str) -> str | None:
 
 def recommend_mapping(sniff: TableSniff, prefer_x: Literal["displacement", "time"] = "displacement",
                       impact: bool = False) -> TableMapping | None:
-    """`impact` = 쉬는 구간이 긴 충격 기록: 하중 부호를 중앙값(쉬는 구간의 잡음)이 아니라 처음 걸리는 하중으로 정한다."""
+    """하중–시간 기록과 `impact`(충격 기록)는 쉬는 구간이 길 수 있어, 하중 부호를 중앙값(쉬는 구간의 잡음)이 아니라 처음 걸리는
+    하중으로 정한다."""
     low = [h.lower() for h in sniff.header]
     load = next((i for i, h in enumerate(low) if _RE_LOAD.search(h)), None)
     if load is None:
@@ -233,7 +234,7 @@ def recommend_mapping(sniff: TableSniff, prefer_x: Literal["displacement", "time
         x_unit = _unit_of(sniff.header[xi], "time") or U.TIME
     y_unit = _unit_of(sniff.header[load], "force") or U.FORCE
     col_x, col_y = sniff.data[:, xi], sniff.data[:, load]
-    sign_y = -1.0 if float(col_y[first_load(col_y)] if impact else np.median(col_y)) < 0 else 1.0
+    sign_y = -1.0 if float(col_y[first_load(col_y)] if impact or kind == "time" else np.median(col_y)) < 0 else 1.0
     sign_x = -1.0 if col_x[-1] < col_x[0] else 1.0
     return TableMapping(sniff.header[xi], sniff.header[load], kind, x_unit, y_unit,   # type: ignore[arg-type]
                         sign_x=sign_x, sign_y=sign_y)
@@ -265,6 +266,26 @@ def monotonic_end_index(x: np.ndarray) -> int:
         return 0
     bad = np.nonzero(~(np.diff(arr) > 0))[0]
     return int(bad[0]) if bad.size else int(arr.size - 1)
+
+
+def load_sign(y: np.ndarray, x_kind: str) -> int:
+    """하중의 부호(모두 0이면 0). 반복 시험끼리 부호가 같은지 견줄 때 쓴다. 하중–시간 기록은 되튀는 하중이 더 클 수 있어 처음 걸리는
+    하중으로, 하중–변위는 크기가 가장 큰 하중으로 정한다."""
+    arr = np.asarray(y, dtype=np.float64)
+    return int(np.sign(arr[first_load(arr) if x_kind == "time" else np.argmax(np.abs(arr))])) if arr.size else 0
+
+
+REACHED = 0.9                     # 추천 끝점까지의 변위가 기록의 가장 큰 변위의 이 몫보다 작으면 알린다
+
+
+def early_cut(x: np.ndarray, end: int) -> str:
+    """추천 끝점이 기록의 중간에서 끊겼으면 그 글("" = 거의 끝까지 썼다). 하중을 풀며 되돌아온 구간은 끊긴 것이 아니다."""
+    arr = np.asarray(x, dtype=np.float64)
+    top = float(arr.max())
+    if arr[end] - arr[0] >= REACHED * (top - arr[0]):
+        return ""
+    return (f"점 {arr.size:,}개 가운데 앞의 {end + 1:,}개(변위 {arr[end]:.4g} mm까지, 기록은 {top:.4g} mm)만 썼습니다 — 변위가 뒤로 "
+            "가거나 멈춘 점에서 자릅니다. 다 쓰려면 변위가 늘 커지게 정리한 파일을 넣으세요")
 
 
 # ---------------------------------------------------------------- 곡선 생성

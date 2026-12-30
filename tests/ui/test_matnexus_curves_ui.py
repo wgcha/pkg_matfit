@@ -78,7 +78,7 @@ def test_first_use_connects_picks_repeats_and_registers(page, site, pump):
         assert pump(lambda: not dlg._searching.busy)
         assert dlg.type_combo.currentText() == "굽힘시험" and [dlg.type_combo.itemText(i) for i in range(2)] == ["모든 시험 종류", "굽힘시험"]
         assert dlg.status.text() == "시험 4건 (하중–변위 기록이 없는 1건은 뺌)."
-        assert dlg.table.item(0, 4).text() == "시험 온도 25 °C, 시험 속도 0.1 mm/s"
+        assert dlg.table.item(0, 3).text() == "시험용 3점 규격" and dlg.table.item(0, 5).text() == "시험 온도 25 °C, 시험 속도 0.1 mm/s"
         _pick(dlg, pump, "T-000202", "T-000201")
         assert dlg.verdict.text() == "받았습니다 — T-000201: 점 41개, T-000202: 점 41개" and dlg.import_btn.text() == "2개 가져오기"
         assert not dlg.x_combo.isVisible() and not dlg.reduced_check.isVisible()
@@ -118,7 +118,7 @@ def test_opens_with_a_search_and_type_can_change(page, site, pump):
 def test_held_run_cannot_be_picked(page, site, pump):
     dlg = _dialog(page, site, pump)
     r = _codes(dlg).index("T-000204")
-    assert dlg.table.item(r, 6).text() == "사용 보류: 지그 어긋남"
+    assert dlg.table.item(r, 7).text() == "사용 보류: 지그 어긋남"
     dlg.table.selectRow(r)
     assert not dlg.picked() and not dlg._fetching.busy and not dlg.import_btn.isEnabled()
 
@@ -136,13 +136,48 @@ def test_axis_choice_only_when_there_are_two(page, site, pump):
     _pick(dlg, pump, "T-000203", "T-000201")                       # 함께 고르면 둘 다 가진 채널로
     assert not dlg.x_combo.isVisible() and dlg.x_combo.currentData() == "displacement"
     assert "재료가 다른 시험이 섞여 있습니다" in dlg.verdict.text() and dlg.import_btn.isEnabled()
+    assert "맞췄습니다" not in dlg.verdict.text()                   # 크로스헤드 변위는 직접 고른 것이다
+    _pick(dlg, pump, "T-000203")
+    assert dlg.x_combo.currentData() == "displacement"
+
+
+def test_deflection_stays_the_default_after_a_run_without_it(page, site, pump):
+    dlg = _dialog(page, site, pump)
+    _pick(dlg, pump, "T-000201")
+    assert dlg.x_combo.currentData() == "displacement" and "맞췄습니다" not in dlg.verdict.text()
+    _pick(dlg, pump, "T-000203")
+    assert dlg.x_combo.currentData() == "deflection"
+    _pick(dlg, pump, "T-000201", "T-000203")
+    assert dlg.x_combo.currentData() == "displacement"
+    assert "처짐(처짐계) 기록이 없는 시험이 섞여 있어 크로스헤드 변위(으)로 맞췄습니다." in dlg.verdict.text()
+
+
+def test_opposite_signs_block_the_import(page, site, pump):
+    flipped = bending()
+    flipped["force"] = [-v for v in flipped["force"]]
+    site.runs[1].curves = [("raw", "measured", flipped)]
+    dlg = _dialog(page, site, pump)
+    _pick(dlg, pump, "T-000201", "T-000202")
+    assert "하중 부호가 T-000201와(과) 반대인 시험이 있습니다: T-000202" in dlg.verdict.text() and not dlg.import_btn.isEnabled()
+    _pick(dlg, pump, "T-000202")                                   # 하나만 고르면 부호 설정이 맞춘다
+    assert dlg.import_btn.isEnabled()
+
+
+def test_other_server_starts_with_the_type_of_the_case(page, site, pump):
+    dlg = _dialog(page, site, pump)
+    dlg.type_combo.setCurrentIndex(0)
+    dlg.search()
+    assert pump(lambda: not dlg._searching.busy) and dlg.type_combo.currentData() == ""
+    dlg.run_dialog = lambda _dlg: QDialog.Accepted
+    assert dlg.open_account() and pump(lambda: not dlg._searching.busy)
+    assert dlg.type_combo.currentData() == "flexural"
 
 
 def test_reduced_curve_needs_a_tick_each_time(page, site, pump):
     site.runs[0].curves = [("raw", "measured", bending(n=12_001))]
     dlg = _dialog(page, site, pump)
     _pick(dlg, pump, "T-000201")
-    assert "점 12,001개를 4,001개로 줄여 받았습니다" in dlg.verdict.text()
+    assert "점 12,001개 가운데 4,001개만 받았습니다" in dlg.verdict.text()
     assert dlg.reduced_check.isVisible() and not dlg.import_btn.isEnabled()
     dlg.reduced_check.setChecked(True)
     assert dlg.import_btn.isEnabled()
@@ -189,6 +224,24 @@ def test_failure_is_shown_and_next_pick_works(page, site, pump):
     _pick(dlg, pump, "T-000201")
     assert "HTTP 500" in dlg.verdict.text() and not dlg.import_btn.isEnabled()
     _pick(dlg, pump, "T-000202")
+    assert dlg.import_btn.isEnabled() and not dlg.retry_btn.isVisible()
+
+
+def test_failure_stays_until_asked_again(page, site, pump):
+    """받지 못한 시험이 있으면 줄인 곡선 체크를 켜도 그 까닭이 남고, [다시 받기]로 그것만 다시 묻는다."""
+    site.runs[0].curves = [("raw", "measured", bending(n=12_001))]
+    dlg = _dialog(page, site, pump)
+    site.override["/api/test-runs/run-T-000202"] = (500, b"", {})
+    _pick(dlg, pump, "T-000201", "T-000202")
+    dlg.reduced_check.setChecked(True)
+    assert dlg.verdict.text().startswith("T-000202: ") and "HTTP 500" in dlg.verdict.text() and not dlg.import_btn.isEnabled()
+    site.override.clear()
+    site.requests.clear()
+    QTest.mouseClick(dlg.retry_btn, Qt.LeftButton)
+    assert pump(lambda: not dlg._fetching.busy)
+    assert not any("T-000201" in p for p in site.paths()) and not dlg.retry_btn.isVisible()
+    assert not dlg.import_btn.isEnabled() and dlg.reduced_check.isVisible()
+    dlg.reduced_check.setChecked(True)
     assert dlg.import_btn.isEnabled()
 
 

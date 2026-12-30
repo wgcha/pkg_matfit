@@ -1578,37 +1578,51 @@ class ProjectService:
         복제로 다른 케이스의 데이터셋을 공유 중인 케이스와 예제 데이터(`example_loads`)가 든 케이스는 append여도 새 파일만으로 된
         데이터셋을 만든다.
         등록한 뒤 하중(종료 시간·속도)을 데이터에 맞추지 못하면 등록은 그대로 끝내고 이유를 `last_load_gap`에 남긴다.
-        충격 기록(`TestKind.impact_record`)에서 사용자가 고쳐야 할 것은 `last_data_notes`에 남긴다."""
+        충격 기록(`TestKind.impact_record`)에서 사용자가 고쳐야 할 것과, 추천 끝점이 기록의 중간에서 끊긴 파일은 `last_data_notes`에
+        남긴다. 여러 파일은 같은 매핑으로 읽으므로, 하중 부호가 첫 파일과 반대인 파일이 있으면 아무것도 등록하지 않는다."""
         self.last_load_gap, self.last_data_notes = "", ()
         case = self.load().case(case_id)
         if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if not sources:
             raise _invalid("원본 파일이 없다", "sources")
-        if update_end_time and not _load_fixed(case):       # 이 시험에 쓸 수 없는 가로축은 파일을 쓰기 전에 거절한다
-            _check_x_kind(case, mapping.x_kind)
+        _check_x_kind(case, mapping.x_kind)                 # 이 시험에 쓸 수 없는 가로축은 파일을 쓰기 전에 거절한다
         curves: list[CurveSeries] = []
         raw_refs: list[ArtifactRef] = []
         trims: list[curve_table.TrimInfo] = []
         encodings: list[str] = []
         delimiters: list[str] = []
         impact = _impact_record(case)
-        for i, src in enumerate(sources):
+        datas: list[bytes] = []
+        signs: list[int] = []
+        for i, src in enumerate(sources):                   # 모두 읽을 수 있을 때만 프로젝트에 쓴다
+            name = f"{Path(src).name}: " if len(sources) > 1 else ""
             data = Path(src).read_bytes()
-            sha = sha256_bytes(data)
-            sniff = curve_table.sniff_table(data)
             end = end_indices[i] if i < len(end_indices) else None
-            # 이름(r01…)은 append면 아래서 다시 붙인다
-            curve, trim = curve_table.build_curve(data, mapping, end, sha, f"r{i + 1:02d}", sniff, impact)
+            try:
+                sniff = curve_table.sniff_table(data)
+                # 이름(r01…)은 append면 아래서 다시 붙인다
+                curve, trim = curve_table.build_curve(data, mapping, end, sha256_bytes(data), f"r{i + 1:02d}", sniff, impact)
+            except MatfitError as e:
+                raise MatfitError(e.code, name + e.message, retryable=e.retryable, detail=e.detail, issues=e.issues) from e
+            sign = curve_table.load_sign(curve.y, mapping.x_kind)
+            signs.append(sign)
+            if sign * signs[0] < 0:
+                raise _invalid(f"{name}하중 부호가 첫 파일({Path(sources[0]).name})과 반대입니다. 부호가 같은 파일끼리 나누어 "
+                               "등록하세요", "sources")
             if impact and curve.x_kind == AxisKind.TIME:
                 self._note_record(curve, Path(src), len(sources), case)
-            ref = self._files.write_bytes_atomic(f"inputs/raw/in-{sha[:12]}/{Path(src).name}", data,
-                                                 kind="raw_curve")
-            raw_refs.append(ref)
+            elif end is None and curve.x_kind == AxisKind.DISPLACEMENT:
+                cut = curve_table.early_cut(curve_table.convert_columns(sniff, mapping)[0], trim.end_index)
+                self.last_data_notes += (name + cut,) if cut else ()
+            datas.append(data)
             curves.append(curve)
             trims.append(trim)
             encodings.append(sniff.encoding)
             delimiters.append(sniff.delimiter)
+        for src, data, curve in zip(sources, datas, curves, strict=True):
+            raw_refs.append(self._files.write_bytes_atomic(f"inputs/raw/in-{(curve.source_sha256 or '')[:12]}/{Path(src).name}", data,
+                                                           kind="raw_curve"))
         info: dict[str, object] = {
             "encoding": encodings[0] if len(set(encodings)) == 1 else "mixed",
             "delimiter": delimiters[0] if len(set(delimiters)) == 1 else "mixed",

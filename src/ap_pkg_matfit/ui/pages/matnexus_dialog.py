@@ -194,8 +194,12 @@ class MatNexusFindDialog(QDialog):
         dlg = MatNexusAccountDialog(self._service, self.parent(), self)
         if self.run_dialog(dlg) != QDialog.Accepted:
             return False
+        self._connected()
         self.search()
         return True
+
+    def _connected(self) -> None:
+        """연결을 바꾼 뒤, 다시 찾기 전."""
 
     def search(self) -> None:
         """찾는다. 연결 정보가 없으면 먼저 [연결 설정]을 연다(저장하면 이어서 찾는다)."""

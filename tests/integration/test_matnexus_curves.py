@@ -1,4 +1,4 @@
-"""단계 32(계약 stage32-matnexus-curves.md §4): MatNexus 흉내 서버의 시험 → 표 파일 → 3단계 시험 데이터. 지어낸 값만."""
+"""단계 32(계약 stage32-matnexus-curves.md §1·§2·§4): MatNexus 흉내 서버의 시험 → 표 파일 → 3단계 시험 데이터. 지어낸 값만."""
 from __future__ import annotations
 
 import json
@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from ap_pkg_matfit.application import matnexus_curves as MC
-from ap_pkg_matfit.application.curve_table import preview, sniff_table
+from ap_pkg_matfit.application.curve_table import early_cut, preview, sniff_table
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.test_kinds import CHIT_IMPACT, COMPRESSION_STATIC, TAPE_IMPACT, THREE_POINT
 from tests.fixtures.make_project import make_project
@@ -158,7 +158,8 @@ def test_long_curve_on_an_old_server_is_marked_reduced(service, site):
     site.runs[0].curves = [("raw", "measured", bending(n=12_001))]
     c = _fetch(service, "T-000201")
     assert [q["max_points"] for _m, p, q, _b in site.requests if p.endswith("/curve")] == ["200000", "5000"]
-    assert len(c.x) == 4001 and c.reduced == "점 12,001개를 4,001개로 줄여 받았습니다(이 MatNexus는 한 번에 5,000개까지 줍니다)"
+    assert len(c.x) == 4001
+    assert c.reduced == "점 12,001개 가운데 4,001개만 받았습니다(이 MatNexus는 한 번에 5,000개까지 줄여서 줍니다)"
     assert not c.problem and f"# 주의: {c.reduced}" in MC.table_bytes(c).decode("utf-8")
 
 
@@ -219,9 +220,10 @@ def test_write_tables(service, tmp_path):
 
 
 def test_mixed():
-    a = MC.MatNexusRun("1", "T-1", "", "A", "", "", (), (), (("시험 속도", "1 mm/s"), ("시험 온도", "25 °C")))
+    a = MC.MatNexusRun("1", "T-1", "", "A", "", "3점", "", (), (), (("시험 속도", "1 mm/s"), ("시험 온도", "25 °C")))
     assert MC.mixed([a, replace(a, code="T-2", specimen="P2", tested="2026-01-01")]) == ""
     assert MC.mixed([a, replace(a, material="B")]) == "재료가 다른 시험이 섞여 있습니다"
+    assert MC.mixed([a, replace(a, standard="4점")]) == "시편 규격이 다른 시험이 섞여 있습니다"
     assert MC.mixed([a, replace(a, conditions=(("시험 속도", "2 mm/s"),))]) == "조건이 다른 시험이 섞여 있습니다(시험 속도, 시험 온도)"
 
 
@@ -245,3 +247,65 @@ def test_run_with_missing_material_and_conditions(service, site):
     site.runs[-1].extra["material_name"] = None                         # 재료를 볼 수 없는 시험
     row = service.search("T-000208", BEND).rows[0]
     assert row.conditions == (("시험 그룹", "A조"),) and row.material == ""
+
+
+# ---------------------------------------------------------------- 반복 시험을 함께 넣을 때(파일을 직접 골라도 같다)
+
+def _flipped(channels: dict, *keys: str) -> dict:
+    return {k: [-v for v in vs] if k in keys else vs for k, vs in channels.items()}
+
+
+@pytest.mark.parametrize(("key", "what"), [("force", "하중"), ("displacement", "변위")])
+def test_opposite_signs_are_named(service, site, key, what):
+    site.runs[1].curves = [("raw", "measured", _flipped(bending(), key))]
+    curves = [_fetch(service, "T-000201"), _fetch(service, "T-000202")]
+    assert MC.opposite(curves) == f"{what} 부호가 T-000201와(과) 반대인 시험이 있습니다: T-000202"
+    assert MC.opposite(curves[:1]) == MC.opposite([]) == MC.opposite([curves[1], curves[1]]) == ""
+
+
+def test_opposite_signs_are_not_registered_together(app, service, site, tmp_path):
+    """첫 파일의 부호 설정으로 모두 읽으므로, 부호가 다른 파일이 있으면 아무것도 쓰지 않고 그 파일을 말한다."""
+    site.runs[1].curves = [("raw", "measured", _flipped(bending(), "force"))]
+    ps = app.project_service
+    case = next(c for c in ps.load().cases if c.test_id == BEND)
+    files = MC.write_tables([_fetch(service, "T-000201"), _fetch(service, "T-000202")], tmp_path)
+    mapping, before = ps.preview_table(files[0], None, case.case_id).mapping, ps.load()
+    raw = set((tmp_path / "proj").rglob("*"))
+    with pytest.raises(MatfitError, match=r"MatNexus_T-000202\.csv: 하중 부호가 첫 파일\(MatNexus_T-000201\.csv\)과 반대"):
+        ps.import_table(files, mapping, case.case_id)
+    assert ps.load() == before and set((tmp_path / "proj").rglob("*")) == raw
+
+
+def test_file_cut_in_the_middle_is_told(app, service, site, tmp_path):
+    """두 번째 파일부터는 끝점을 보지 못하고 등록하므로, 변위가 뒤로 간 점에서 끊긴 파일을 말한다."""
+    noisy = bending()
+    noisy["displacement"][9] = noisy["displacement"][7]
+    site.runs[1].curves = [("raw", "measured", noisy)]
+    ps = app.project_service
+    case = next(c for c in ps.load().cases if c.test_id == BEND)
+    files = MC.write_tables([_fetch(service, "T-000201"), _fetch(service, "T-000202")], tmp_path)
+    ps.import_table(files, ps.preview_table(files[0], None, case.case_id).mapping, case.case_id)
+    (note,) = ps.last_data_notes
+    assert note.startswith("MatNexus_T-000202.csv: 점 41개 가운데 앞의 9개(변위 0.4 mm까지, 기록은 2 mm)만 썼습니다")
+
+
+def test_unloading_is_not_a_cut():
+    up = np.linspace(0.0, 1.0, 11)
+    assert early_cut(np.concatenate([up, up[::-1]]), 10) == "" and early_cut(up, 10) == "" and early_cut(up, 4)
+
+
+def test_time_curve_is_refused_in_a_bending_case_with_its_own_end_time(app, service, site, tmp_path):
+    ps = app.project_service
+    case = next(c for c in ps.load().cases if c.test_id == BEND)
+    ps.set_end_time(case.case_id, 1.0e-3)
+    assert ps.load().case(case.case_id).end_time_manual
+    files = MC.write_tables([_fetch(service, "T-000206", CHIT)], tmp_path)
+    mapping = preview(files[0].read_bytes(), None, "time").mapping
+    with pytest.raises(MatfitError, match="가로축이 변위여야 합니다"):
+        ps.import_table(files, mapping, case.case_id)
+
+
+def test_small_offset_before_the_hit_does_not_flip_the_sign(service, site):
+    pulse = [-0.01] * 40 + [20.0, 60.0, 80.0, 60.0, 20.0] + [-0.01] * 40
+    site.runs[5].curves = [("raw", "measured", {"force": pulse, "time": [2e-5 * i for i in range(len(pulse))]})]
+    assert preview(MC.table_bytes(_fetch(service, "T-000206", CHIT)), None, "time").mapping.sign_y == 1.0

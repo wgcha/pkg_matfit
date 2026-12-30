@@ -162,7 +162,7 @@ class Run:
         first = self.curves[0][2] if self.curves else {}
         name = f"{self.material}__S1__P{self.code[-1]}"
         return {"id": f"run-{self.code}", "code": self.code, "record_name": f"{name}__{self.kind}_1", "material_name": self.material,
-                "specimen_name": name, "test_type_key": self.kind,
+                "specimen_name": name, "specimen_standard": "시험용 3점 규격", "test_type_key": self.kind,
                 "test_type_label": next(t["label"] for t in types if t["key"] == self.kind), "conditions": self.conditions,
                 "tested_at": "2026-12-01T09:00:00+09:00", "hold_reason": None, "curve_origin": "measured", "curve_origin_label": "실측",
                 "channels": list(first), "row_count": len(next(iter(first.values()), [])), **self.extra}

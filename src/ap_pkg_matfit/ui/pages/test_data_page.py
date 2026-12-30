@@ -672,11 +672,13 @@ class TestDataPage(QWidget):
             return False
         dlg = MatNexusCurvesDialog(self._matnexus, self, case.test_id)
         self.run_dialog(dlg)
-        if not dlg.curves:
+        curves = dlg.curves
+        dlg.deleteLater()                       # 받은 곡선과 그래프를 들고 있다
+        if not curves:
             return False
         folder = TemporaryDirectory(prefix="matfit_matnexus_", ignore_cleanup_errors=True)
         try:
-            files = write_tables(dlg.curves, Path(folder.name))
+            files = write_tables(curves, Path(folder.name))
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))
             theme.set_tone(self.message, "danger")

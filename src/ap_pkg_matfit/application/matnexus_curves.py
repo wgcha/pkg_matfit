@@ -14,9 +14,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import numpy as np
+
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
+from .curve_table import load_sign
 from .matnexus_service import MESSAGE_LEN, MatNexusService, _taken
 
 RUNS_MAX = 200                             # 검색 한 번에 받는 시험 수
@@ -45,6 +48,7 @@ class MatNexusRun:
     name: str
     material: str
     specimen: str
+    standard: str                                    # 시편 규격(MatNexus의 굽힘 시험은 3점·4점이 한 종류라 규격으로 가린다)
     type_label: str
     x_channels: tuple[tuple[str, str], ...]
     y_channels: tuple[tuple[str, str], ...]
@@ -143,7 +147,7 @@ class MatNexusCurves(MatNexusService):
             notes.append(f"이 시험에는 곡선이 {len(curves)}개 있습니다. 첫 곡선({label})만 가져옵니다")
         reduced = ""
         if rows > asked:
-            reduced = f"점 {rows:,}개를 {len(points):,}개로 줄여 받았습니다(이 MatNexus는 한 번에 {asked:,}개까지 줍니다)"
+            reduced = f"점 {rows:,}개 가운데 {len(points):,}개만 받았습니다(이 MatNexus는 한 번에 {asked:,}개까지 줄여서 줍니다)"
         elif len(points) < rows:
             notes.append(f"값이 빈 점 {rows - len(points):,}개는 빠졌습니다")
         return MatNexusCurve(run, kind, x_key, y_key, tuple(p[0] for p in points), tuple(p[1] for p in points), tuple(notes),
@@ -164,10 +168,26 @@ class MatNexusCurves(MatNexusService):
         return self._read(account, take, path, {**query, "max_points": str(POINTS_OLD)}), POINTS_OLD
 
 
+def opposite(curves: Sequence[MatNexusCurve]) -> str:
+    """하중이나 변위의 부호가 첫 시험과 반대인 시험이 있으면 그 까닭("" = 같다). 함께 등록하면 같은 부호 설정으로 읽는다."""
+    def signs(c: MatNexusCurve) -> tuple[int, int]:
+        x = np.asarray(c.x) - c.x[0]
+        return int(np.sign(x[np.argmax(np.abs(x))])), load_sign(np.asarray(c.y), c.x_kind)
+
+    first = signs(curves[0]) if curves else (0, 0)
+    for i, what in enumerate((_X_KO[curves[0].x_kind], "하중") if curves else ()):
+        codes = [c.run.code for c in curves if signs(c)[i] * first[i] < 0]
+        if codes:
+            return f"{what} 부호가 {curves[0].run.code}와(과) 반대인 시험이 있습니다: {', '.join(codes)}"
+    return ""
+
+
 def mixed(runs: Sequence[MatNexusRun]) -> str:
-    """함께 고른 시험이 반복 시험이 아닌 것 같으면 그 까닭("" = 재료와 조건이 같다)."""
+    """함께 고른 시험이 반복 시험이 아닌 것 같으면 그 까닭("" = 재료·시편 규격·조건이 같다)."""
     if len({r.material for r in runs}) > 1:
         return "재료가 다른 시험이 섞여 있습니다"
+    if len({r.standard for r in runs}) > 1:
+        return "시편 규격이 다른 시험이 섞여 있습니다"
     names = dict.fromkeys(name for r in runs for name, _v in r.conditions)
     differ = [n for n in names if len({dict(r.conditions).get(n, "") for r in runs}) > 1]
     return f"조건이 다른 시험이 섞여 있습니다({', '.join(differ)})" if differ else ""
@@ -193,7 +213,9 @@ def table_bytes(c: MatNexusCurve) -> bytes:
     """받은 값을 바꾸지 않고 적는다(SI). 출처는 `#` 줄에 남아 프로젝트의 원본 파일에서 볼 수 있다. 같은 곡선이면 늘 같은 글이다."""
     run = c.run
     names = {**dict(run.x_channels), **dict(run.y_channels)}
-    head = [f"MatNexus 시험 {run.code} · {run.name}", f"재료: {run.material} · 시편: {run.specimen} · 시험: {run.type_label}"]
+    head = [f"MatNexus 시험 {run.code} · {run.name}",
+            " · ".join(f"{k}: {v}" for k, v in (("재료", run.material), ("시편", run.specimen), ("시편 규격", run.standard),
+                                                ("시험", run.type_label)) if v)]
     if run.conditions or run.tested:
         head.append(" · ".join([*(f"{k} {v}" for k, v in run.conditions), *([f"시험일 {run.tested}"] if run.tested else [])]))
     head.append(f"가로축: {names.get(c.x_key, c.x_key)} · 세로축: {names.get(c.y_key, c.y_key)} · 점 {len(c.x)}개")
@@ -244,8 +266,8 @@ def _run(r: Mapping[str, Any], types: Mapping[str, _TestType], kind: str) -> Mat
     conditions = tuple((label, _shown(given[key], dimension, unit)) for key, label, dimension, unit in t.fields
                        if given.get(key) not in (None, ""))
     return MatNexusRun(str(r["id"]), _line(r["code"]), _line(r["record_name"]), _line(r["material_name"]),
-                       _line(r["specimen_name"]), t.label, xs, ys, conditions, str(r["tested_at"] or "")[:10],
-                       _line(r.get("hold_reason")),
+                       _line(r["specimen_name"]), _line(r.get("specimen_standard")), t.label, xs, ys, conditions,
+                       str(r["tested_at"] or "")[:10], _line(r.get("hold_reason")),
                        "" if r.get("curve_origin", MEASURED) == MEASURED else _line(r.get("curve_origin_label") or r["curve_origin"]))
 
 
@@ -257,4 +279,5 @@ def _shown(value: Any, dimension: str, unit: str) -> str:
     return f"{value * factor + plus:.4g} {'' if name == '1' else name}".rstrip()
 
 
-__all__ = ["MatNexusCurves", "MatNexusRun", "MatNexusRuns", "MatNexusCurve", "mixed", "table_bytes", "write_tables", "x_kind_of"]
+__all__ = ["MatNexusCurves", "MatNexusRun", "MatNexusRuns", "MatNexusCurve", "mixed", "opposite", "table_bytes", "write_tables",
+           "x_kind_of"]
