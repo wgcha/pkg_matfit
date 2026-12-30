@@ -50,10 +50,12 @@
       51a 듀폰 프레임 시편, 51b 재료 표의 속도 열, 51c [초기값 추정] 창, 51d 시험기, 51e 지그·치수(원형 구멍 지름을 누름),
       51f 사각 구멍, 51g 케이스별 하중과 어림 줄, 51h 대상 시편 3D, 51i 확정 현황, 51j 3번 탭의 데이터, 51k 4 › 두 단계 계획,
       51l 피팅 변수 창, 51m 5번 탭(두 단계를 마친 실행), 51n 6번 탭 결과(고속 단계), 51o 시험 레시피 불러오기 창
+  52  오버몰드(다이를 감싸는 몰딩, 1280×720, 예시 값·Mock): 52a 켜기 전(몰딩이 다이 위에 얹힌 3블록), 52b 켠 뒤 평면·단면,
+      52c 3D(몰딩 앞쪽을 자름), 52d 몰딩이 다이보다 낮은 오류, 52e 3점굽힘 검사(52e2 단면 그림), 52f 소형충격 미리보기
 환경 변수 MATFIT_CAPTURE_ONLY=chit 이면 08 장면만, =recent 이면 09 장면만, =solver 이면 10 장면만,
 =pkgimport 이면 11 장면만, =blocks 이면 31 장면만, =friction 이면 32 장면만, =recipe-split 이면 33 장면만,
 =verify 이면 47 장면만, =coupon 이면 48 장면만, =tape 이면 49 장면만, =tape-fit 이면 50 장면만,
-=tape-impact 이면 51 장면만 만든다(11·31·32·33·47~51은 이 값일 때만 만든다). 31·32·33·47~51은
+=tape-impact 이면 51 장면만, =overmold 이면 52 장면만 만든다(11·31·32·33·47~52는 이 값일 때만 만든다). 31·32·33·47~52는
 머리글 프로젝트 폴더를 예시 경로로 바꿔 찍는다.
 머신 프로필은 APPDATA를 작업 폴더로 돌려 실제 사용자 파일을 건드리지 않는다.
 """
@@ -222,6 +224,10 @@ def main() -> int:
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "blocks":     # 다단 블록(단계 16 PR C) 장면만
         blocks_scenes(qapp, out, shots)
+        print("\n".join(shots))
+        return 0
+    if os.environ.get("MATFIT_CAPTURE_ONLY") == "overmold":   # 오버몰드(단계 34) 장면만
+        overmold_scenes(qapp, out, shots)
         print("\n".join(shots))
         return 0
     if os.environ.get("MATFIT_CAPTURE_ONLY") == "friction":   # 지그↔시편 마찰(단계 18 D2) 장면만
@@ -878,6 +884,102 @@ def blocks_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
     settle(qapp, 0.5)
     _show_checks(qapp, mp, ch, ("블록 TIED 면", "면내 최소 요소 폭"))
     snap(win, "31f_chit_block_preview", 1.4)
+    win.close()
+
+
+def overmold_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None:
+    """52 오버몰드(단계 34): 시편 설계 탭에서 켜기와 3점굽힘·소형충격 미리보기(1280×720, 예시 치수, Mock)."""
+    from ap_pkg_matfit.application import project_templates as pt
+    from ap_pkg_matfit.bootstrap import AppOverrides, build_app
+    from ap_pkg_matfit.domain.geometry import Block, Layer, PackageSpec
+    from ap_pkg_matfit.ui.main_window import MainWindow
+    from tests.fixtures.chit_project import make_chit_project
+    from tests.fixtures.make_project import FakeClock, Sleeper
+
+    def window(a) -> MainWindow:  # noqa: ANN001
+        w = MainWindow(a, poll_interval_ms=50)
+        w.resize(1280, 720)
+        w.show()
+        _example_header(w, r"D:\projects\demo")
+        return w
+
+    def snap(w, name: str, sec: float = 1.0) -> None:  # noqa: ANN001
+        settle(qapp, sec)
+        w.grab().save(str(out / f"{name}.png"))
+        shots.append(name)
+
+    def page(w, tab: str):  # noqa: ANN001, ANN202
+        mp = w.pages["model"]
+        w.tabs.setCurrentWidget(mp)
+        mp.sub_tabs.setCurrentIndex(getattr(mp, tab))
+        return mp
+
+    # 52a~d 시편 설계: 기판 16×16, 다이 9×8, 몰딩은 다이 위에 얹힌 채로 시작해 체크박스를 누른다
+    app = make_project(WORK / "overmold_pkg", budgets=(6, 4)).app()
+    app.project_service.update_baseline(_SUB_DAF)
+    app.project_service.update_package(PackageSpec("pkg_a", 16.0, 16.0, (
+        Layer("substrate", 0.3, "sub"), Layer("die_attach", 0.05, "daf", block=1), Layer("die", 0.2, "die", block=1),
+        Layer("mold", 0.3, "emc", block=2)),
+        blocks=(Block("substrate", 16.0, 16.0), Block("die", 9.0, 8.0, 0, 1.0, -0.5), Block("mold", 6.0, 6.0, 1))))
+    win = window(app)
+    mp = page(win, "pkg_tab_index")
+    ed = mp.package_editor
+    ed.select_block(2)
+    snap(win, "52a_before")
+    ed.overmold_check.click()
+    snap(win, "52b_overmold_on")
+    mp.pkg_preview.tabs.setCurrentIndex(1)
+    snap(win, "52c_overmold_3d")
+    mp.pkg_preview.tabs.setCurrentIndex(0)
+    ed.set_cell(0, 2, "0.2")
+    snap(win, "52d_mold_too_thin")
+    win.close()
+
+    # 52e 3점굽힘 [미리보기] 단면(n자)과 검사
+    bapp = build_app(WORK / "overmold_bend", "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(),
+                                                                       launch_worker=False))
+    pt.create_project(bapp.project_service, "bending_3point", "demo", "Demo", profile="mock_test",
+                      links=bapp.recipe_links)
+    bapp.project_service.update_package(PackageSpec("pkg_a", 14.0, 4.0, (
+        Layer("substrate", 0.3, "die"), Layer("die", 0.3, "die", block=1), Layer("mold", 0.7, "emc", block=2)),
+        blocks=(Block("substrate", 14.0, 4.0), Block("die", 6.0, 2.0, 0, 0.5, 0.25),
+                Block("mold", 14.0, 4.0, 0, overmold=True))))
+    win = window(bapp)
+    mp = page(win, "bend_tab_index")
+    bend = mp.bend
+    if bend.method_id is None:
+        print("굽힘 방법:", bend.new_method(), bend.message.text())
+    print("굽힘 미리보기:", bend.apply_and_generate(), bend.message.text())
+    pump(qapp, lambda: not bend.task_busy(), 300)
+    settle(qapp, 0.5)
+    bend.view_tabs.setCurrentIndex(1)
+    settle(qapp, 0.5)
+    _show_checks(qapp, mp, bend, ("블록 TIED 면", "면내 최소 요소 폭"))
+    snap(win, "52e_bend_checks")
+    snap(bend.view_tabs, "52e2_bend_section", 0.2)
+    win.close()
+
+    # 52f 소형충격(전면 압축) 미리보기
+    capp = make_chit_project(WORK / "overmold_chit", budget=6, datasets=False).app()
+    capp.project_service.update_package(PackageSpec("pkg_pop", 14.0, 14.0, (
+        Layer("substrate", 0.2, "die"), Layer("die", 0.2, "die", block=1), Layer("mold", 0.45, "emc", block=2)),
+        blocks=(Block("substrate", 14.0, 14.0), Block("die", 7.0, 6.0, 0, 0.5, 0.0),
+                Block("mold", 12.0, 12.0, 0, overmold=True))))
+    win = window(capp)
+    mp = page(win, "impact_tab_index")
+    ch = mp.chit
+    ch.show_tab("jig")
+    ch.set_load("compression", "front")
+    ch.new_id_edit.setText("mold_front")
+    print("52f 방법:", ch.new_method(), ch.message.text())
+    ch.generate()
+    pump(qapp, lambda: not ch.busy, 180)
+    settle(qapp, 0.5)
+    ch.viewer.rig_check.setChecked(False)
+    ch.viewer.focus_check.setChecked(True)
+    ch.viewer.explode_check.setChecked(True)
+    settle(qapp, 0.5)
+    snap(ch.viewer, "52f_chit_preview")
     win.close()
 
 

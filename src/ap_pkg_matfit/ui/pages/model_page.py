@@ -110,7 +110,7 @@ def tab_side(kinds: Iterable[TestKind]) -> str:
 
 
 def _same_geometry(a: Any, b: Any) -> bool:
-    """편집기 PKG와 저장본 형상이 같은가(표 표시 자릿수 차이는 무시: 상대 1e-6). 블록(이름·크기·놓이는 곳·dx·dy)과
+    """편집기 PKG와 저장본 형상이 같은가(표 표시 자릿수 차이는 무시: 상대 1e-6). 블록(이름·크기·놓이는 곳·dx·dy·오버몰드)과
     층의 소속 블록(Layer.block)도 본다."""
     def close(x: float, y: float) -> bool:
         return math.isclose(float(x), float(y), rel_tol=1e-6, abs_tol=1e-9)
@@ -120,7 +120,8 @@ def _same_geometry(a: Any, b: Any) -> bool:
                     and getattr(la, "block", 0) == getattr(lb, "block", 0)
                     for la, lb in zip(a.layers, b.layers))
             and len(ab) == len(bb)
-            and all(x.name == y.name and x.on_block == y.on_block and close(x.length_mm, y.length_mm)
+            and all(x.name == y.name and x.on_block == y.on_block and x.overmold == y.overmold
+                    and close(x.length_mm, y.length_mm)
                     and close(x.width_mm, y.width_mm) and close(x.offset_x_mm, y.offset_x_mm)
                     and close(x.offset_y_mm, y.offset_y_mm) for x, y in zip(ab, bb)))
 

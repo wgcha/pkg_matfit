@@ -8,7 +8,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping
 
-from ..geometry import PackageSpec, block_centers, block_layer_indices, block_z_ranges, is_layered, package_height
+from ..geometry import (
+    PackageSpec,
+    block_centers,
+    block_layer_indices,
+    block_z_ranges,
+    is_layered,
+    mold_indices,
+    package_height,
+)
 
 THIN_FRACTION = 0.1
 _EPS = 1e-9
@@ -48,13 +56,18 @@ def center_stack(pkg: PackageSpec) -> tuple[StackLayer, ...] | None:
                 if abs(centers[k][0]) <= 0.5 * float(b.length_mm) + _EPS
                 and abs(centers[k][1]) <= 0.5 * float(b.width_mm) + _EPS]
     out = []
+    inside = mold_indices(pkg)
     for k in sorted(covering, key=lambda k: (zr[k][0], k)):
         b = pkg.blocks[k]
         z = zr[k][0]
+        top = max((zr[j][1] for j in covering if inside[j] == k), default=z)      # 몰딩: 중심을 덮는 다이 윗면
         for i in groups[k]:
             la = pkg.layers[i]
             t = float(la.thickness_mm)
-            out.append(StackLayer(la.material, t, z, float(b.width_mm), float(b.length_mm), k))
+            if top <= z + _EPS:
+                out.append(StackLayer(la.material, t, z, float(b.width_mm), float(b.length_mm), k))
+            elif z + t > top + _EPS:                        # 오버몰드: 다이 위에 남은 몰딩만 센다
+                out.append(StackLayer(la.material, z + t - top, top, float(b.width_mm), float(b.length_mm), k))
             z += t
     return tuple(sorted(out, key=lambda s: (s.z_bottom, s.block)))
 
