@@ -808,3 +808,56 @@ def test_chit_tabs_fit_1280x720(make_window, tmp_path, pump):
             key, [(type(a).__name__, a.horizontalScrollBar().maximum()) for a in areas])
     row = ch.delete_btn
     assert row.mapTo(win, row.rect().topRight()).x() <= win.width()
+
+
+# ---------------------------------------------------------------- 직접 부착(단계 35)
+
+def test_direct_mount_from_new_recipe_to_confirmed_model(qapp, tmp_path, pump):
+    """하중 조건 '직접 부착' → 지그·PCB 칸이 사라지고 충격면 연결 칸이 보인다 → 접촉만으로 바꿔 확정하면 덱에 TIED가 없다."""
+    app, p = _combo_panel(tmp_path)
+    svc = app.recipe_links.service("rig")
+    try:
+        p.show_tab("conditions")
+        assert p.contact_combo.isHidden()                                # 다른 하중 조건에는 없는 칸
+        _combo_to(p.load_combo, "direct")
+        _combo_to(p.side_combo, "front")
+        assert not p.contact_combo.isHidden() and "PCB" not in p.side_combo.itemText(1)
+        _press(p.new_btn)
+        assert p.method_id == "direct_front" and "충격면" in p.message.text(), p.message.text()
+        assert svc.method("direct_front").chit.direct_contact == "tied" and not p.unsaved
+        assert all(p.groups[g].isHidden() for g in ("supports", "plate", "pcb")) and not p.groups["tip"].isHidden()
+        assert p.spins["mesh.pcb_size_mm"].isHidden() and not p.spins["mesh.pkg_size_mm"].isHidden()
+        assert "'충격면 연결'" in p.rig_board_note.text() and not p.rig_board_note.isHidden()
+        _combo_to(p.contact_combo, "automatic")
+        assert p.unsaved and p.diagram.value_text("direct_contact") == "접촉만(닿아 있음)"
+        tip0 = cm.tip_absolute(p.values())
+        _spin(p.point_a, "1")
+        _press(p.point_apply_btn)
+        assert cm.tip_absolute(p.values()) == pytest.approx(tip0) and "패키지를 옮겼" in p.message.text()
+        assert "PCB" not in p.message.text()
+        p.friction.fs_spin.setValue(0.2)
+        assert p.confirm()
+        _idle(p, pump)
+        m = svc.method("direct_front")
+        assert (m.chit.load_type, m.chit.direct_contact, m.chit.contacts.friction) == ("direct", "automatic", 0.2)
+        deck, = (app.project_root / "test_recipes" / "direct_front--pkg_a").glob("*/model.k")
+        text = deck.read_text(encoding="utf-8")
+        assert "matfit_package_mount" in text and "*CONTACT_TIED" not in text
+        _combo_to(p.recipe_combo, CHIT_METHOD_ID)                         # 다른 레시피로 가면 칸이 돌아온다
+        assert p.contact_combo.isHidden() and not p.groups["pcb"].isHidden() and p.rig_board_note.isHidden()
+        assert p.side_combo.itemText(1) == cm.SIDE_LABELS["rear"]
+    finally:
+        p.wait()
+        p.close()
+
+
+def test_direct_mount_with_the_rig_pcb_left_tells_what_to_do(panel, chit_app, pump):
+    panel.import_rig(str(FULL_RIG), FULL_RIG_ID)
+    _idle(panel, pump)
+    rec = chit_app.rigs.get(FULL_RIG_ID)
+    pcb = next(p.pid for p in rec.model.parts if p.name.upper().startswith("PCB"))
+    assert panel.set_role(pcb, "fixed")
+    panel.set_load("direct", "front")
+    assert str(pcb) in panel.rig_board_note.text() and "'빼기'" in panel.rig_board_note.text()
+    assert panel.set_role(pcb, "drop")
+    assert "빼기" not in panel.rig_board_note.text() and not panel.rig_board_note.isHidden()

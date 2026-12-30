@@ -7,6 +7,9 @@
   k2 패키지 바닥 ↔ PCB(TIED OFFSET), k3 팁 앞면 ↔ 대상(패키지 층 + PCB, AUTOMATIC), k4~ 비접합 층 경계(같은 블록
   안), 그 뒤 후면 압축 홈, 그 뒤 다단 블록 TIED(블록 인덱스 순, 단계 16 PR B).
 - 파트 세트(sid = ids.set + 100 + j): j0 고정구, j1 PCB, j2 대상(층 + PCB), j3 장착 rig 파트.
+- 직접 부착(`load_type="direct"`, 계약 stage35): 지그·PCB가 없어 PCB 자리에 장착 rig 파트(충격면)가 온다(j1, j2). k2는 붙임이면
+  충격면에 닿는 면 ↔ 장착 파트(TIED OFFSET), 접촉만이면 패키지 층 전부(j4) ↔ 장착 파트(AUTOMATIC, 마찰). 붙임인데 닿지
+  않는 파트가 충격면을 마주 보면(뒤집은 블록 PKG, 가져온 패키지) k0이 그 파트들 ↔ 장착 파트의 AUTOMATIC 접촉이다.
 - 하중 채널이 센서 단면(`ForceChannelSpec.contact == "section"`)이면 model.k에 센서 파트 하나만 담은 파트 세트
   (sid = ids.set + `SET_SECTION_PARTS`)와 `*DATABASE_CROSS_SECTION_PLANE_ID`(csid `SECTION_CSID`)를, case.k에
   `*DATABASE_SECFORC`를 넣는다. 시험기 원본 단면은 `*DATABASE_`라 rig_fixed.k에서 빠지므로 세트 범위가 겹치지 않는다.
@@ -71,14 +74,16 @@ class _Parts:
 
     def __init__(self, recipe: RigRecipe, mesh: MeshResult) -> None:
         ids = recipe.ids
-        self.recipe = recipe
+        self.recipe, self.mesh = recipe, mesh
         self.parts: list[PartInfo] = list(mesh.parts)
         self.layers = [p for p in self.parts if p.role == "layer"]
         self.nonlayer = [p for p in self.parts if p.role != "layer"]
         self.fixtures = [p for p in self.parts if p.role == "fixture"]
         boards = [p for p in self.parts if p.role == "board"]
         tips = [p for p in self.parts if p.role == "impactor"]
-        self.rig_board = int(recipe.chit.rig_board_pid)     # > 0: 시험기 PCB를 그대로 쓴다(생성 지그·PCB 없음)
+        self.direct = recipe.chit.load_type == "direct"
+        # > 0: 생성 지그·PCB 없이 시험기 파트에 바로 놓는다(시험기 PCB, 직접 부착이면 장착 파트 = 충격면)
+        self.rig_board = int(recipe.rig.interface.mount_pid if self.direct else recipe.chit.rig_board_pid)
         if self.rig_board:
             ok = not boards and not self.fixtures and len(tips) == 1 and bool(self.layers)
         else:
@@ -102,6 +107,16 @@ class _Parts:
         if ns is None or ns.node_ids.size != 1:
             raise MatfitError(ErrorCode.INVALID_INPUT, "팁 이력 절점 세트(tip_history)가 없다")
         return int(ns.node_ids[0])
+
+    def untied(self) -> list[int]:
+        """직접 부착의 붙임에서 충격면에 묶이지 않는데 충격면을 마주 볼 수 있는 층 파트. 적층 PKG와 전면 블록 PKG는 밑면 전체가
+        묶이므로 없다."""
+        pkg = self.recipe.package
+        if not is_imported(pkg) and not (len(pkg.blocks) > 1 and self.recipe.chit.side == "rear"):
+            return []
+        on = np.isin(self.mesh.elements, np.unique(self.sets["package_bottom"].segments)).any(axis=1)
+        tied = set(np.unique(self.mesh.element_part_ids[on]).tolist())
+        return [p.part_id for p in self.layers if p.part_id not in tied]
 
     def unbonded_pairs(self) -> list[tuple[PartInfo, PartInfo]]:
         layers = self.recipe.package.layers
@@ -148,7 +163,7 @@ def _sets_and_contacts(lay: "_Parts", recipe: RigRecipe, seg_names: tuple[str, .
     L: list[str] = []
     if not lay.rig_board:
         L += _part_list(lay.pset[PSET_FIXTURE], "fixtures", [p.part_id for p in lay.fixtures])
-    L += _part_list(lay.pset[PSET_PCB], "pcb", [lay.pcb_pid])
+    L += _part_list(lay.pset[PSET_PCB], "rig_mount" if lay.direct else "pcb", [lay.pcb_pid])
     L += _part_list(lay.pset[PSET_TARGET], "tip_target", [p.part_id for p in lay.layers] + [lay.pcb_pid])
     if not lay.rig_board:
         L += _part_list(lay.pset[PSET_MOUNT], "rig_mount", [int(recipe.rig.interface.mount_pid)])
@@ -177,8 +192,11 @@ def _sets_and_contacts(lay: "_Parts", recipe: RigRecipe, seg_names: tuple[str, .
         else:
             L += _contact(auto, lay.cid[K_BOARD], "matfit_pcb_fixture", ssid, lay.pset[PSET_FIXTURE],
                           sstyp, 2, *fric)
-    L += _contact("*CONTACT_TIED_SURFACE_TO_SURFACE_OFFSET_ID", lay.cid[K_PACKAGE], "matfit_package_pcb",
-                  lay.sets["package_bottom"].set_id, lay.pset[PSET_PCB], 0, 2)
+    if lay.direct:
+        L += _direct_contacts(lay, recipe)
+    else:
+        L += _contact("*CONTACT_TIED_SURFACE_TO_SURFACE_OFFSET_ID", lay.cid[K_PACKAGE], "matfit_package_pcb",
+                      lay.sets["package_bottom"].set_id, lay.pset[PSET_PCB], 0, 2)
     L += _contact(auto, lay.cid[K_TIP], "matfit_tip_target", lay.sets["tip_front"].set_id,
                   lay.pset[PSET_TARGET], 0, 2, *fric)
     return L
@@ -217,6 +235,24 @@ def _block_tied(lay: "_Parts", recipe: RigRecipe, cid0: int) -> list[str]:
             ids.append(s.set_id)
         L += _contact("*CONTACT_TIED_SURFACE_TO_SURFACE_ID", cid0 + k, f"matfit_block_{blk.name}",
                       ids[0], ids[1], 0, 0)
+    return L
+
+
+def _direct_contacts(lay: "_Parts", recipe: RigRecipe) -> list[str]:
+    """직접 부착의 패키지 ↔ 충격면(장착 파트) 접촉. 접촉만이면 층 전부를 자동 접촉으로 두어 눌리거나 튀어도 맞는다. 붙임이면 닿는
+    면을 묶고, 닿지 않는 파트(뒤집은 블록 PKG의 낮은 블록, 가져온 패키지의 솔더볼 사이)는 내려앉을 때 충격면을 뚫지 않게 자동
+    접촉을 더한다."""
+    auto, fric = "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE_ID", _friction(recipe)
+    sid, mount = recipe.ids.set + SET_PART_LIST_OFFSET + GROOVE_PSET, lay.pset[PSET_PCB]
+    if recipe.chit.direct_contact == "automatic":
+        L = _part_list(sid, "package_layers", [p.part_id for p in lay.layers])
+        return L + _contact(auto, lay.cid[K_PACKAGE], "matfit_package_mount", sid, mount, 2, 2, *fric)
+    L = _contact("*CONTACT_TIED_SURFACE_TO_SURFACE_OFFSET_ID", lay.cid[K_PACKAGE], "matfit_package_mount",
+                 lay.sets["package_bottom"].set_id, mount, 0, 2)
+    free = lay.untied()
+    if free:
+        L += _part_list(sid, "package_untied", free)
+        L += _contact(auto, lay.cid[K_MOUNT], "matfit_package_mount_gap", sid, mount, 2, 2, *fric)
     return L
 
 

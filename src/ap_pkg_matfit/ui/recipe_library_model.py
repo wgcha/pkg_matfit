@@ -19,6 +19,7 @@ from ap_pkg_matfit.application.compression_recipes import CompressionMethod
 from ap_pkg_matfit.application.dupont_layout import NORMAL, SHEAR, DupontLayout
 from ap_pkg_matfit.application.tape_recipes import TapeMethod
 from ap_pkg_matfit.domain.errors import MatfitError
+from ap_pkg_matfit.domain.labels import DIRECT_CONTACT_KO
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import chit_model
 from ap_pkg_matfit.ui.view_models import describe_error
@@ -209,6 +210,7 @@ def _chit_labels() -> dict[str, ValueLabel]:
         f"{c}.mesh.gap_tolerance_mm": ValueLabel("메쉬 검사 간격 허용 [mm]"),
         f"{c}.mesh.solid_elform": ValueLabel("요소 계산 방식(ELFORM)"),
         f"{c}.contacts.board": ValueLabel("PCB와 지그 연결", choices={"tied": "붙임", "automatic": "접촉"}),
+        f"{c}.direct_contact": ValueLabel("충격면 연결", choices=DIRECT_CONTACT_KO),
         f"{c}.output_dt_s": ValueLabel("출력 간격 [s]", none="자동"),
         f"{c}.rig_board_pid": ValueLabel("시험기 PCB 사용", choices={0: "새로 만듦"}, text=lambda v: f"파트 {v}"),
     }

@@ -5,7 +5,7 @@ stage18e-recipe-split-ui.md §2).
 위에 소형충격 칸만 채운다. 위 줄: [방법 ▾ "chit_rear · 확정 1/2"] [새 ID] [새로 만들기] [복사] [삭제],
 그 아래 라이브러리 상태 줄(단계 25, `RecipeLibraryActions`).
 하위 탭: 시험기(`RigBox`: 가져오기·파트 역할·인터페이스, 바꾸면 바로 저장) → 위치 조건(조건 1개 = 방법 1개: 하중 조건·방향·
-타점, [타점 적용]·[조건 추가] = `copy_method` 후 타점 적용·저장) → 지그·치수(받침판/지지·PCB·팁·메쉬·마찰 = 방법 값)
+직접 부착의 충격면 연결·타점, [타점 적용]·[조건 추가] = `copy_method` 후 타점 적용·저장) → 지그·치수(받침판/지지·PCB·팁·메쉬·마찰 = 방법 값)
 → 케이스별 하중(조건 = 방법 ID, PKG = 그 방법 적용 PKG) → 적용 PKG(☑ 바꾸면 바로 저장) → 조합 현황(행 PKG × 열 방법).
 위치 조건·지그·치수 탭 아래 = 변수 도식(공통 틀 `set_diagram`, 칸을 누르면 그 변수를 빨간 치수선으로).
 
@@ -40,6 +40,7 @@ from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import rig_board_candidate
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import is_specimen
+from ap_pkg_matfit.domain.labels import DIRECT_CONTACT_KO, DIRECT_NAME
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import chit_model as cm, combo_model as km, theme
 from ap_pkg_matfit.ui._app import AppLike
@@ -60,6 +61,7 @@ KIND = cm.RIG_LINK_KIND                 # 이 패널이 다루는 시험 레시�
 _GROUP_COLUMN = {"supports": 0, "plate": 0, "placement": 0, "pcb": 1, "tip": 2, "mesh": 2}
 DESCRIPTION = ("시험기 .k는 그대로 두고 팁·지그·PCB 위치(시험 레시피)를 정한 뒤 대상 PKG마다 [미리보기]로 검사하고 "
                "[시험 레시피 확정]으로 PKG별 시험 모델을 확정합니다.")
+_ID_PREFIX = {"compression": "comp", "bending": "bend", "direct": "direct"}      # 새 시험 레시피 ID 앞부분(하중 조건)
 ID_TIP = "영문 소문자·숫자·_·-, 40자 이내, '--'·앞뒤 '-' 금지(비우면 자동)"
 CONFIRM_TIP = ("이 시험 레시피의 대상 PKG 중 확정 안 된 PKG별 시험 모델을 확정합니다(검사는 확정 때도 합니다). 확정 모델에 model.k·"
                "rig_fixed.k를 씁니다. 확정했는데 확정 모델이 반영 안 된 케이스가 있으면 반영합니다.")
@@ -147,6 +149,9 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self.side_combo = QComboBox()
         for k, v in cm.SIDE_LABELS.items():
             self.side_combo.addItem(v, k)
+        self.contact_combo = QComboBox()        # 직접 부착만: 패키지 ↔ 시험기 충격면
+        for k, v in DIRECT_CONTACT_KO.items():
+            self.contact_combo.addItem(v, k)
         self.rot_combo = QComboBox()
         self.rot_combo.addItem("0°", 0)
         self.rot_combo.addItem("90°", 90)
@@ -182,15 +187,17 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         cdl = QVBoxLayout(cond_tab)
         cdl.setContentsMargins(0, 8, 0, 0)
         cdl.setSpacing(8)
-        hint = QLabel("조건 하나 = 시험 레시피 하나입니다. 전면은 패키지 쪽을, 후면은 PCB 쪽을 팁이 칩니다. 타점은 "
-                      "패키지 중심에서 팁 축까지의 거리이며, 시험기와 팁은 그대로 두고 지그·PCB·패키지를 옮깁니다.")
+        hint = QLabel("조건 하나 = 시험 레시피 하나입니다. 전면은 패키지 쪽을, 후면은 PCB 쪽을 팁이 칩니다. 직접 부착은 지그와 PCB "
+                      "없이 패키지를 시험기 충격면에 놓습니다. 타점은 패키지 중심에서 팁 축까지의 거리이며, 시험기와 팁은 그대로 "
+                      "두고 나머지를 옮깁니다.")
         hint.setWordWrap(True)
         theme.muted(hint)
         cdl.addWidget(hint)
-        cform = QFormLayout()
+        cform = self._cond_form = QFormLayout()
         cform.setVerticalSpacing(6)
         cform.addRow("하중 조건", self.load_combo)
         cform.addRow("방향", self.side_combo)
+        cform.addRow("충격면 연결", self.contact_combo)
         cdl.addLayout(cform)
         self.point_box = QGroupBox("타점 [mm] — 충격 축 -x면 a = Y, b = Z")
         pbl = QHBoxLayout(self.point_box)
@@ -213,6 +220,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         # ---------------------------------------------------------- 지그·치수: 지그·PCB·팁·메쉬·마찰(= 방법 값)
         self.spins: dict[str, QDoubleSpinBox | QSpinBox] = {}
         self.groups: dict[str, QGroupBox] = {}
+        self._forms: dict[str, QFormLayout] = {}
         grid = QGridLayout()                    # 1행: 세 열(지그·PCB·팁·메쉬), 2행: 마찰 묶음(앞 두 열 폭)
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(8)
@@ -252,7 +260,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
                 form.addRow("계산 질량", self.tip_mass_label)
             if gk == "mesh":
                 form.addRow(self.tip_mesh_label)
-            self.groups[gk] = box
+            self.groups[gk], self._forms[gk] = box, form
             cols[_GROUP_COLUMN[gk]].addWidget(box)
         # 지그↔시편 마찰(단계 18 D2, 방법 chit.contacts): 팁↔대상·비접합 층·후면 홈·PCB↔고정구(automatic) 접촉.
         # 세 열 아래, 앞 두 열 폭 묶음: 열 안에 두면 그 열이 넓어져 1280×720에서 팁 칸이 가로로 더 밀려나고, 세 열 전체
@@ -262,16 +270,15 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         grid.addWidget(self.friction, 1, 0, 1, 2)
         for c in cols:
             c.addStretch(1)
-        for c in (self.load_combo, self.side_combo, self.rot_combo, self.tip_mat_combo):
+        for c in (self.load_combo, self.side_combo, self.contact_combo, self.rot_combo, self.tip_mat_combo):
             c.currentIndexChanged.connect(self._form_changed)
         self.tip_shape_combo.currentIndexChanged.connect(self._tip_shape_changed)
         self.pocket_check.toggled.connect(self._form_changed)
         holder = QWidget()
         hl = QVBoxLayout(holder)
         hl.setContentsMargins(0, 0, 4, 0)
-        self.rig_board_note = QLabel("")       # 시험기 지그·PCB를 그대로 쓸 때 안내(그때 지그·PCB 칸은 숨긴다)
+        self.rig_board_note = QLabel("")       # 시험기 지그·PCB를 그대로 쓰거나 직접 부착일 때 안내(그때 지그·PCB 칸은 숨긴다)
         self.rig_board_note.setWordWrap(True)
-        theme.set_badge(self.rig_board_note, "info")
         self.rig_board_note.setVisible(False)
         hl.addWidget(self.rig_board_note)
         hl.addLayout(grid)
@@ -309,7 +316,8 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         # ---------------------------------------------------------- 변수 도식(위치 조건·지그·치수 탭 아래)·검사 실패 위치
         self.diagram: ChitDiagram = ChitDiagram()   # 입력 변수 도식(포커스된 칸 강조)
         self._diagram_widgets: dict[int, str] = {id(self.point_a): "point.a", id(self.point_b): "point.b",
-                                                 id(self.load_combo): "load", id(self.side_combo): "side"}
+                                                 id(self.load_combo): "load", id(self.side_combo): "side",
+                                                 id(self.contact_combo): "direct_contact"}
         self.set_diagram(self.diagram)
         self.generate_btn.setToolTip("PKG·폼 편집을 저장하고 대상 PKG마다 형상·메쉬를 만들어 검사합니다(확정하지 않음).")
         self.confirm_btn.setToolTip(CONFIRM_TIP)
@@ -784,8 +792,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
     def suggest_method_id(self, load_type: str | None = None, side: str | None = None) -> str:
         """새 방법 ID 기본값: 하중 조건·방향(예: comp_rear, 생략 = 위치 조건 탭 칸), 있으면 `_2` …(`_new_id`)."""
         load_type = load_type or self.load_combo.currentData()
-        load = "comp" if load_type == "compression" else "bend"
-        return f"{load}_{side or self.side_combo.currentData() or 'front'}"
+        return f"{_ID_PREFIX.get(str(load_type), 'bend')}_{side or self.side_combo.currentData() or 'front'}"
 
     def _new_id(self, base: str | None) -> str | None:
         """[새 ID] 칸(비우면 base, 있으면 base_2 …, base None = 서비스 기본). 형식·중복 오류면 메시지 후 ""."""
@@ -838,7 +845,8 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self._method_id = mid
         self._read()
         self._show()
-        how = ("시험기 지그·PCB를 그대로 씁니다" if self._rig_pcb_hint
+        how = (f"지그·PCB 없이 {rec.model.rig_id}의 충격면에 패키지를 바로 놓습니다" if load == "direct"
+               else "시험기 지그·PCB를 그대로 씁니다" if self._rig_pcb_hint
                else f"{rec.model.rig_id}의 새로 생성한 파트 치수로 채웠습니다")
         self.say_done(f"새 시험 레시피 {mid}: {how}. 대상 PKG {', '.join(m.applies_to) or '없음'} — [미리보기] 뒤 "
                       "[시험 레시피 확정].", "success")
@@ -899,6 +907,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
                     sp.setValue(values[k])
             self.load_combo.setCurrentIndex(max(0, self.load_combo.findData(values.get("load_type"))))
             self.side_combo.setCurrentIndex(max(0, self.side_combo.findData(values.get("side"))))
+            self.contact_combo.setCurrentIndex(max(0, self.contact_combo.findData(values.get("direct_contact", "tied"))))
             self.rot_combo.setCurrentIndex(max(0, self.rot_combo.findData(values.get("placement.rotation_deg", 0))))
             self.tip_mat_combo.setCurrentIndex(max(0, self.tip_mat_combo.findData(values.get("tip.material"))))
             self.tip_shape_combo.setCurrentIndex(self.tip_shape_combo.findData(cm.tip_shape(self.values())))
@@ -915,6 +924,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
                              for k, sp in self.spins.items()}
         v["load_type"] = self.load_combo.currentData()
         v["side"] = self.side_combo.currentData()
+        v["direct_contact"] = self.contact_combo.currentData()
         v["placement.rotation_deg"] = int(self.rot_combo.currentData() or 0)
         v["tip.material"] = self.tip_mat_combo.currentData()
         v["plate.pocket"] = self.pocket_check.isChecked()
@@ -966,13 +976,18 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
                 else []) + cm.check_values(v)
 
     def _update_visibility(self) -> None:
-        """하중 조건·시험기 PCB 사용 여부에 맞춰 지그·PCB 칸을 보이거나 숨긴다."""
+        """하중 조건·시험기 PCB 사용 여부에 맞춰 지그·PCB 칸을 보이거나 숨긴다. 직접 부착은 지그·PCB 칸이 없고 충격면 연결 칸이 있다."""
         load = self.load_combo.currentData()
-        rig_pcb = self._rig_pcb_hint
-        self.diagram.set_mode(str(load), bool(rig_pcb))
+        direct, rig_pcb = load == "direct", self._rig_pcb_hint
+        self.diagram.set_mode(str(load), self._on_rig_board)
         self.groups["supports"].setVisible(load == "bending" and not rig_pcb)
         self.groups["plate"].setVisible(load == "compression" and not rig_pcb)
-        self.groups["pcb"].setVisible(not rig_pcb)
+        self.groups["pcb"].setVisible(not direct and not rig_pcb)
+        self._cond_form.setRowVisible(self.contact_combo, direct)
+        for key in ("mesh.fixture_size_mm", "mesh.pcb_size_mm"):
+            self._forms["mesh"].setRowVisible(self.spins[key], not direct)
+        for i in range(self.side_combo.count()):
+            self.side_combo.setItemText(i, cm.side_label(str(load), self.side_combo.itemData(i)))
         pin = self.tip_shape_combo.currentData() == cm.PIN
         for k in cm.PIN_KEYS:
             self._tip_form.setRowVisible(self.spins[k], pin)
@@ -980,10 +995,26 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             label = self._tip_form.labelForField(self.spins[k])
             assert isinstance(label, QLabel)
             label.setText(name if pin else cm.FIELDS[k].label)
-        self.rig_board_note.setVisible(bool(rig_pcb))
-        if rig_pcb:
+        self.rig_board_note.setVisible(direct or bool(rig_pcb))
+        theme.set_badge(self.rig_board_note, "warning" if direct and rig_pcb else "info")
+        if direct:
+            self.rig_board_note.setText(
+                f"{DIRECT_NAME}인데 시험기 파일의 PCB(파트 {rig_pcb})가 '그대로 사용'입니다. '시험기' 탭에서 그 PCB와 지그의 역할을 "
+                "'빼기'로 바꾸세요." if rig_pcb else
+                f"{DIRECT_NAME}: 지그와 PCB를 만들지 않고 패키지를 시험기 충격면에 바로 놓습니다. 붙일지(TIED) 닿아만 있게 할지는 "
+                "'위치 조건'의 '충격면 연결'에서 고릅니다.")
+        elif rig_pcb:
             self.rig_board_note.setText(f"시험기 지그·PCB 사용: PCB 파트 {rig_pcb}에 패키지를 붙이고 팁만 새로 만듭니다. "
                                         "지그·PCB 조립(TIED 등)은 시험기 원본을 그대로 씁니다.")
+
+    @property
+    def _on_rig_board(self) -> bool:
+        """시험기의 지그·PCB 위에 패키지를 놓는 조건인가(그러면 타점을 옮길 수 없다). 직접 부착은 PCB를 쓰지 않는다."""
+        return bool(self._rig_pcb_hint) and self.load_combo.currentData() != "direct"
+
+    def _moving(self) -> str:
+        """타점을 옮길 때 움직이는 부품 이름."""
+        return "패키지" if self.load_combo.currentData() == "direct" else "지그·PCB·패키지"
 
     # ---- 타점 조건
     def apply_impact_point(self, a: float, b: float) -> bool:
@@ -991,14 +1022,14 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         if self.method() is None:
             self._say("먼저 시험 레시피를 고르거나 만드세요.", "warning")
             return False
-        if self._rig_pcb_hint:
+        if self._on_rig_board:
             self._say("시험기 지그·PCB를 그대로 쓰는 레시피는 지그·PCB를 옮길 수 없어 타점을 바꿀 수 없습니다. "
                       "PCB를 '새로 생성'으로 바꿔 지그·PCB를 새로 만드세요.", "warning")
             return False
         self.set_values(cm.move_impact_point(self.values(), a, b))
         ta, tb = cm.tip_absolute(self.values())
         self._say(f"타점 ({a:g}, {b:g}) mm 적용 — 팁 축은 시험기 기준 ({ta:g}, {tb:g})에 고정, "
-                  "지그·PCB·패키지를 옮겼습니다([미리보기]·[시험 레시피 확정] 때 저장).", "success")
+                  f"{self._moving()}를 옮겼습니다([미리보기]·[시험 레시피 확정] 때 저장).", "success")
         return True
 
     def add_impact_condition(self, a: float, b: float, method_id: str | None = None) -> str | None:
@@ -1007,7 +1038,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         if m is None or self.svc is None or self.links is None:
             self._say("먼저 시험 레시피를 고르거나 만드세요.", "warning")
             return None
-        if self._rig_pcb_hint:
+        if self._on_rig_board:
             self.apply_impact_point(a, b)          # 안내 메시지만(시험기 지그·PCB는 옮길 수 없다)
             return None
         if not self.flush("조건 추가"):
@@ -1043,7 +1074,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             sp.blockSignals(True)
             sp.setValue(v)
             sp.blockSignals(False)
-        self.point_box.setEnabled(not self._rig_pcb_hint)
+        self.point_box.setEnabled(not self._on_rig_board)
 
     def _form_changed(self, *_a: object) -> None:
         if self._loading:
@@ -1054,6 +1085,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self._update_visibility()
         self.diagram.set_values({**{k: sp.value() for k, sp in self.spins.items()},
                                  "side": self.side_combo.currentData(),
+                                 "direct_contact": self.contact_combo.currentData(),
                                  "point.a": self.point_a.value(), "point.b": self.point_b.value()})
         load = self.load_combo.currentData()
         for w in (self.pocket_check, self.spins["plate.groove_offset_mm"]):      # 홈은 후면 압축에만 판다
@@ -1328,7 +1360,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         kind = "경계면" if len(pv.rig_scene.quads) else "외곽 크기(bbox)"
         axis = pv.assembly.axis
         self.view_title.setText(f"{pv.draft.recipe_id} · {cm.LOAD_LABELS[pv.draft.chit.load_type]} · "
-                                f"{cm.SIDE_LABELS.get(pv.draft.chit.side, pv.draft.chit.side)} · 충격 축 {axis}")
+                                f"{cm.side_label(pv.draft.chit.load_type, pv.draft.chit.side)} · 충격 축 {axis}")
         self.viewer.set_chit(nodes, els, epids, parts, (sn, sq, _sp) if len(sq) else None,
                              label=f"새로 만든 요소 {len(els):,} · 고정 시험기 {kind} {len(sq):,}",
                              home=cm.default_view(axis), impact_dir=cm.impact_direction(axis),
