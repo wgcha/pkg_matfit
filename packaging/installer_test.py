@@ -189,6 +189,7 @@ def import_data(project: Path, value: int, expect: int = 0) -> str:
 
 def main() -> int:
     from ap_pkg_matfit import __version__
+    from ap_pkg_matfit.infrastructure.files.version_guard import PROJECT_STAMP
     from tests.fixtures.make_project import make_project
 
     a = ARGS
@@ -211,6 +212,8 @@ def main() -> int:
     step("2. mock 실행(설치된 worker)")
     fx = make_project(work / "proj", budgets=(8, 6))
     proj = Path(fx.root)
+    # 픽스처는 이 소스의 버전을 적는다. 이전 버전에서 만든 프로젝트로 맞춘다(아니면 첫 저장부터 버전이 바뀐 것으로 보고 백업한다)
+    (proj / PROJECT_STAMP).write_text(json.dumps({"last": OLD, "newest": OLD}), encoding="utf-8")
     finish(proj, submit(proj, fx.recipe_path, "mock_test"), "succeeded")
     gen, pid, _ = worker_row(proj)
     finish(proj, submit(proj, fx.recipe_path, "mock_test"), "succeeded")
