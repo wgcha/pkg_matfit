@@ -17,8 +17,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import rig_blocks
-from .chit_geometry import apex_terms, contact_block, tip_sag
-from .chit_spec import BoxPart, ChitAssembly, ChitBlock, ChitMeshSpec, ChitSpec, IdPlan
+from .chit_geometry import apex_terms, contact_block, tip_rise
+from .chit_spec import BoxPart, ChitAssembly, ChitBlock, ChitMeshSpec, ChitSpec, IdPlan, TipPart
 from .errors import ErrorCode, Issue, MatfitError
 from .geometry import BlockGeom, PackageSpec, is_imported
 from .mesh import (
@@ -36,6 +36,7 @@ from .mesh import (
     scaled_jacobians,
 )
 from .rig import IdUse, RigMesh, RigPart, to_global
+from .tip_pin import pin_block, pin_mesh_plan
 from .rig_blocks import (  # noqa: F401 - 옮긴 이름을 예전 경로(chit_mesh.<이름>)로도 쓴다
     DEFAULT_ID_BASE,
     ID_KINDS,
@@ -155,9 +156,13 @@ def _layer_groups(asm: ChitAssembly) -> list[range]:
     return [range(b.first_layer, b.first_layer + len(b.layer_n) - 1) for b in asm.blocks]
 
 
+def _pin(tip: TipPart) -> tuple[float, float]:
+    return tip.pin_diameter, tip.pin_length
+
+
 def _tip_in_disk(asm: ChitAssembly, b: ChitBlock) -> bool:
     return any(k == b.index for k, _, _ in apex_terms((b,), asm.tip.center_a, asm.tip.center_b, asm.tip.diameter,
-                                                      asm.tip.cap_radius))
+                                                      asm.tip.cap_radius, _pin(asm.tip)))
 
 
 def _block_axes(asm: ChitAssembly, spec: ChitMeshSpec) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -221,8 +226,8 @@ def _block_tied_sets(asm: ChitAssembly, canon: np.ndarray, eidx: np.ndarray, pid
 
 
 def _tip_block(asm: ChitAssembly, spec: ChitMeshSpec) -> tuple[np.ndarray, np.ndarray, int, np.ndarray]:
-    """조립 형상의 팁(`rig_blocks._tip_block`)."""
-    return rig_blocks._tip_block(asm.tip, spec)
+    """조립 형상의 팁: 원통형은 `rig_blocks._tip_block`, 돌출 핀형은 `tip_pin.pin_block`."""
+    return pin_block(asm.tip, spec) if asm.tip.pin_diameter > 0 else rig_blocks._tip_block(asm.tip, spec)
 
 
 # ---------------------------------------------------------------- 메쉬
@@ -261,8 +266,10 @@ def element_estimate(asm: ChitAssembly, spec: ChitMeshSpec) -> dict[str, float]:
             layers = cells(n, size, spec.pcb_min_layers if board else 1)
         out[key] += layers * cells(a, size) * cells(w, size)
     tip = asm.tip
-    q, m, _h, _capped = _tip_divisions(tip.diameter, tip.cap_radius, spec)
+    q, m, _h, _capped = _tip_divisions(tip.pin_diameter or tip.diameter, tip.cap_radius, spec)
     out["tip_axial_size_mm"] = float(q * q + 4 * q * m) * cells(tip.length, spec.tip_axial_size_mm)
+    if tip.pin_diameter > 0 and out["tip_axial_size_mm"] <= MAX_ELEMENTS:     # 핀형: 몸통 고리·종횡비로 줄인 층까지 센 계획
+        out["tip_axial_size_mm"] = float(pin_mesh_plan(tip, spec).elements)
     return out
 
 
@@ -595,14 +602,19 @@ def _box_depth(l1: np.ndarray, h1: np.ndarray, l2: np.ndarray, h2: np.ndarray) -
 
 def _cyl_depth(asm: ChitAssembly, lo: np.ndarray, hi: np.ndarray, curved: bool = False) -> float:
     """팁 원기둥 ↔ 상자 겹침 깊이. curved면 상자 최근접점(축 거리 d ≤ r)의 팁 곡면 높이 apex + sag(d)를 팁 앞면으로
-    본다(블록 PKG 층 상자, 계약 stage16b §5). 평팁이면 같은 값."""
+    본다(블록 PKG 층 상자, 계약 stage16b §5). 평팁이면 같은 값. 돌출 핀형은 핀과 몸통 두 원기둥 중 깊은 쪽이다."""
     tp = asm.tip
+    if tp.pin_diameter > 0:
+        body = dataclasses.replace(tp, apex_n=tp.apex_n + tp.pin_length, length=tp.length - tp.pin_length, cap_radius=None,
+                                   pin_diameter=0.0, pin_length=0.0)
+        pin = dataclasses.replace(tp, diameter=tp.pin_diameter, length=tp.pin_length, pin_diameter=0.0, pin_length=0.0)
+        return max(_cyl_depth(dataclasses.replace(asm, tip=t), lo, hi, curved) for t in (pin, body))
     r = tp.diameter / 2.0
     da = max(lo[1] - tp.center_a, 0.0, tp.center_a - hi[1])
     db = max(lo[2] - tp.center_b, 0.0, tp.center_b - hi[2])
     front = tp.apex_n
     if curved and math.hypot(da, db) <= r:
-        front = tp.apex_n + tip_sag(math.hypot(da, db), tp.cap_radius)
+        front = tp.apex_n + tip_rise(math.hypot(da, db), tp.cap_radius)
     dn = min(hi[0], tp.apex_n + tp.length) - max(lo[0], front)
     if da == 0.0 and db == 0.0:
         lat = r + min(tp.center_a - lo[1], hi[1] - tp.center_a, tp.center_b - lo[2], hi[2] - tp.center_b)
@@ -801,18 +813,20 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
 
 
 def _block_tip_gap(c: _Ctx, apex: float, layers: Sequence[int]) -> tuple[float, float]:
-    """블록 PKG 전면 tip_gap(계약 stage16b §5): 층 절점 중 팁 축 거리 ρ ≤ r + 1e-9인 절점의 apex_mesh + sag(ρ) − n
+    """블록 PKG 전면 tip_gap(계약 stage16b §5): 층 절점 중 팁 축 거리 ρ ≤ r + 1e-9인 절점의 apex_mesh + rise(ρ) − n
     최솟값(메쉬)과 설계 gap(꼭짓점 − apex 최대 항)."""
     tp = c.asm.tip
     pts = c.canon[np.unique(c.eidx[np.isin(c.pidx, list(layers))])]
     rho = np.hypot(pts[:, 1] - tp.center_a, pts[:, 2] - tp.center_b)
     near = rho <= tp.diameter / 2.0 + 1e-9
     if tp.cap_radius is None:
-        sag = np.zeros(len(rho))
+        rise = np.zeros(len(rho))
     else:
         R = float(tp.cap_radius)
-        sag = R - np.sqrt(np.maximum(R * R - rho * rho, 0.0))
-    g_mesh = float((apex + sag[near] - pts[near, 0]).min()) if near.any() else math.inf
-    best = contact_block(c.asm.blocks, tp.center_a, tp.center_b, tp.diameter, tp.cap_radius)
+        rise = R - np.sqrt(np.maximum(R * R - rho * rho, 0.0))
+    if tp.pin_diameter > 0:
+        rise = np.where(rho > tp.pin_diameter / 2.0 + 1e-9, tp.pin_length, rise)
+    g_mesh = float((apex + rise[near] - pts[near, 0]).min()) if near.any() else math.inf
+    best = contact_block(c.asm.blocks, tp.center_a, tp.center_b, tp.diameter, tp.cap_radius, _pin(tp))
     g_design = tp.apex_n - best[1] if best is not None else math.inf
     return g_mesh, g_design

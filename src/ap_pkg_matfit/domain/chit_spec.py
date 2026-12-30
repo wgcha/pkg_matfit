@@ -74,13 +74,18 @@ class PlacementSpec:
 
 @dataclass(frozen=True, slots=True)
 class TipSpec:
-    diameter_mm: float
-    length_mm: float
+    """충격체 팁. 형상 유형은 둘이다: 원통형(`pin_diameter_mm` = 0)과 돌출 핀형(몸통 원통의 충격면 가운데에 가는 원기둥이
+    튀어나옴). `length_mm`은 두 유형 모두 앞 꼭짓점에서 뒷면까지이고, `cap_radius_mm`은 때리는 끝(핀이 있으면 핀 끝)의 R이다."""
+    diameter_mm: float                  # 몸통 지름
+    length_mm: float                    # 전체 길이(핀 포함)
     cap_radius_mm: float | None         # None = 평팁
     material: ImpactorSpec
     offset_a_mm: float = 0.0
     offset_b_mm: float = 0.0
     initial_gap_mm: float = 0.01
+    # 돌출 핀: 지름(0 = 돌출 없음)과 몸통 앞면에서 앞 꼭짓점까지 길이(둥근 끝 포함). 0이면 저장·해시에서 빠진다
+    pin_diameter_mm: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
+    pin_length_mm: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +213,8 @@ class TipPart:
     diameter: float
     length: float
     cap_radius: float | None
+    pin_diameter: float = field(default=0.0, metadata={OMIT_DEFAULT: True})     # 돌출 핀(`TipSpec`). 0 = 원통형
+    pin_length: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)

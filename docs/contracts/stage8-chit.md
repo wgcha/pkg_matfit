@@ -92,6 +92,7 @@ class PlacementSpec: offset_a_mm: float = 0.0; offset_b_mm: float = 0.0; rotatio
 class TipSpec:       diameter_mm: float; length_mm: float; cap_radius_mm: float | None        # None = 평팁
                      material: ImpactorSpec; offset_a_mm: float = 0.0; offset_b_mm: float = 0.0
                      initial_gap_mm: float = 0.01
+                     pin_diameter_mm: float = 0.0; pin_length_mm: float = 0.0                 # 돌출 핀형(§7). 0이면 저장·해시에서 빠짐
 class ChitMeshSpec:  fixture_size_mm: float = 1.0; pcb_size_mm: float = 0.5; pcb_min_layers: int = 2
                      pkg_size_mm: float = 0.25; pkg_max_size_n_mm: float = 0.1; min_elements_per_layer: int = 2
                      tip_quadrant_divisions: int = 4; tip_radial_divisions: int = 3; tip_axial_size_mm: float = 1.0
@@ -115,6 +116,7 @@ class BoxPart:       name: str; role: Literal["fixture", "board", "layer"]; mate
                      lo: Vec3; hi: Vec3                       # 정준 (n, a, b)
                      window: tuple[float, float, float, float] | None = None   # (a0, a1, b0, b1) 관통 창
 class TipPart:       apex_n: float; center_a: float; center_b: float; diameter: float; length: float; cap_radius: float | None
+                     pin_diameter: float = 0.0; pin_length: float = 0.0                       # §7
 class ChitAssembly:  axis: ImpactAxis; origin: Vec3; boxes: tuple[BoxPart, ...]; tip: TipPart
                      layer_n: tuple[float, ...]; target: Literal["package", "pcb"]; mount_pid: int
 def package_geometry_hash(pkg: PackageSpec) -> str
@@ -410,3 +412,33 @@ UI는 `App` 서비스만 호출한다(기존 독립성 규칙). 새 파일 `ui/p
 | JH-1 등 취성 재료 모델 | 재료 모델 플러그인 과제로 기록만(`plastic_erosion@1` 유지) |
 | S9 설계안 비교의 chit 케이스 | v1은 `INVALID_INPUT`. 레시피 단위 비교는 후속 |
 | 긴 형식(`LONG=Y`)·`*PARAMETER`·`*ELEMENT_SHELL` rig | 판독 거부·보존만. 필요 시 판독기 확장 |
+
+## 7. 돌출 핀형 충격체 팁 (2026-12-30)
+
+팁의 형상 유형은 원통형과 돌출 핀형 두 가지다. 핀형은 몸통 원통의 충격면 가운데에 가는 원기둥(핀)이 튀어나온 모양이다. 유형을 따로
+저장하지 않고 핀 치수가 있으면 핀형이다(둘 다 0 = 원통형, 저장·해시에서 빠져 확정한 시험 레시피는 그대로).
+
+| 칸 | 뜻 |
+| --- | --- |
+| `diameter_mm` | 몸통 지름 |
+| `length_mm` | 핀 끝 꼭짓점에서 몸통 뒷면까지 전체 길이(원통형과 같은 정의) |
+| `pin_diameter_mm`, `pin_length_mm` | 핀 지름, 몸통 앞면에서 핀 끝 꼭짓점까지 길이(둥근 끝 포함) |
+| `cap_radius_mm` | 때리는 끝, 곧 핀 끝의 구면 R(None = 평평, 핀 반지름과 같으면 반구). 몸통 앞면은 평평하다 |
+
+- 검사(`chit_geometry.pin_faults`, 저장·확정과 화면이 함께 씀): 핀 지름과 길이는 둘 다 있거나 둘 다 0, 핀 지름 < 몸통 지름, 핀 길이 <
+  전체 길이, R ≥ 핀 반지름, 핀 길이 > 끝 곡면의 높이. 이때 원통형의 "R ≥ 팁 반지름"은 보지 않는다.
+- 앞면 높이(`tip_rise`): 핀 안에서는 끝 곡면의 높이, 핀 밖에서는 핀 길이. 다단 패키지에서 먼저 닿는 블록과 꼭짓점 위치, `tip_gap`, 겹침
+  검사가 모두 이것을 쓴다. 핀 길이가 옆 블록의 단차보다 짧으면 몸통 앞면이 옆 블록에 먼저 닿는 것으로 놓는다.
+- 메쉬(`domain/tip_pin.py`): 핀 단면은 원통형 팁과 같은 O-grid이고 둘레 분할을 바깥으로 이어 몸통 고리를 만든다. 핀과 몸통은 절점을
+  공유한다. 핀의 잔 격자는 몸통 안에서 깊이(몸통 반지름만큼)에 따라 단면 전체로 퍼지고, 축 방향 층은 핀 끝에서 뒤로 가며 커진다.
+  팁 메쉬 칸(곡면 요소·각도·분할·앞면 첫 층)은 핀 끝에 적용한다. 반구에 가까운 끝은 마지막 고리를 넓혀 요소가 찌그러지지 않게 하고,
+  종횡비 기준을 넘길 자동 분할은 그 안으로 줄인다(직접 넣은 분할은 그대로).
+- 접촉면 `tip_front` = 핀 끝 + 핀 옆면 + 몸통 앞면. 핀이 깊이 들어가 몸통이 닿아도 접촉이 이어진다.
+- 처음 값(화면에서 형상을 바꿀 때, `chit_model.shape_values`): 핀 지름 = 몸통 지름 / 4, 핀 길이 = min(몸통 지름, 전체 길이) / 2,
+  R = 0.6 × 핀 지름, 곡면 요소 = 핀 지름 / 10, 곡면 각도 6°. 예시일 뿐이다. 원통형으로 되돌리면 그 레시피에서 쓰던 값이 돌아온다.
+- 시험용 가상 솔버는 접촉 반지름에 핀 지름을 쓴다(핀의 휘어짐과 몸통이 닿는 것은 반영하지 않는다).
+- 테이프 고속·고속 전단 시험은 같은 `TipSpec`을 쓰지만 원통형만 받는다(핀 값이 있으면 오류).
+- 확인하지 못한 것: 실제 LS-DYNA 실행. 핀 끝은 닿는 자리가 좁아 패키지 요소 크기가 결과에 크게 작용할 수
+  있다. 팁 접촉은 원통형과 같은 `*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE`라, 패키지 요소가 침식으로 지워진 뒤 새로 드러난 면까지 핀이
+  닿는지도 실제 해석에서 확인해야 한다.
+- 시험: `tests/unit/test_tip_pin.py`, `tests/ui/test_chit_model.py`·`test_chit_panel.py`·`test_variable_diagram.py`의 핀 항목.

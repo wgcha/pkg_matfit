@@ -187,6 +187,9 @@ def _chit_labels() -> dict[str, ValueLabel]:
         off = re.search(r"\(0=([^)]*)\)", f.label)
         out[chit_model.value_path(key)] = ValueLabel(bare, chit_model.value_scale(key), {0: off[1]} if off else {},
                                                      off[1] if off else NO_VALUE)
+    for key in chit_model.PIN_KEYS:
+        path = chit_model.value_path(key)
+        out[path] = replace(out[path], choices={0: "없음(원통형)"})
     out |= {f"{c}.supports": ValueLabel("지그 지지 L/R"), f"{c}.plate": ValueLabel("받침판")}
     for (_k, label, none), key in zip(_FRICTION, chit_model.FRICTION_KEYS):
         out[f"{c}.{key}"] = ValueLabel(label, none=none)
@@ -260,7 +263,10 @@ def _dupont_labels(layout: DupontLayout) -> dict[str, ValueLabel]:
     circle = layout.method_type("labels", None, layout.default_spec())   # type: ignore[arg-type] # 시험기 칸은 아래에서 따로 더한다
     plate = circle.spec.jig_plate
     rect = replace(circle, spec=replace(circle.spec, jig_plate=replace(plate, opening=replace(plate.opening, shape="rect"))))
-    return {**{f"rig.{k}": v for k, v in RIG_LABELS.items()}, **_tape_labels(layout.test.recipe_link or "", circle, rect), **ID_LABELS}
+    pin = {f"spec.{k}": ValueLabel(f"팁 {chit_model.FIELDS[k].label} [mm]", choices={0: "없음(원통형)"})     # 칸은 없다(늘 0)
+           for k in chit_model.PIN_KEYS}
+    return {**{f"rig.{k}": v for k, v in RIG_LABELS.items()}, **_tape_labels(layout.test.recipe_link or "", circle, rect), **pin,
+            **ID_LABELS}
 
 
 VALUE_LABELS: dict[str, Mapping[str, ValueLabel]] = {"rig": _chit_labels(), "bend": _bend_labels(),

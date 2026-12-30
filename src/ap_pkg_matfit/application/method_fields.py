@@ -175,7 +175,8 @@ def _rig_limits() -> dict[str, tuple[float, float]]:
     size, offset, mesh = (0.0, 1000.0), (-500.0, 1000.0), (0.0, 100.0)
     blocks = {"supports": ("thickness_mm", "width_mm", "length_mm", "span_mm"),
               "plate": ("thickness_mm", "size_a_mm", "size_b_mm", "groove_width_mm"),
-              "pcb": ("thickness_mm", "size_a_mm", "size_b_mm"), "placement": (), "tip": ("diameter_mm", "length_mm")}
+              "pcb": ("thickness_mm", "size_a_mm", "size_b_mm"), "placement": (),
+              "tip": ("diameter_mm", "length_mm", "pin_diameter_mm", "pin_length_mm")}
     out = {f"chit.{g}.{k}": size for g, names in blocks.items() for k in names}
     out |= {f"chit.{g}.offset_{ab}_mm": offset for g in blocks for ab in "ab"}
     out |= {f"chit.{g}.material.{k}": lim for g in ("supports", "plate", "pcb")
@@ -204,7 +205,10 @@ def _rig_rules() -> MethodRules:
         "pcb": ("PCB", board),
         "placement": ("패키지", {"offset_a_mm": "위치 오프셋 a", "offset_b_mm": "위치 오프셋 b", "rotation_deg": "회전"}),
         "tip": ("충격체 팁", {
-            "diameter_mm": "지름", "length_mm": "길이", "cap_radius_mm": "곡률 R(비우면 평팁)", "initial_gap_mm": "초기 간격",
+            "diameter_mm": "지름", "length_mm": "길이",
+            "pin_diameter_mm": "돌출 지름(0 = 원통형. 충격면 가운데에 튀어나온 핀)",
+            "pin_length_mm": "돌출 길이(0 = 원통형. 둥근 끝을 포함하고, 팁 길이 안에 들어간다)",
+            "cap_radius_mm": "곡률 R(비우면 평팁)", "initial_gap_mm": "초기 간격",
             "offset_a_mm": "오프셋 a", "offset_b_mm": "오프셋 b", **_TIP_MATERIAL}),
         "mesh": ("메쉬", {
             "fixture_size_mm": "크기 지그", "pcb_size_mm": "크기 PCB", "pkg_size_mm": "크기 패키지",
@@ -292,7 +296,9 @@ def _tape_impact_rules() -> MethodRules:
                "spec.contacts.board": "지그 판과 받침 연결", "spec.contacts.friction": _FRICTION["friction_static"],
                **{f"spec.contacts.{k}": _FRICTION[k] for k in ("friction_dynamic", "friction_decay")}}
     return MethodRules(
-        TAPE_IMPACT_LINK.kind, tape_impact_method_path, labels, {**_COMMON_LOCKED, **_RIG_LOCKED},
+        TAPE_IMPACT_LINK.kind, tape_impact_method_path, labels,
+        {**_COMMON_LOCKED, **_RIG_LOCKED,
+         **{f"spec.tip.{k}": "테이프 시험의 팁은 원통형만 씁니다" for k in ("pin_diameter_mm", "pin_length_mm")}},
         {f"spec.mesh.{k}": _CRITERIA for k in _CHECKS}, _tape_impact_limits(),
         when={f"{_HOLE}.{name}": (f"{_HOLE}.shape", shape) for shape, names in OPENING_SIZES.items() for name, _label in names})
 
