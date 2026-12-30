@@ -3,6 +3,9 @@
 좌표는 정준 (n, a, b)(계약 stage8-chit.md §4). 원점 = 장착 중심(`RigInterface.mount_center`)을
 장착 기준면(n0 = `mount_face`)에 투영한 점이라 장착면은 n = 0이다. 모든 a·b 오프셋은 이 원점 기준이고,
 패키지 중심 = `PlacementSpec` 오프셋, 팁 축 = 패키지 중심 + `TipSpec` 오프셋.
+
+직접 부착(`load_type="direct"`, 계약 stage33)은 지그·PCB 상자가 없다: 패키지가 장착면(n = 0)에 바로 놓이고 팁은 늘 패키지를
+친다. 전면 = 패키지 밑면(PCB 쪽)이 충격면에 닿고 윗면을, 후면 = 뒤집어 윗면이 닿고 밑면을 친다.
 """
 from __future__ import annotations
 
@@ -264,16 +267,24 @@ NEW_DRAFT_MESH = ChitMeshSpec(tip_axial_size_mm=2.0, tip_cap_size_mm=1.0, tip_ca
 
 # 다단 블록 PKG(단계 16 PR B). 전면 타점 한도는 가정(사용자 확인 전): PCB가 꼭짓점 높이를 정하는 경우를 없앤다
 BLOCK_TIP_OUTSIDE_MSG = "블록 PKG 전면 타점은 PKG 외곽 안이어야 한다"
+RIG_BOARD_DIRECT_MSG = ("직접 부착은 지그·PCB 없이 충격면에 붙이는데 시험기 파일의 PCB(파트 {})가 '그대로 사용'이다 — '시험기' 탭에서 "
+                        "그 PCB와 지그의 역할을 '빼기'로 바꾸라")
 _TIP_TOL = 1e-9                         # 팁 원판·타점 한도의 닫힌 범위 허용차(mm)
 
 
 FRICTION_PATH = "chit.contacts.friction"     # 마찰 검사 Issue 경로(오류·경고 모두)
+SLIP_MSG = ("충격면에 닿아 있기만 하는데 정적 마찰 μs가 0이라 패키지가 옆으로 그대로 미끄러진다 — '지그·치수' 탭의 마찰에 "
+            "값을 넣거나 TIED로 붙이라")
 
 
 def friction_issues_of(spec: ChitSpec) -> tuple[Issue, ...]:
-    """CHIT 접촉 마찰(정적 μs = `contacts.friction`, 동적 μd, 감쇠 DC) 검사 오류·경고(단계 18 D2, path FRICTION_PATH)."""
+    """CHIT 접촉 마찰(정적 μs = `contacts.friction`, 동적 μd, 감쇠 DC) 검사 오류·경고(단계 18 D2, path FRICTION_PATH).
+    직접 부착을 접촉만으로 두고 마찰이 0이면 경고한다: 패키지를 옆으로 잡아 주는 것이 마찰뿐이다."""
     c = spec.contacts
-    return friction_issues(c.friction, c.friction_dynamic, c.friction_decay, FRICTION_PATH)
+    out = friction_issues(c.friction, c.friction_dynamic, c.friction_decay, FRICTION_PATH)
+    if spec.load_type == "direct" and spec.direct_contact == "automatic" and c.friction == 0:
+        out += (Issue(ErrorCode.INVALID_INPUT, FRICTION_PATH, SLIP_MSG, "warning"),)
+    return out
 
 
 def normalized_friction(spec: ChitSpec) -> ChitSpec:
@@ -314,12 +325,17 @@ def _validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
         if not (_fin(m.nu) and 0 <= m.nu < 0.5):
             bad(f"{path}.nu", f"0 ≤ ν < 0.5여야 한다: {m.nu!r}")
 
-    if spec.load_type not in ("compression", "bending"):
+    direct = spec.load_type == "direct"
+    if spec.load_type not in ("compression", "bending", "direct"):
         bad("load_type", f"알 수 없는 하중 조건: {spec.load_type!r}")
     if spec.side not in ("front", "rear"):
         bad("side", f"알 수 없는 면: {spec.side!r}")
+    if spec.direct_contact not in ("tied", "automatic"):
+        bad("direct_contact", f"tied 또는 automatic이어야 한다: {spec.direct_contact!r}")
+    if direct and spec.rig_board_pid > 0:
+        bad("rig_board_pid", RIG_BOARD_DIRECT_MSG.format(spec.rig_board_pid))
 
-    s, p = spec.supports, spec.plate
+    s, p = (None, None) if direct else (spec.supports, spec.plate)     # 직접 부착은 지그·PCB 값을 쓰지 않는다
     if s is not None:
         need_pos(s, "supports", ("thickness_mm", "width_mm", "length_mm", "span_mm"))
         need_fin(s, "supports", ("offset_a_mm", "offset_b_mm"))
@@ -342,9 +358,10 @@ def _validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
     if spec.load_type == "compression" and p is None:
         bad("plate", "compression에는 받침판(plate)이 필요하다")
 
-    need_pos(spec.pcb, "pcb", ("thickness_mm", "size_a_mm", "size_b_mm"))
-    need_fin(spec.pcb, "pcb", ("offset_a_mm", "offset_b_mm"))
-    elastic(spec.pcb.material, "pcb.material")
+    if not direct:
+        need_pos(spec.pcb, "pcb", ("thickness_mm", "size_a_mm", "size_b_mm"))
+        need_fin(spec.pcb, "pcb", ("offset_a_mm", "offset_b_mm"))
+        elastic(spec.pcb.material, "pcb.material")
 
     need_fin(spec.placement, "placement", ("offset_a_mm", "offset_b_mm"))
     if spec.placement.rotation_deg not in (0, 90):
@@ -405,12 +422,12 @@ def _validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
         pkg_a, pkg_b = (a0, a1), (b0, b1)
     if pkg.blocks:                      # 다단 블록(단계 16 PR B): 높이 = 최대 윗면, 외곽 = 블록 0(지금 식 그대로)
         H = package_height(pkg)
-        if spec.side == "front":        # 전면 타점 한도(가정): 팁 축이 블록 0 평면(닫힌 범위) 안
+        if spec.side == "front" or direct:   # 팁이 패키지를 칠 때의 타점 한도(가정): 팁 축이 블록 0 평면(닫힌 범위) 안
             for f, half in (("offset_a_mm", pa / 2), ("offset_b_mm", pb / 2)):
                 v = float(getattr(t, f))
                 if abs(v) > half + _TIP_TOL:
                     bad(f"tip.{f}", f"{BLOCK_TIP_OUTSIDE_MSG}: {f} {v:.6g} mm, 허용 −{half:.6g} ~ {half:.6g} mm")
-    if spec.rig_board_pid > 0:          # 시험기 PCB·지그 사용: 외곽·간섭은 조립(시험기 PCB bbox)·메쉬 검사가 본다
+    if spec.rig_board_pid > 0 or direct:    # 시험기 PCB·지그나 충격면에 놓음: 외곽·간섭은 조립(그 파트 bbox)·메쉬 검사가 본다
         return tuple(issues)
     pcb = spec.pcb
     if (pkg_a[0] < pcb.offset_a_mm - pcb.size_a_mm / 2 - tol or pkg_a[1] > pcb.offset_a_mm + pcb.size_a_mm / 2 + tol
@@ -469,6 +486,27 @@ def groove_depth(plate: PlateSpec, height: float) -> float:
     return float(height) + float(plate.groove_offset_mm)
 
 
+def _base_part(axis: str, origin: Vec3, part: RigPart, name: str) -> BoxPart:
+    """패키지가 놓이는 시험기 파트(메쉬하지 않음)의 정준 상자."""
+    lo, hi = canonical_bbox(axis, origin, part.bbox)  # type: ignore[arg-type]
+    return BoxPart(name, "board", f"rig:{part.pid}", tuple(float(v) for v in lo),  # type: ignore[arg-type]
+                   tuple(float(v) for v in hi))  # type: ignore[arg-type]
+
+
+def _check_on_base(spec: ChitSpec, pkg: PackageSpec, base: BoxPart, what: str) -> None:
+    """패키지 외곽이 놓이는 시험기 파트의 a·b 범위 안인가. 아니면 INVALID_INPUT."""
+    if is_imported(pkg):
+        a0, a1, b0, b1 = package_footprint(spec, pkg)
+    else:
+        pa, pb = package_extent(spec, pkg)
+        ca, cb = float(spec.placement.offset_a_mm), float(spec.placement.offset_b_mm)
+        a0, a1, b0, b1 = ca - pa / 2, ca + pa / 2, cb - pb / 2, cb + pb / 2
+    tol = float(spec.mesh.gap_tolerance_mm)
+    if a0 < base.lo[1] - tol or a1 > base.hi[1] + tol or b0 < base.lo[2] - tol or b1 > base.hi[2] + tol:
+        msg = f"패키지 외곽이 {what} 밖으로 나간다"
+        raise MatfitError(ErrorCode.INVALID_INPUT, msg, issues=(Issue(ErrorCode.INVALID_INPUT, "chit.placement", msg),))
+
+
 def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSpec,
                    pkg: PackageSpec) -> ChitAssembly:
     """정준 좌표 조립 형상. 검사 오류 → INVALID_INPUT(issues)."""
@@ -484,24 +522,20 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
     pa, pb = package_extent(spec, pkg)
     ca, cb = float(spec.placement.offset_a_mm), float(spec.placement.offset_b_mm)
     rig_board: BoxPart | None = None
+    direct = spec.load_type == "direct"
     if spec.rig_board_pid > 0:
         bp = next((q for q in rig_parts if q.pid == spec.rig_board_pid), None)
         if bp is None or bp.bbox is None:
             raise MatfitError(ErrorCode.INVALID_INPUT,
                               f"시험기 PCB 파트 {spec.rig_board_pid}가 고정 파트에 없거나 bbox가 없다",
                               issues=(Issue(ErrorCode.INVALID_INPUT, "chit.rig_board_pid", "고정 PCB 파트가 아니다"),))
-        blo, bhi = canonical_bbox(config.interface.impact_axis, origin, bp.bbox)
-        rig_board = BoxPart(f"rig_pcb_{bp.pid}", "board", f"rig:{bp.pid}", tuple(float(v) for v in blo),  # type: ignore[arg-type]
-                            tuple(float(v) for v in bhi))  # type: ignore[arg-type]
-        pcb_bot, pcb_top = float(blo[0]), float(bhi[0])
-        if is_imported(pkg):
-            fa0, fa1, fb0, fb1 = package_footprint(spec, pkg)
-        else:
-            fa0, fa1, fb0, fb1 = ca - pa / 2, ca + pa / 2, cb - pb / 2, cb + pb / 2
-        tol = float(spec.mesh.gap_tolerance_mm)
-        if fa0 < blo[1] - tol or fa1 > bhi[1] + tol or fb0 < blo[2] - tol or fb1 > bhi[2] + tol:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "패키지 외곽이 시험기 PCB 밖으로 나간다",
-                              issues=(Issue(ErrorCode.INVALID_INPUT, "chit.placement", "패키지가 시험기 PCB 밖"),))
+        rig_board = _base_part(config.interface.impact_axis, origin, bp, f"rig_pcb_{bp.pid}")
+        pcb_bot, pcb_top = float(rig_board.lo[0]), float(rig_board.hi[0])
+        _check_on_base(spec, pkg, rig_board, "시험기 PCB")
+    elif direct:                        # 지그·PCB 없음: 장착 파트의 앞면(n = 0)이 충격면이다
+        rig_board = _base_part(config.interface.impact_axis, origin, mount, f"rig_mount_{mount.pid}")
+        pcb_bot = pcb_top = 0.0
+        _check_on_base(spec, pkg, rig_board, "시험기 충격면")
     elif spec.load_type == "compression":
         p = spec.plate
         assert p is not None
@@ -551,7 +585,10 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
     else:
         for la in pkg.layers:
             z.append(z[-1] + float(la.thickness_mm))
-    if spec.side == "front":
+    if direct and spec.side == "rear":  # 뒤집어 놓음: 윗면이 충격면(n = 0)에, 밑면(PCB 쪽)이 팁 쪽에
+        layer_n = tuple(z[-1] - zz for zz in z)
+        target_n, target = layer_n[0], "package"
+    elif spec.side == "front":
         layer_n = tuple(pcb_top + zz for zz in z)
         target_n, target = layer_n[-1], "package"
     else:
@@ -572,7 +609,7 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
                   cap_radius=None if t.cap_radius_mm is None else float(t.cap_radius_mm))
     return ChitAssembly(axis=config.interface.impact_axis, origin=origin, boxes=tuple(boxes), tip=tip,
                         layer_n=layer_n, target=target, mount_pid=int(mount.pid),  # type: ignore[arg-type]
-                        rig_board=rig_board)
+                        rig_board=rig_board, direct=direct)
 
 
 # ---------------------------------------------------------------- 다단 블록 PKG (단계 16 PR B)
@@ -625,7 +662,7 @@ def contact_block(blocks: Sequence[ChitBlock], center_a: float, center_b: float,
 
 
 def _chit_blocks(spec: ChitSpec, pkg: PackageSpec, n_face: float) -> tuple[ChitBlock, ...]:
-    """블록 PKG → 정준 블록(계약 stage16b §2). n_face = PCB 쪽 장착면 n(전면 PCB 윗면, 후면 PCB 밑면).
+    """블록 PKG → 정준 블록(계약 stage16b §2). n_face = PCB 쪽 장착면 n(전면 PCB 윗면, 후면 PCB 밑면, 직접 부착 후면 PKG 높이).
     블록 0은 지금 식(ca ± pa/2, cb ± pb/2), 블록 k는 (u, v) = (cx, cy)(rotation 90이면 (−cy, cx), 길이·폭 교환),
     a = ca + u ± 반폭, b = cb + s·v ± 반폭. n = n_face + s·z(전면 s = +1 팁 쪽으로 쌓임, 후면 s = −1 매달림)."""
     s = 1.0 if spec.side == "front" else -1.0
@@ -654,9 +691,10 @@ def _chit_blocks(spec: ChitSpec, pkg: PackageSpec, n_face: float) -> tuple[ChitB
 def _block_assembly(config: RigConfig, spec: ChitSpec, pkg: PackageSpec, origin: Vec3, mount: RigPart,
                     boxes: list[BoxPart], rig_board: BoxPart | None, pcb_bot: float, pcb_top: float) -> ChitAssembly:
     """블록 PKG 조립(계약 stage16b §2): 층 상자는 평탄 층 순서, asm.layer_n = 블록 0 경계.
-    전면 팁 꼭짓점 = max_b(top_b − sag(d_b)) + gap(PR A 굽힘 원호 간격 규칙), 후면은 PCB 윗면 + gap 그대로."""
-    front = spec.side == "front"
-    blocks = _chit_blocks(spec, pkg, pcb_top if front else pcb_bot)
+    전면 팁 꼭짓점 = max_b(top_b − sag(d_b)) + gap(PR A 굽힘 원호 간격 규칙), 후면은 PCB 윗면 + gap 그대로.
+    직접 부착 후면은 뒤집어 놓아 가장 높은 블록이 충격면(n = 0)에 닿고, 팁은 블록 0 밑면을 전면과 같은 식으로 친다."""
+    front, direct = spec.side == "front", spec.load_type == "direct"
+    blocks = _chit_blocks(spec, pkg, pcb_top if front else package_height(pkg) if direct else pcb_bot)
     for b in blocks:
         for j in range(len(b.layer_n) - 1):
             la = pkg.layers[b.first_layer + j]
@@ -666,7 +704,7 @@ def _block_assembly(config: RigConfig, spec: ChitSpec, pkg: PackageSpec, origin:
     ta = float(spec.placement.offset_a_mm) + float(t.offset_a_mm)
     tb = float(spec.placement.offset_b_mm) + float(t.offset_b_mm)
     cap = None if t.cap_radius_mm is None else float(t.cap_radius_mm)
-    if front:
+    if front or direct:
         best = contact_block(blocks, ta, tb, float(t.diameter_mm), cap)
         if best is None:        # 타점 한도(validate_chit)가 막으므로 내부 오류
             raise MatfitError(ErrorCode.INVALID_INPUT, BLOCK_TIP_OUTSIDE_MSG)
@@ -677,7 +715,7 @@ def _block_assembly(config: RigConfig, spec: ChitSpec, pkg: PackageSpec, origin:
                   diameter=float(t.diameter_mm), length=float(t.length_mm), cap_radius=cap)
     return ChitAssembly(axis=config.interface.impact_axis, origin=origin, boxes=tuple(boxes), tip=tip,
                         layer_n=blocks[0].layer_n, target=target, mount_pid=int(mount.pid),  # type: ignore[arg-type]
-                        rig_board=rig_board, blocks=blocks)
+                        rig_board=rig_board, blocks=blocks, direct=direct)
 
 
 def chit_warnings(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
@@ -715,6 +753,8 @@ def chit_geometry(recipe: RigRecipe, setup: TestSetup) -> Geometry:
     thickness = package_height(pkg) if pkg.blocks else z[-1]
     if spec.load_type == "bending" and spec.supports is not None:
         span = float(spec.supports.span_mm - spec.supports.width_mm)
+    elif spec.load_type == "direct":
+        span = package_extent(spec, pkg)[0]
     else:
         span = float(spec.pcb.size_a_mm)
     return Geometry(

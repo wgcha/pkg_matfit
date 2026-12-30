@@ -225,7 +225,13 @@ def diagnose(checks: Sequence[CheckResult], asm: ChitAssembly, mesh: MeshResult,
         boards = P.by_role("board") + P.by_role("fixture")
         pk = P.by_role("layer")
         sel = tuple(boards + pk)
-        if sel:
+        if sel and asm.direct:
+            lo = np.min([P.box[p][0] for p in sel], axis=0)
+            hi = np.max([P.box[p][1] for p in sel], axis=0)
+            out.append(CheckIssue("tie_gap", "패키지 ↔ 시험기 충격면", None, _v3(lo), _v3(hi), sel, (asm.mount_pid,), (),
+                                  "패키지가 시험기 충격면에서 떨어져 있거나 겹칩니다. 가져온 패키지면 시편 설계 탭의 '장착면'을, "
+                                  "시험기는 '시험기' 탭의 장착 파트를 확인하세요."))
+        elif sel:
             lo = np.min([P.box[p][0] for p in sel], axis=0)
             hi = np.max([P.box[p][1] for p in sel], axis=0)
             out.append(CheckIssue("tie_gap", "장착면 · 지그 · PCB · 패키지 접합면", None, _v3(lo), _v3(hi), sel, (),

@@ -17,18 +17,27 @@ from ap_pkg_matfit.application.method_fields import METHOD_RULES
 from ap_pkg_matfit.domain.chit_spec import (ChitMeshSpec, ChitSpec, ElasticSpec, PcbSpec, PlacementSpec, PlateSpec,
                                             RigRecipeDraft, SupportSpec, TipSpec)
 from ap_pkg_matfit.domain.friction import normalize_friction
+from ap_pkg_matfit.domain.labels import DIRECT_NAME
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.ui.view_models import quality_text
 
 RIG_LINK_KIND = "rig"      # 이 패널이 다루는 시험 레시피 연결 종류(TestKind.recipe_link)
 
 ROLE_LABELS: Mapping[str, str] = {"fixed": "그대로 사용", "replace": "새로 생성", "drop": "빼기"}
-LOAD_LABELS: Mapping[str, str] = {"compression": "압축(받침판)", "bending": "굽힘(지지 L/R)"}
+LOAD_LABELS: Mapping[str, str] = {"compression": "압축(받침판)", "bending": "굽힘(지지 L/R)",
+                                   "direct": f"{DIRECT_NAME}(지그·PCB 없음)"}
 SIDE_LABELS: Mapping[str, str] = {"front": "전면(패키지 쪽 충격)", "rear": "후면(PCB 쪽 충격)"}
+# 직접 부착에는 PCB가 없다: 후면 = 패키지를 뒤집어 놓고 밑면(솔더볼 쪽)을 친다
+DIRECT_SIDE_LABELS: Mapping[str, str] = {"front": "전면(패키지 윗면 충격)", "rear": "후면(뒤집어 놓고 밑면 충격)"}
 TIP_MATERIALS: Mapping[str, str] = {"rigid": "강체", "steel": "Steel", "aluminum": "Al", "urethane": "Urethane"}
 SOURCE_LABELS: Mapping[str, str] = {"mesh": "메쉬", "header": "파일 머리 주석(크기만)", "none": "없음"}
 # 메쉬 검사 결과에 저장돼 들어오는 옛 표기(recipe.json에 남는 글이라 저장 값은 그대로) → 화면 표기
 _MESH_TEXT_KO = (("rig_clearance로 검사", "시험기 간섭 항목으로 확인"), ("rig ID", "시험기 ID"), ("rig와", "시험기와"), ("rig_clearance", "시험기 간섭 검사"), ("rig", "시험기"))
+
+
+def side_label(load_type: str, side: str) -> str:
+    """방향 이름. 직접 부착은 PCB가 없어 말이 다르다."""
+    return (DIRECT_SIDE_LABELS if load_type == "direct" else SIDE_LABELS).get(side, side)
 
 
 def plain_mesh_text(text: object) -> str:
@@ -220,7 +229,7 @@ def field_label(key: str) -> str:
     return f"{_GROUP_TITLES.get(key.partition('.')[0], '')} {f.label}".strip() if f else key
 
 
-CHOICE_KEYS = ("load_type", "side", "placement.rotation_deg", "tip.material", "plate.pocket")
+CHOICE_KEYS = ("load_type", "side", "direct_contact", "placement.rotation_deg", "tip.material", "plate.pocket")
 
 _FALLBACK_ELASTIC = ElasticSpec(7.0e4, 0.33, 2.7e-9)
 
@@ -237,7 +246,7 @@ def to_values(draft: RigRecipeDraft) -> dict[str, Any]:
     """초안 → 폼 값(평평한 dict, 표시 단위)."""
     c = draft.chit
     s, p = _support(c), _plate(c)
-    v: dict[str, Any] = {"load_type": c.load_type, "side": c.side,
+    v: dict[str, Any] = {"load_type": c.load_type, "side": c.side, "direct_contact": c.direct_contact,
                          "placement.rotation_deg": int(c.placement.rotation_deg),
                          "tip.material": c.tip.material.material, "plate.pocket": bool(p.pocket)}
     for k in ("thickness_mm", "width_mm", "length_mm", "span_mm", "offset_a_mm", "offset_b_mm"):
@@ -334,6 +343,7 @@ def apply_values(draft: RigRecipeDraft, values: Mapping[str, Any]) -> RigRecipeD
                        friction_decay=_pick(values, old, "contacts.friction_decay", co.friction_decay))
     chit = replace(c, load_type=str(values.get("load_type", c.load_type)),  # type: ignore[arg-type]
                    side=str(values.get("side", c.side)),  # type: ignore[arg-type]
+                   direct_contact=str(values.get("direct_contact", c.direct_contact)),  # type: ignore[arg-type]
                    supports=supports if (c.supports is not None or supports != _support(c)) else None,
                    plate=plate if (c.plate is not None or plate != _plate(c)) else None,
                    pcb=pcb, placement=placement, tip=tip, mesh=mesh,
@@ -361,13 +371,14 @@ def check_values(values: Mapping[str, Any]) -> list[tuple[str, str]]:
     """즉시 검사(입력 중 표시용): 치수 양수, 지지 간격 > 폭, 팁 분할. 최종 판정은 서비스."""
     out: list[tuple[str, str]] = []
     load = values.get("load_type")
-    need = ["pcb.thickness_mm", "pcb.size_a_mm", "pcb.size_b_mm", "tip.diameter_mm", "tip.length_mm",
-            "mesh.fixture_size_mm", "mesh.pcb_size_mm", "mesh.pkg_size_mm", "mesh.pkg_max_size_n_mm",
-            "mesh.tip_axial_size_mm", "pcb.e_mpa", "pcb.rho"]
+    need = ["tip.diameter_mm", "tip.length_mm", "mesh.pkg_size_mm", "mesh.pkg_max_size_n_mm", "mesh.tip_axial_size_mm"]
+    if load != "direct":                # 직접 부착은 지그·PCB 칸을 쓰지 않는다
+        need += ["pcb.thickness_mm", "pcb.size_a_mm", "pcb.size_b_mm", "pcb.e_mpa", "pcb.rho", "mesh.fixture_size_mm",
+                 "mesh.pcb_size_mm"]
     if load == "bending":
         need += ["supports.thickness_mm", "supports.width_mm", "supports.length_mm", "supports.span_mm",
                  "supports.e_mpa", "supports.rho"]
-    else:
+    elif load != "direct":
         need += ["plate.thickness_mm", "plate.size_a_mm", "plate.size_b_mm", "plate.e_mpa", "plate.rho"]
     for k in need:
         v = values.get(k)
@@ -533,7 +544,8 @@ def check_summary(quality: Any) -> str:
     return quality_text(quality.n_nodes, quality.n_elements, quality.min_scaled_jacobian, quality.max_aspect_ratio)
 
 
-__all__ = ["field_label", "FRICTION_FIELDS", "FRICTION_KEYS", "TIP_DENSITY", "tip_volume_mm3", "tip_mass_g", "GROUPS", "FIELDS", "CHOICE_KEYS", "ROLE_LABELS", "LOAD_LABELS", "SIDE_LABELS", "TIP_MATERIALS",
+__all__ = ["field_label", "FRICTION_FIELDS", "FRICTION_KEYS", "TIP_DENSITY", "tip_volume_mm3", "tip_mass_g", "GROUPS", "FIELDS", "CHOICE_KEYS", "ROLE_LABELS", "LOAD_LABELS", "SIDE_LABELS",
+           "DIRECT_SIDE_LABELS", "side_label", "TIP_MATERIALS",
            "CHECK_LABELS", "to_values", "apply_values", "same_values", "check_values", "part_rows", "bbox_text",
            "recipe_label", "safe_rig_id", "scene_arrays", "mesh_arrays", "default_view", "impact_direction",
            "check_summary", "explode_offsets", "rear_view", "RIG_LINK_KIND"]

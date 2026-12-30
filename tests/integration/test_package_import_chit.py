@@ -324,3 +324,24 @@ def test_plan_package_conflict_and_unlinked(chit):
     assert app.recipe_links.plan_package(["chit_25"]).package_id == "pkg_imp_a"
     assert app.recipe_links.plan_package(["chit_32"]).package_id == "pkg_pop"
     assert app.recipe_links.plan_package([]).package_id is None       # 연결 케이스 없음: 맞추지 않는다
+
+
+@pytest.mark.parametrize("contact", ["tied", "automatic"])
+@pytest.mark.parametrize("side", ["front", "rear"])
+def test_imported_package_mounted_directly(chit, side, contact):
+    """직접 부착(단계 33): 가져온 패키지를 지그·PCB 없이 충격면에 놓는다. 후면은 장착면 반대쪽이 닿는다."""
+    app = chit.app()
+    pkg = _import(app)
+    rid = f"imp_{side}"
+    m = app.rig_recipes.new_method(rid, "chit_standin", "direct", side, applies_to=("pkg_imp_a",))
+    app.recipe_links.save_method("rig", dataclasses.replace(m, chit=dataclasses.replace(m.chit, direct_contact=contact)))
+    r = app.rig_recipes.confirm_combo(rid, "pkg_imp_a")
+    checks = {c.name: c for c in r.mesh_checks}
+    assert all(c.passed for c in checks.values()), [c for c in checks.values() if not c.passed]
+    want = pkg.imported.mount if side == "front" else pkg.imported.mount.translate(str.maketrans("+-", "-+"))
+    assert f"face={want}" in checks["mount_segments"].detail
+    text = _model_k(chit.root, r)
+    mine = {t: kw for kw, t in re.findall(r"^(\*CONTACT_\w+)\n[^\n]*\n\s*\d+(matfit_package\w+)", text, re.M)}
+    assert ("TIED" in mine["matfit_package_mount"]) == (contact == "tied")
+    assert "matfit_package_pcb" not in mine and "matfit_pcb" not in text
+    assert mine.get("matfit_package_mount_gap", "*CONTACT_AUTOMATIC").startswith("*CONTACT_AUTOMATIC")

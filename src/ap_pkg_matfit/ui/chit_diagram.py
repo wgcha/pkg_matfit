@@ -11,10 +11,12 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
+from ap_pkg_matfit.domain.labels import DIRECT_CONTACT_KO, DIRECT_NAME
 from ap_pkg_matfit.ui.variable_diagram import ACCENT, COL, FAINT, INK, VariableDiagram
 
 __all__ = ["ACCENT", "COL", "DESCRIPTIONS", "FAINT", "INK", "ChitDiagram", "describe"]
 
+_POINT = "타점 {0}: 패키지 중심에서 팁 축까지 {0} 방향 거리. 시험기·팁은 그대로 두고 {1}를 옮깁니다."
 # 칸 → 설명(도식 아래 한 줄)
 DESCRIPTIONS: Mapping[str, str] = {
     "offset_a_mm": "장착 중심(0, 0)에서 이 부품 중심까지 a 방향 거리. 충격 축이 -x면 a = 전역 Y.",
@@ -35,10 +37,13 @@ DESCRIPTIONS: Mapping[str, str] = {
     "tip.cap_radius_mm": "팁 앞면 구면 곡률 반경 R(0 = 평팁).",
     "tip.initial_gap_mm": "팁 앞 꼭짓점과 대상 면(전면: 패키지 윗면, 후면: PCB) 사이 n 방향 간격.",
     # 위치 조건 탭
-    "load": "하중 조건: 압축 = 받침판 위의 PCB·패키지를 팁이 누릅니다, 굽힘 = 두 지지 블록 사이의 PCB를 팁이 칩니다.",
+    "load": "하중 조건: 압축 = 받침판 위의 PCB·패키지를 팁이 누릅니다, 굽힘 = 두 지지 블록 사이의 PCB를 팁이 칩니다, "
+            f"{DIRECT_NAME} = 지그·PCB 없이 시험기 충격면에 놓은 패키지를 팁이 칩니다.",
     "side": "방향: 전면 = 팁이 패키지 쪽(패키지 윗면)을, 후면 = PCB 쪽을 칩니다.",
-    "point.a": "타점 a: 패키지 중심에서 팁 축까지 a 방향 거리. 시험기·팁은 그대로 두고 지그·PCB·패키지를 옮깁니다.",
-    "point.b": "타점 b: 패키지 중심에서 팁 축까지 b 방향 거리. 시험기·팁은 그대로 두고 지그·PCB·패키지를 옮깁니다.",
+    "direct_contact": "충격면 연결: TIED = 패키지를 충격면에 붙입니다, 접촉만 = 닿아 있기만 해서 미끄러지거나 떨어질 수 "
+                      "있습니다(마찰은 '지그·치수' 탭).",
+    "point.a": _POINT.format("a", "지그·PCB·패키지"),
+    "point.b": _POINT.format("b", "지그·PCB·패키지"),
 }
 _GROUP = {"supports": "지그 지지", "plate": "받침판", "pcb": "PCB", "placement": "패키지", "tip": "팁"}
 
@@ -48,7 +53,17 @@ _ELASTIC: Mapping[str, str] = {"e_mpa": "재료의 탄성계수 E [MPa].", "nu":
                                "rho": "재료의 밀도 ρ [g/cm³]."}
 
 
-def describe(key: str) -> str:
+# 직접 부착에서 말이 다른 칸(PCB·지그가 없다)
+_DIRECT: Mapping[str, str] = {
+    "side": "방향: 전면 = 팁이 패키지 윗면을 칩니다, 후면 = 패키지를 뒤집어 놓고 밑면을 칩니다.",
+    "tip.initial_gap_mm": "팁 앞 꼭짓점과 팁이 치는 패키지 면 사이 n 방향 간격.",
+    "point.a": _POINT.format("a", "패키지"), "point.b": _POINT.format("b", "패키지"),
+}
+
+
+def describe(key: str, load: str = "") -> str:
+    if load == "direct" and key in _DIRECT:
+        return _DIRECT[key]
     g, _, f = key.partition(".")
     if f in ("offset_a_mm", "offset_b_mm"):
         return f"{_GROUP.get(g, g)} {DESCRIPTIONS[f]}"
@@ -70,15 +85,19 @@ class ChitDiagram(VariableDiagram):
         self.update()
 
     def describe(self, key: str) -> str:
-        return describe(key)
+        return describe(key, self.load)
 
     def value_text(self, key: str) -> str:
+        if key == "direct_contact":
+            return DIRECT_CONTACT_KO.get(str(self.values.get(key)), "")
         if key in ("load", "side"):
             return ""                       # 설명 줄이 이미 둘 다 설명한다
         return super().value_text(key)
 
     def view_titles(self) -> tuple[str, str]:
-        side = ("옆 단면 (n–a, 후면 압축: 받침판 홈)" if self._rear_groove()
+        rear = self.values.get("side") == "rear"
+        side = (f"옆 단면 (n–a, {DIRECT_NAME} {'후면: 뒤집은 패키지' if rear else '전면'})" if self.load == "direct"
+                else "옆 단면 (n–a, 후면 압축: 받침판 홈)" if self._rear_groove()
                 else "옆 단면 (n–a, 후면 굽힘: 팁이 PCB 쪽)" if self._rear_bend()
                 else "옆 단면 (n–a, 전면 시험)")
         return "위에서 본 면 (a–b, 충격 방향으로 봄)", side
@@ -103,7 +122,7 @@ class ChitDiagram(VariableDiagram):
         g = self.focus_key.partition(".")[0]
         if g in ("supports", "plate", "pcb", "placement", "tip"):
             return g
-        return "pcb" if not self.rig_board else "placement"
+        return "placement" if self.rig_board or self.load == "direct" else "pcb"
 
     def _top(self, p: QPainter, r: QRectF) -> None:
         o = QPointF(r.left() + r.width() * 0.30, r.top() + r.height() * 0.70)     # 장착 중심
@@ -134,11 +153,17 @@ class ChitDiagram(VariableDiagram):
             on = self._is("supports.span_mm")
             self._dim(p, QPointF(fc.x() - span / 2, fc.y() + ch * 0.31), QPointF(fc.x() + span / 2, fc.y() + ch * 0.31),
                       "간격(중심)" + (self._v("supports.span_mm") if on else ""), on, QPointF(0, 10))
-        else:
+        elif self.load != "direct":
             rr = QRectF(fc.x() - cw * 0.34, fc.y() - ch * 0.30, cw * 0.68, ch * 0.60)
             self._box(p, rr, COL["fixture"], dashed=True,
                       on=self._is("plate.size_a_mm", "plate.size_b_mm") or self._material("plate"))
-        if self.rig_board:
+        if self.load == "direct":       # 지그·PCB 대신 장착 중심에 고정된 시험기 충격면
+            self._box(p, QRectF(o.x() - cw * 0.26, r.top() + 2, cw * 0.88, o.y() + 20 - r.top() - 2), COL["rig"],
+                      "시험기 충격면")
+            p.setPen(QPen(FAINT, 1))            # 면이 가린 축을 다시
+            p.drawLine(QPointF(o.x() - cw * 0.26, o.y()), QPointF(o.x() + cw * 0.62, o.y()))
+            p.drawLine(QPointF(o.x(), o.y() + 20), QPointF(o.x(), r.top() + 18))
+        elif self.rig_board:
             self._box(p, pcb, COL["rig"], "시험기 PCB")
         else:
             self._box(p, pcb, COL["pcb"], "PCB",
@@ -187,8 +212,8 @@ class ChitDiagram(VariableDiagram):
         p.drawLine(QPointF(gc.x(), o.y()), gc)
         self._dim(p, QPointF(o.x(), o.y() + 26), QPointF(gc.x(), o.y() + 26),
                   f"{_GROUP[g]} 오프셋 a" + (self._v(f"{g}.offset_a_mm") if on_a else ""), on_a, QPointF(0, 11))
-        self._dim(p, QPointF(gc.x() + cw * 0.36 if g != "tip" else gc.x() + 16, o.y()),
-                  QPointF(gc.x() + cw * 0.36 if g != "tip" else gc.x() + 16, gc.y()),
+        xb = gc.x() + (16 if g == "tip" else cw * (0.20 if self.load == "direct" else 0.36))
+        self._dim(p, QPointF(xb, o.y()), QPointF(xb, gc.y()),
                   "오프셋 b" + (self._v(f"{g}.offset_b_mm") if on_b else ""), on_b, QPointF(0, 0))
         p.setPen(QPen(ACCENT if (on_a or on_b) else INK, 1.4))
         p.setBrush(QBrush(ACCENT if (on_a or on_b) else INK))
@@ -207,12 +232,18 @@ class ChitDiagram(VariableDiagram):
             x = x0 - 6 + k * 9
             p.drawLine(QPointF(x, base), QPointF(x - 6, base + 6))
         p.setPen(INK)
-        if self.load == "bending":      # 지지 블록 사이(후면이면 패키지)를 비워 둔다: 왼쪽 끝에 짧게
+        if self.load in ("bending", "direct"):      # 지지 블록 사이(후면이면 패키지)·충격면 연결 글을 비워 둔다: 왼쪽 끝에 짧게
             p.drawText(QPointF(r.left() + cw * 0.08, base - 3), "n=0")
         else:
             p.drawText(QPointF(x1 - 64, base - 3), "장착면 n=0")
         u = ch / 9.0                                              # n 방향 한 칸
         mid = (x0 + x1) / 2
+        if self.load == "direct":
+            pw = (x1 - x0) * 0.42
+            pkg_top = self._direct_side(p, x0, x1, base, u, pw)
+            self._tip_side(p, mid, x0, u, pw, pkg_top)
+            self._n_axis(p, r, base)
+            return
         # 지그
         tf = 1.6 * u
         colf = COL["rig"] if self.rig_board else COL["fixture"]
@@ -280,7 +311,33 @@ class ChitDiagram(VariableDiagram):
             self._box(p, QRectF(mid - pw / 2, pkg_top, pw, pk), COL["pkg"])
             p.setPen(INK)
             p.drawText(QPointF(mid + pw / 2 + 6, pkg_top + pk / 2 + 4), "패키지")
-        # 초기 간격 + 팁
+        self._tip_side(p, mid, x0, u, pw, pkg_top)
+        self._n_axis(p, r, base)
+
+    def _direct_side(self, p: QPainter, x0: float, x1: float, base: float, u: float, pw: float) -> float:
+        """직접 부착의 옆 단면: 장착면(n = 0)에 바로 놓인 패키지와 그 사이 연결(TIED = 채운 띠, 접촉만 = 점선). 패키지 윗면 y."""
+        mid, on = (x0 + x1) / 2, self._is("direct_contact")
+        pk = 2.0 * u
+        rear = self.values.get("side") == "rear"
+        self._box(p, QRectF(mid - pw / 2, base - pk, pw, pk), COL["pkg"], "패키지(뒤집음)" if rear else "패키지",
+                  on=self._is("side"))
+        tied = self.values.get("direct_contact", "tied") == "tied"
+        color = ACCENT if on else INK
+        if tied:
+            p.fillRect(QRectF(mid - pw / 2, base - 4, pw, 4), color)
+        else:
+            p.setPen(QPen(color, 3.0 if on else 2.0, Qt.DotLine))
+            p.drawLine(QPointF(mid - pw / 2, base - 1.5), QPointF(mid + pw / 2, base - 1.5))
+        y = base - pk / 2
+        p.setPen(QPen(color, 1))
+        p.drawLine(QPointF(mid + pw / 2, base - 2), QPointF(mid + pw / 2 + 12, y))
+        p.save()
+        self._label(p, QPointF(mid + pw / 2 + 15, y + 4), DIRECT_CONTACT_KO["tied" if tied else "automatic"], on)
+        p.restore()
+        return base - pk
+
+    def _tip_side(self, p: QPainter, mid: float, x0: float, u: float, pw: float, pkg_top: float) -> None:
+        """초기 간격 + 팁."""
         gap = 0.8 * u
         apex = pkg_top - gap
         tl = 3.2 * u
@@ -306,7 +363,8 @@ class ChitDiagram(VariableDiagram):
         p.drawText(QPointF(mid + tw / 2 + 16, apex - tl / 2 + 4), "팁 길이")
         self._dim(p, QPointF(mid - tw / 2, apex - tl - 8), QPointF(mid + tw / 2, apex - tl - 8), "지름",
                   self._is("tip.diameter_mm"), QPointF(0, -10))
-        # n 축
+
+    def _n_axis(self, p: QPainter, r: QRectF, base: float) -> None:
         p.setPen(QPen(FAINT, 1))
         p.drawLine(QPointF(r.left() + 4, base), QPointF(r.left() + 4, r.top() + 4))
         p.drawText(QPointF(r.left() + 8, r.top() + 12), "n (충격 쪽)")

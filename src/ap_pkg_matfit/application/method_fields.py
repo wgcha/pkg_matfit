@@ -152,8 +152,9 @@ def _rig_value_issues(method: Any) -> tuple[Issue, ...]:
 
 
 def _rig_unused(method: Any) -> tuple[str, ...]:
-    """시험기 지그와 PCB를 그대로 쓰면 지그·PCB 칸을, 아니면 지금 하중 조건이 쓰지 않는 쪽 지그를 모델에 넣지 않는다."""
-    if method.chit.rig_board_pid > 0:
+    """시험기 지그와 PCB를 그대로 쓰거나 직접 부착이면 지그·PCB 칸을, 아니면 지금 하중 조건이 쓰지 않는 쪽 지그를 모델에
+    넣지 않는다."""
+    if method.chit.rig_board_pid > 0 or method.chit.load_type == "direct":
         return ("chit.supports", "chit.plate", "chit.pcb")
     return ("chit.supports",) if method.chit.load_type == "compression" else ("chit.plate",)
 
@@ -215,6 +216,7 @@ def _rig_rules() -> MethodRules:
     labels = {f"chit.{g}.{k}": f"{title} {v}" for g, (title, names) in parts.items() for k, v in names.items()}
     labels |= {"note": "메모", "chit.load_type": "하중 조건", "chit.side": "방향", "chit.output_dt_s": "출력 간격(비우면 자동)",
                "chit.mesh.solid_elform": "요소 계산 방식(ELFORM)", "chit.contacts.board": "PCB와 지그 연결",
+               "chit.direct_contact": "충격면 연결",
                "chit.contacts.friction": _FRICTION["friction_static"],
                **{f"chit.contacts.{k}": _FRICTION[k] for k in ("friction_dynamic", "friction_decay")}}
     return MethodRules(
@@ -222,7 +224,8 @@ def _rig_rules() -> MethodRules:
         {**_COMMON_LOCKED, **_RIG_LOCKED, "chit.rig_board_pid": _RIG_LOCKED["rig"],
          "chit.plate.pocket_clearance_mm": "더는 쓰지 않는 값입니다. 홈 폭은 chit.plate.groove_width_mm입니다"},
         {f"chit.mesh.{k}": _CRITERIA for k in ("max_aspect_ratio", "min_scaled_jacobian", "gap_tolerance_mm")},
-        _rig_limits(), check=_rig_value_issues, unused=_rig_unused)
+        _rig_limits(), when={"chit.direct_contact": ("chit.load_type", "direct")}, check=_rig_value_issues,
+        unused=_rig_unused)
 
 
 def _tape_limits() -> dict[str, tuple[float, float]]:

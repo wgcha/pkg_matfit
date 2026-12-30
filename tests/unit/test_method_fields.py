@@ -71,7 +71,7 @@ def test_paths_are_the_same_as_the_library_comparison():
     assert {p: v for p, v in mine.items() if v is not None} == {
         p: v for p, v in flat.items() if v is not None and p not in ("method_id", "test_id", "applies_to", "library_ref")}
     chit = {f"chit.{p}": v for p, v in flatten(CHIT).items()}
-    hidden = {"chit.rig_board_pid", "chit.plate.pocket_clearance_mm"}
+    hidden = {"chit.rig_board_pid", "chit.plate.pocket_clearance_mm", "chit.direct_contact"}     # 직접 부착에서만 보인다
     assert {p: v for p, v in _values("rig", RIG).items() if p != "note"} == {
         p: v for p, v in chit.items() if p not in hidden}
 

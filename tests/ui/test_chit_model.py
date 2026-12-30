@@ -87,6 +87,21 @@ def test_hidden_fixture_is_not_checked(drafts):
     assert cm.check_values({**cm.to_values(bend), "plate.rho": 0.0}) == []
 
 
+def test_direct_mount_values(drafts):
+    """직접 부착: 충격면 연결이 초안까지 왕복하고, 쓰지 않는 지그·PCB 칸은 입력 검사에서 막지 않는다."""
+    app, comp, _bend = drafts
+    d = _draft(app, "t_direct", "direct", "rear")
+    vals = cm.to_values(d)
+    assert (vals["load_type"], vals["direct_contact"]) == ("direct", "tied") and cm.apply_values(d, vals) == d
+    loose = cm.apply_values(d, {**vals, "direct_contact": "automatic"})
+    assert loose.chit == replace(d.chit, direct_contact="automatic")
+    unused = {"pcb.thickness_mm": 0.0, "plate.thickness_mm": 0.0, "supports.span_mm": 0.0, "mesh.fixture_size_mm": 0.0,
+              "mesh.pcb_size_mm": 0.0}
+    assert cm.check_values({**vals, **unused}) == [] and cm.check_values({**vals, "mesh.pkg_size_mm": 0.0})
+    assert "pcb.thickness_mm" in dict(cm.check_values({**cm.to_values(comp), **unused}))
+    assert "PCB" not in cm.side_label("direct", "rear") and cm.side_label("compression", "rear") == cm.SIDE_LABELS["rear"]
+
+
 def test_check_values_flags_bad_input(drafts):
     _app, _comp, bend = drafts
     vals = cm.to_values(bend)
