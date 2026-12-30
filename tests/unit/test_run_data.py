@@ -147,7 +147,7 @@ def test_stage_live_reads_round_in_progress_from_cursor_and_live_file(tmp_path):
     assert best_of(live.cands).candidate_id == "c0003"                     # 라운드 끝 전에 수렴·최적 갱신
     assert [c.candidate_id for c in live.pending] == ["c0004"]
     assert live.pending[0].job_ids == ("static_fit.c0004.bend_a", "static_fit.c0004.bend_b")
-    assert [(c.candidate_id, c.status) for c in live.queued] == [("c0005", "queued")]   # 잡 폴더 없음 = 칸 기다림(단계 33)
+    assert [(c.candidate_id, c.status) for c in live.queued] == [("c0005", "queued")]   # 잡 폴더 없음 = 칸 기다림(단계 36)
     assert live.box == {"emc.static_e": (30000.0, 60000.0)} and (live.used, live.budget) == (3, 8)
     rows = param_rows(STAGE, best_of(live.cands), live.cands, box=live.box, pending=live.pending)
     r = rows[0]

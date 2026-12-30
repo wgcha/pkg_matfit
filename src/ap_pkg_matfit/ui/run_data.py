@@ -284,7 +284,7 @@ def stage_live(root: Path, run_id: str, stage: Mapping[str, Any]) -> StageLive:
     """단계 현황. 완료 단계는 evaluations.json. 진행 중이면 최신 체크포인트의 그 단계 커서(Wave 체크포인트의
     `cursors`, 없으면 최상위 필드)에서 반영된 후보·제안됐지만 아직 반영 안 된 후보(평가 중)·탐색 상자를 읽는다.
     한 라운드 안에서 먼저 끝난 잡의 곡선은 평가 중 후보의 job_ids로 찾는다(`job_curve`). 규칙은 `stage_live_from`.
-    잡 폴더(jobs/<잡>)가 아직 없는 후보는 동시 해석 칸을 기다리는 후보(`queued`)로 나눈다(단계 33)."""
+    잡 폴더(jobs/<잡>)가 아직 없는 후보는 동시 해석 칸을 기다리는 후보(`queued`)로 나눈다(단계 36)."""
     rd = _files.run_path(root, run_id)
     sid = str(stage.get("stage_id"))
     ev = _read_json(rd.joinpath(*str(stage.get("result_dir", "")).split("/")) / "evaluations.json")

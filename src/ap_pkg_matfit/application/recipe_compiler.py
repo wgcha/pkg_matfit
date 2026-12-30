@@ -142,7 +142,7 @@ class StagePlan:
     reuse: ReusePolicy = ReusePolicy()
     wave: int = 0
     lock_confirmation: Literal["auto", "manual"] = "auto"
-    # 빈 칸 바로 채우기(단계 33): 계획 파일에 '한 회차의 해석 수'(batch_size)가 없으면 True — 최적화기가 다음 결과
+    # 빈 칸 바로 채우기(단계 36): 계획 파일에 '한 회차의 해석 수'(batch_size)가 없으면 True — 최적화기가 다음 결과
     # 없이 낼 수 있는 후보를 한 번에 받아, 해석 하나가 끝나면 동시 해석 칸이 비지 않게 다음 후보를 바로 넣는다.
     # 후보 값·순서·결과는 같다(후보는 라운드 시작 때 정해지고, 범위 이동·조기 종료는 라운드 끝에서만 판단).
     fill_slots: bool = field(default=False, metadata={OMIT_DEFAULT: True})
