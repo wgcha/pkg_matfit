@@ -97,7 +97,8 @@ class MatNexusAccountDialog(QDialog):
         self.token_edit = QLineEdit()
         self.token_edit.setEchoMode(QLineEdit.Password)
         self.token_edit.setPlaceholderText("저장된 토큰 사용(바꿀 때만 넣기)" if saved.token else "MatNexus에서 발급한 토큰")
-        note = QLabel("토큰은 MatNexus 웹의 [Abaqus 연결]·[Ansys 연결]·[HyperMesh 연결] 화면 '토큰 넣기'에서 발급합니다(읽기 전용, 1년). "
+        note = QLabel("토큰은 한 사람에 하나면 됩니다: 다른 해석 프로그램에 넣으려고 발급한 MatNexus 토큰을 그대로 써도 됩니다. 없으면 MatNexus "
+                      "웹의 [Abaqus 연결] 같은 플러그인 연결 화면 '토큰 넣기'에서 발급합니다(읽기 전용, 1년). "
                       "주소와 토큰은 이 PC의 사용자 폴더에만 저장하고 프로젝트에는 넣지 않습니다.")
         note.setWordWrap(True)
         theme.muted(note)

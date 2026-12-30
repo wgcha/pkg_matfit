@@ -2224,7 +2224,7 @@ tabs:
     - id: MatNexusDialog.account_btn
       title: 연결 설정
       text: MatNexus 서버 주소와 토큰을 바꿉니다. 토큰이 만료됐을 때도 여기서 새 토큰을 넣습니다.
-      ex: 토큰은 MatNexus의 플러그인 연결 화면에서 발급합니다(1년).
+      ex: 토큰은 MatNexus의 플러그인 연결 화면에서 발급합니다(1년). 다른 해석 프로그램용으로 발급한 토큰도 됩니다.
     - id: MatNexusDialog.table
       title: MatNexus 카드 목록
       text: 줄 하나가 바로 받을 수 있는 LS-DYNA 카드입니다. 고르면 카드를 받아 아래에 판정과 본문을 보입니다. 카드가 없는 재료는 흐리게 보입니다.
