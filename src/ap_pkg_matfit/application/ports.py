@@ -839,7 +839,7 @@ class MaterialCardReader(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class MatNexusAccount:
-    """서버 주소(`http(s)://호스트[:포트]`)와 개인 토큰. 이 PC의 사용자 폴더에만 두고 로그·오류·repr에 토큰을 넣지 않는다."""
+    """서버 주소(`http(s)://호스트[:포트][/하위 경로]`)와 개인 토큰. 이 PC의 사용자 폴더에만(MatNexus 플러그인 공통 파일) 두고 로그·오류·repr에 토큰을 넣지 않는다."""
     server: str = ""
     token: str = field(default="", repr=False)
 

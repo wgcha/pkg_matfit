@@ -7,7 +7,7 @@ import threading
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QDialog, QLabel
 
 from ap_pkg_matfit.application.ports import MatNexusAccount
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -72,6 +72,8 @@ def test_first_use_connects_searches_and_registers(panel, site, pump):
         QTest.mouseClick(dlg.save_btn, Qt.LeftButton)
         assert not dlg.save_btn.isEnabled() and pump(lambda: dlg.save_btn.isEnabled())
         assert "토큰을 받지 않았습니다" in dlg.message.text() and dlg.isVisible()
+        for lab in dlg.findChildren(QLabel):                       # 안내·오류 글이 잘리지 않는다
+            assert lab.height() >= lab.heightForWidth(lab.width()), lab.text()
         dlg.token_edit.setText(TOKEN)
         QTest.mouseClick(dlg.save_btn, Qt.LeftButton)
         assert pump(lambda: not dlg.isVisible())

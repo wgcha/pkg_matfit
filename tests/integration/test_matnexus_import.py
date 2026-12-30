@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -12,7 +13,6 @@ from ap_pkg_matfit.application.ports import MatNexusAccount
 from ap_pkg_matfit.bootstrap import build_app
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.material_cards import raw_curve_id
-from ap_pkg_matfit.infrastructure.files.version_guard import backup_user_settings
 from ap_pkg_matfit.infrastructure.material_sources.matnexus_http import (
     MatNexusAccountFile, UrllibMatNexusTransport, default_account_path,
 )
@@ -65,11 +65,13 @@ def _refusal(call) -> MatfitError:
 
 @pytest.mark.parametrize("text,server", [
     ("http://matnexus.example:8000", "http://matnexus.example:8000"),
-    (" HTTPS://MatNexus.Example/fitting/cards?x=1#y ", "https://matnexus.example"),
+    (" HTTPS://MatNexus.Example/?x=1#y ", "https://matnexus.example"),
+    ("http://matnexus.example/api/", "http://matnexus.example"),
+    ("http://portal.example/Matnexus/api", "http://portal.example/Matnexus"),      # 프록시 하위 경로는 둔다
     ("http://127.0.0.1:8000/", "http://127.0.0.1:8000"),
     ("http://[::1]:8000/", "http://[::1]:8000"),
 ])
-def test_server_address_is_reduced_to_origin(text, server):
+def test_server_address_drops_only_the_api_end(text, server):
     assert normalize_server(text) == server
 
 
@@ -90,7 +92,25 @@ def test_connect_saves_only_what_the_server_accepted(app, site):
     assert not default_account_path().exists()                       # 확인만으로는 저장하지 않는다
     svc.save(account)
     assert svc.account() == MatNexusAccount(site.url, TOKEN)
-    assert json.loads(default_account_path().read_text(encoding="utf-8")) == {"server": site.url, "token": TOKEN}
+    assert default_account_path().read_bytes() == f"server={site.url}\ntoken={TOKEN}\n".encode()       # 플러그인과 정한 글 그대로
+
+
+def test_page_address_falls_back_to_the_server(app, site):
+    """화면 주소를 붙여 넣어도 연결된다. 토큰이 틀린 것은 경로를 뺀 주소에서 알려 준다."""
+    svc = app.matnexus_cards
+    assert svc.check(site.url + "/easy/abaqus?x=1", TOKEN).server == site.url
+    assert site.paths() == ["/easy/abaqus/api/materials", "/api/materials"]
+    svc.save(svc.check(site.url, TOKEN))
+    assert svc.check(site.url + "/easy/abaqus", "") == MatNexusAccount(site.url, TOKEN)
+    site.override = {"/easy/api/materials": (200, b"<html></html>", {}), "/api/materials": (401, b"", {})}
+    assert "토큰을 받지 않았습니다" in _refusal(lambda: svc.check(site.url + "/easy", TOKEN)).message
+
+
+def test_server_under_a_proxy_path(app, site):
+    svc = app.matnexus_cards
+    site.override = {"/sub/api/materials": (200, b'{"items": [], "total": 0}', {}), "/api/materials": (404, b"", {})}
+    svc.save(svc.check(site.url + "/sub/api/", TOKEN))
+    assert svc.account().server == site.url + "/sub" and svc.search("").rows == ()
 
 
 def test_saved_token_is_not_sent_to_another_server(service, site):
@@ -101,13 +121,11 @@ def test_saved_token_is_not_sent_to_another_server(service, site):
     assert service.account().server == site.url
 
 
-def test_token_stays_out_of_repr_projects_and_backups(service, app, tmp_path):
+def test_token_stays_out_of_repr_projects_and_library(service, app, tmp_path):
     assert TOKEN not in repr(service.account())
     service.register(service.fetch(_row(service, "C-000011", "dyna_elastic")))
     hits = [p for p in tmp_path.rglob("*") if p.is_file() and TOKEN.encode() in p.read_bytes()]
-    assert hits == [default_account_path()]
-    made = backup_user_settings(default_account_path().parent, "9999.1.1")
-    assert made is None or not list(made.rglob("matnexus.json"))
+    assert hits == [default_account_path()] == [Path(os.environ["APPDATA"]) / "MatNexus" / "common.conf"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX 권한")
@@ -124,14 +142,35 @@ def test_failed_save_leaves_no_token_file(service, monkeypatch):
     monkeypatch.setattr("os.replace", busy)
     assert "저장하지 못했습니다" in _refusal(lambda: service.save(MatNexusAccount("http://a", TOKEN))).message
     folder = default_account_path().parent
-    assert default_account_path().read_bytes() == before and not list(folder.glob("matnexus.json.*"))
+    assert default_account_path().read_bytes() == before and [p.name for p in folder.iterdir()] == ["common.conf"]
 
 
 def test_damaged_account_file_means_not_connected(tmp_path):
-    p = tmp_path / "matnexus.json"
-    for text in ("{", "[]", '{"server": "http://a"}'):
-        p.write_text(text, encoding="utf-8")
-        assert MatNexusAccountFile(p).load() == MatNexusAccount()
+    p = tmp_path / "common.conf"
+    for data in (b"", b"server=http://a\n", b"server=\ntoken=t\n", b"server=http://a\ntoken=\n", b"\xff\xfe"):
+        p.write_bytes(data)
+        assert MatNexusAccountFile(p).load() == MatNexusAccount()           # 하나라도 비면 둘 다 쓰지 않는다
+
+
+def test_account_written_by_another_program_is_used(app, site):
+    """HyperMesh·Ansys·Abaqus 플러그인이 넣은 공통 파일을 그대로 쓴다. 파일이 바뀌면 다음 호출부터 새 값이다."""
+    svc = app.matnexus_cards
+    p = default_account_path()
+    p.parent.mkdir(parents=True)
+    p.write_bytes(f"\ufeff server = {site.url}/ \r\n# 메모=1\r\nunits=mm\r\ntoken={TOKEN}\r\n".encode())
+    assert svc.account() == MatNexusAccount(site.url, TOKEN) and svc.search("").rows
+    p.write_bytes(f"server={site.url}\ntoken=revoked\n".encode())
+    assert "토큰을 받지 않았습니다" in _refusal(lambda: svc.search("")).message
+    p.write_bytes(f"server={site.url}\ntoken={TOKEN}\n".encode())
+    assert svc.search("").rows
+    p.write_bytes(f"server=ftp://a\ntoken={TOKEN}\n".encode())
+    assert _refusal(lambda: svc.search("")).code == ErrorCode.INVALID_STATE
+
+
+def test_account_file_without_appdata(monkeypatch, tmp_path):
+    monkeypatch.delenv("APPDATA")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert default_account_path() == tmp_path / ".config" / "MatNexus" / "common.conf"
 
 
 # ---------------------------------------------------------------- 찾기

@@ -97,9 +97,9 @@ class MatNexusAccountDialog(QDialog):
         self.token_edit = QLineEdit()
         self.token_edit.setEchoMode(QLineEdit.Password)
         self.token_edit.setPlaceholderText("저장된 토큰 사용(바꿀 때만 넣기)" if saved.token else "MatNexus에서 발급한 토큰")
-        note = QLabel("토큰은 한 사람에 하나면 됩니다: 다른 해석 프로그램에 넣으려고 발급한 MatNexus 토큰을 그대로 써도 됩니다. 없으면 MatNexus "
-                      "웹의 [Abaqus 연결] 같은 플러그인 연결 화면 '토큰 넣기'에서 발급합니다(읽기 전용, 1년). "
-                      "주소와 토큰은 이 PC의 사용자 폴더에만 저장하고 프로젝트에는 넣지 않습니다.")
+        note = QLabel("토큰은 한 사람에 하나면 됩니다. 다른 프로그램용으로 발급한 MatNexus 토큰을 넣어도 되고, 없으면 MatNexus 웹의 "
+                      "[Abaqus 연결] 같은 플러그인 연결 화면에서 발급합니다(읽기 전용, 1년). 주소와 토큰은 이 PC의 MatNexus 공통 "
+                      "파일에만 저장하고, 이 파일을 읽는 MatNexus 플러그인도 함께 씁니다.")
         note.setWordWrap(True)
         theme.muted(note)
         self.message = QLabel("")
@@ -127,6 +127,12 @@ class MatNexusAccountDialog(QDialog):
         self.cancel_btn.clicked.connect(self.reject)
         self.save_btn.clicked.connect(self.save)
         self.finished.connect(lambda _r: self._requests.drop())
+        self.resize(self.minimumWidth(), 0)
+        self._fit()
+
+    def _fit(self) -> None:
+        """줄바꿈된 안내·오류 글이 잘리지 않게 높이를 글에 맞춘다(줄이지는 않는다)."""
+        self.resize(self.width(), max(self.height(), self.layout().totalHeightForWidth(self.width())))
 
     def save(self) -> None:
         server, token = self.server_edit.text(), self.token_edit.text()
@@ -146,6 +152,7 @@ class MatNexusAccountDialog(QDialog):
     def _failed(self, e: BaseException) -> None:
         self.save_btn.setEnabled(True)
         _say(self.message, _error_text(e), "danger")
+        self._fit()
 
 
 class MatNexusDialog(QDialog):

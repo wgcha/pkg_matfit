@@ -93,8 +93,12 @@ class MatNexusCard:
                 and self.existing.origin == self.origin)
 
 
-def normalize_server(text: str) -> str:
-    """붙여 넣은 주소(화면 경로가 붙어 있어도 됨) → `http(s)://호스트[:포트]`."""
+class _WrongAddress(MatfitError):
+    """그 주소에 MatNexus의 기능이 없다(404, 다른 주소로 넘김, JSON이 아닌 답)."""
+
+
+def _split_server(text: str) -> tuple[str, str]:
+    """주소 → (`http(s)://호스트[:포트]`, 경로). 질의·조각은 버린다."""
     raw = text.strip()
     try:
         parts = urlsplit(raw)
@@ -105,7 +109,13 @@ def normalize_server(text: str) -> str:
         ok = False
     if not ok:
         raise MatfitError(ErrorCode.INVALID_INPUT, "서버 주소는 브라우저 주소창에 보이는 그대로 http:// 또는 https://부터 넣으세요")
-    return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
+    return f"{parts.scheme.lower()}://{parts.netloc.lower()}", parts.path
+
+
+def normalize_server(text: str) -> str:
+    """서버 주소. 끝의 `/`와 `/api`를 떼고, 그 밖의 경로는 프록시 하위 경로일 수 있어 둔다(MatNexus 플러그인과 정한 규칙)."""
+    origin, path = _split_server(text)
+    return origin + path.rstrip("/").removesuffix("/api").rstrip("/")
 
 
 def _check_token(text: str) -> str:
@@ -126,19 +136,30 @@ class MatNexusImport:
     # -------------------------------------------------------------- 연결
 
     def account(self) -> MatNexusAccount:
-        return self._accounts.load()
+        """저장된 접속 정보. 다른 프로그램이나 사람이 고친 파일일 수 있어 다시 확인하고, 쓸 수 없는 값이면 없는 것으로 본다."""
+        saved = self._accounts.load()
+        try:
+            return MatNexusAccount(normalize_server(saved.server), _check_token(saved.token))
+        except MatfitError:
+            return MatNexusAccount()
 
     def check(self, server: str, token: str) -> MatNexusAccount:
         """주소·토큰을 서버에서 확인한다(저장하지 않는다). 토큰을 비우면 저장된 것을 쓴다 — 같은 서버일 때만(저장된 토큰을 다른
-        주소로 보내지 않는다)."""
-        address = normalize_server(server)
-        saved = self._accounts.load()
-        if not token.strip() and saved.token and saved.server == address:
-            account = saved
+        주소로 보내지 않는다). 화면 주소를 그대로 붙여 넣었으면(경로에 MatNexus가 없으면) 경로를 뺀 주소로 한 번 더 묻는다."""
+        address, saved = normalize_server(server), self.account()
+        addresses = tuple(dict.fromkeys((address, _split_server(address)[0])))
+        if not token.strip() and saved.server in addresses:
+            accounts = [saved]
         else:
-            account = MatNexusAccount(address, _check_token(token))
-        self._read(account, lambda page: page["items"], "/materials", {"limit": "1"})
-        return account
+            accounts = [MatNexusAccount(a, _check_token(token)) for a in addresses]
+        for account in accounts:
+            try:
+                self._read(account, lambda page: page["items"], "/materials", {"limit": "1"})
+                return account
+            except _WrongAddress:
+                if account is accounts[-1]:
+                    raise
+        raise AssertionError("주소가 하나는 있다")
 
     def save(self, account: MatNexusAccount) -> None:
         """확인된 접속 정보를 이 PC에 저장한다. `check`와 나눈 까닭: 기다리는 사이 사용자가 취소하면 저장하지 않는다."""
@@ -211,7 +232,7 @@ class MatNexusImport:
     # -------------------------------------------------------------- 호출
 
     def _ready_account(self) -> MatNexusAccount:
-        account = self._accounts.load()
+        account = self.account()
         if not account.ready:
             raise MatfitError(ErrorCode.INVALID_STATE, "MatNexus 서버 주소와 토큰이 없습니다. [연결 설정]에서 넣으세요")
         return account
@@ -230,8 +251,8 @@ class MatNexusImport:
         try:
             return take(json.loads(reply.body))
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError) as e:
-            raise MatfitError(ErrorCode.INVALID_INPUT, "MatNexus의 답을 읽을 수 없습니다. 서버 주소가 MatNexus가 맞는지, "
-                                                       "MatNexus가 최신 버전인지 확인하세요") from e
+            raise _WrongAddress(ErrorCode.INVALID_INPUT, "MatNexus의 답을 읽을 수 없습니다. 서버 주소가 MatNexus가 맞는지, "
+                                                         "MatNexus가 최신 버전인지 확인하세요") from e
 
 
 # ---------------------------------------------------------------- 답 읽기
@@ -240,11 +261,11 @@ def _refused(reply: MatNexusReply) -> MatfitError:
     """200이 아닌 답 → 사용자가 할 일을 말하는 오류."""
     if 300 <= reply.status < 400:
         try:
-            to = normalize_server(reply.location)
+            to = _split_server(reply.location)[0]
         except MatfitError:                           # 같은 서버의 다른 화면(로그인 등)
-            return MatfitError(ErrorCode.INVALID_INPUT, "서버가 다른 화면으로 넘깁니다. [연결 설정]의 서버 주소가 MatNexus가 "
-                                                        "맞는지 확인하세요")
-        return MatfitError(ErrorCode.INVALID_INPUT, f"서버가 {to}(으)로 넘깁니다. [연결 설정]의 서버 주소를 그 주소로 바꾸세요")
+            return _WrongAddress(ErrorCode.INVALID_INPUT, "서버가 다른 화면으로 넘깁니다. [연결 설정]의 서버 주소가 MatNexus가 "
+                                                          "맞는지 확인하세요")
+        return _WrongAddress(ErrorCode.INVALID_INPUT, f"서버가 {to}(으)로 넘깁니다. [연결 설정]의 서버 주소를 그 주소로 바꾸세요")
     if reply.status == 401:
         return MatfitError(ErrorCode.INVALID_INPUT, f"MatNexus가 토큰을 받지 않았습니다(만료·폐기됐거나 잘못 붙여 넣음). {TOKEN_HELP}")
     why = ""
@@ -254,10 +275,11 @@ def _refused(reply: MatNexusReply) -> MatfitError:
         pass
     if isinstance(why, str) and why.strip():
         why = "".join(ch if ch.isprintable() else " " for ch in why[:_MESSAGE_LEN])
-        return MatfitError(ErrorCode.INVALID_INPUT, f"MatNexus가 거절했습니다: {why}")
+        kind = _WrongAddress if reply.status == 404 else MatfitError
+        return kind(ErrorCode.INVALID_INPUT, f"MatNexus가 거절했습니다: {why}")
     if reply.status == 404:
-        return MatfitError(ErrorCode.NOT_FOUND, "이 주소에는 필요한 기능이 없습니다. 서버 주소가 MatNexus가 맞는지, MatNexus가 "
-                                                "최신 버전인지 확인하세요")
+        return _WrongAddress(ErrorCode.NOT_FOUND, "이 주소에는 필요한 기능이 없습니다. 서버 주소가 MatNexus가 맞는지, MatNexus가 "
+                                                  "최신 버전인지 확인하세요")
     return MatfitError(ErrorCode.INVALID_STATE, f"MatNexus 서버가 답하지 못했습니다(HTTP {reply.status}). 잠시 뒤 다시 하세요")
 
 

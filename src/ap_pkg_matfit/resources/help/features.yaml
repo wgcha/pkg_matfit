@@ -2254,7 +2254,7 @@ tabs:
       ex: http://matnexus.example:8000
     - id: MatNexusAccountDialog.token_edit
       title: MatNexus 토큰
-      text: MatNexus에서 발급한 토큰을 붙여 넣습니다. 이 PC의 사용자 폴더에만 저장됩니다. 저장된 뒤 비워 두면 그 토큰을 그대로 씁니다(서버 주소를 바꾸면 다시 넣어야 합니다).
+      text: MatNexus에서 발급한 토큰을 붙여 넣습니다. 이 PC의 MatNexus 공통 파일에만 저장되고, 이 파일을 읽는 MatNexus 플러그인도 함께 씁니다. 저장된 뒤 비워 두면 그 토큰을 그대로 씁니다(서버 주소를 바꾸면 다시 넣어야 합니다).
       ex: MatNexus 웹 > Abaqus 연결 > 토큰 발급
     - id: MatNexusAccountDialog.save_btn
       title: 저장하고 연결

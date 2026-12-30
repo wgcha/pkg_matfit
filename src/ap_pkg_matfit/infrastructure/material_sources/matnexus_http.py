@@ -21,9 +21,9 @@ from typing import Any
 from ap_pkg_matfit.application.ports import MatNexusAccount, MatNexusReply
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 
-from ..files.profiles import default_machine_profile_path
+from ..files.replacing import read_bytes
 
-ACCOUNT_FILE = "matnexus.json"
+ACCOUNT_FILE = "common.conf"
 TIMEOUT_S = 30.0                           # 서버가 아무 말이 없을 때
 TOTAL_S = 60.0                             # 본문을 조금씩 끝없이 보낼 때
 MAX_BYTES = 20 * 1024 * 1024
@@ -103,29 +103,35 @@ def _why(e: BaseException) -> str:
 # ---------------------------------------------------------------- 접속 정보
 
 def default_account_path() -> Path:
-    """`%APPDATA%\\ap_pkg_matfit\\matnexus.json`. 게이트웨이 토큰처럼 설정 폴더를 공유 위치로 바꿔도 이 PC의 사용자 폴더에 둔다."""
-    return default_machine_profile_path().parent / ACCOUNT_FILE
+    """`%APPDATA%\\MatNexus\\common.conf`(APPDATA 없으면 `~/.config/MatNexus/`): MatNexus의 해석 프로그램 플러그인과 함께 쓰는 접속
+    정보. 한 프로그램에서 넣은 주소·토큰을 나머지가 같이 쓴다(계약 stage31 §1)."""
+    appdata = os.environ.get("APPDATA")
+    return (Path(appdata) if appdata else Path.home() / ".config") / "MatNexus" / ACCOUNT_FILE
 
 
 class MatNexusAccountFile:  # MatNexusAccountStore
+    """`server=`·`token=` 두 줄(UTF-8). 다른 프로그램이 바꿀 수 있으므로 값을 들고 있지 않고 부를 때마다 읽는다."""
+
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
 
     def load(self) -> MatNexusAccount:
-        """없거나 읽을 수 없으면 빈 접속 정보(다시 넣게 한다)."""
+        """없거나 읽을 수 없거나 둘 중 하나라도 비었으면 빈 접속 정보(다시 넣게 한다)."""
         try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-            return MatNexusAccount(str(data["server"]), str(data["token"]))
-        except (OSError, ValueError, KeyError, TypeError):
+            text = read_bytes(self._path).decode("utf-8-sig")
+        except (OSError, UnicodeDecodeError):
             return MatNexusAccount()
+        found = {key.strip(): value.strip() for key, _eq, value in (ln.partition("=") for ln in text.splitlines())}
+        account = MatNexusAccount(found.get("server", ""), found.get("token", ""))
+        return account if account.ready else MatNexusAccount()
 
     def save(self, account: MatNexusAccount) -> None:
-        text = json.dumps({"server": account.server, "token": account.token}, ensure_ascii=False, indent=2)
+        text = f"server={account.server}\ntoken={account.token}\n"
         tmp = self._path.with_name(f"{self._path.name}.{uuid.uuid4().hex[:12]}.tmp")
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             tmp.touch(mode=0o600, exist_ok=False)                # 글을 쓰기 전에 권한부터(Windows는 사용자 폴더 ACL에 맡긴다)
-            tmp.write_text(text, encoding="utf-8")
+            tmp.write_text(text, encoding="utf-8", newline="\n")
             os.replace(tmp, self._path)
         except OSError as e:
             raise MatfitError(ErrorCode.INVALID_STATE, f"접속 정보를 저장하지 못했습니다({type(e).__name__}): {self._path}") from e

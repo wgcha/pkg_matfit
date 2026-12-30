@@ -36,7 +36,7 @@ MAX_FILE_BYTES = 2 * 1024 * 1024                    # 설정 파일만: 이보�
 _SUFFIXES = (".json", ".yaml", ".yml")
 _PROJECT_SKIP = ("runs", ".runtime", BACKUP_DIR, "publish", "agent")   # 실행 결과·기록(설정이 아님)
 _SETTINGS_SKIP = ("agent", BACKUP_DIR)              # 에이전트 감사 기록·승인 키
-_SECRET_FILES = ("gateway_tokens.json", "matnexus.json")
+_SECRET_FILES = ("gateway_tokens.json",)
 _VERSION_RE = re.compile(r"\d+(\.\d+)*")
 
 
