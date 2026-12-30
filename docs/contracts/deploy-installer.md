@@ -45,7 +45,7 @@
 
 받는 곳은 GitHub Release다(누구나 받을 수 있다). `publish_run`에 위 실행 번호를 넣고 다시 돌리면 새로 만들지 않고 그 파일을 그대로 Release 초안에 올린다.
 그 실행이 모두 통과했고 그 코드가 main에 있을 때만 올리며, 태그 `v<버전>`은 설치 파일을 만든 커밋을 가리킨다. 안내문은 `packaging/release_notes.md`.
-공개는 초안을 확인한 뒤 사람이(또는 사람의 요청을 받아) 한다.
+초안을 올리는 실행과 공개([Publish release])는 사람이 GitHub 화면에서 한다. Claude 세션은 Release를 만들거나 고칠 권한이 없으므로 이 작업을 대신 돌리지 않는다.
 
 직접 만들 때: `pip install -e ".[ui,agent]" pyinstaller` → `pyinstaller packaging\matfit_onedir.spec` → `iscc /DMyAppVersion=<버전> packaging\matfit.iss`
 → `dist\installer\`.
