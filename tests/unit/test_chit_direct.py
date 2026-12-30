@@ -1,4 +1,4 @@
-"""직접 부착(`load_type="direct"`, 계약 docs/contracts/stage33-direct-mount.md): 지그·PCB 없이 패키지를 시험기 충격면에 바로 놓는다.
+"""직접 부착(`load_type="direct"`, 계약 docs/contracts/stage35-direct-mount.md): 지그·PCB 없이 패키지를 시험기 충격면에 바로 놓는다.
 
 형상(전면·후면, 적층·블록), 충격면 연결(TIED / 접촉만) 덱, 가상 솔버, 검사 글, 예전 레시피 해시. 값은 모두 예시 값이다.
 """

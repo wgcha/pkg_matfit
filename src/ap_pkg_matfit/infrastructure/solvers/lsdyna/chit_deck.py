@@ -7,7 +7,7 @@
   k2 패키지 바닥 ↔ PCB(TIED OFFSET), k3 팁 앞면 ↔ 대상(패키지 층 + PCB, AUTOMATIC), k4~ 비접합 층 경계(같은 블록
   안), 그 뒤 후면 압축 홈, 그 뒤 다단 블록 TIED(블록 인덱스 순, 단계 16 PR B).
 - 파트 세트(sid = ids.set + 100 + j): j0 고정구, j1 PCB, j2 대상(층 + PCB), j3 장착 rig 파트.
-- 직접 부착(`load_type="direct"`, 계약 stage33): 지그·PCB가 없어 PCB 자리에 장착 rig 파트(충격면)가 온다(j1, j2). k2는 붙임이면
+- 직접 부착(`load_type="direct"`, 계약 stage35): 지그·PCB가 없어 PCB 자리에 장착 rig 파트(충격면)가 온다(j1, j2). k2는 붙임이면
   충격면에 닿는 면 ↔ 장착 파트(TIED OFFSET), 접촉만이면 패키지 층 전부(j4) ↔ 장착 파트(AUTOMATIC, 마찰). 붙임인데 닿지
   않는 파트가 충격면을 마주 보면(뒤집은 블록 PKG, 가져온 패키지) k0이 그 파트들 ↔ 장착 파트의 AUTOMATIC 접촉이다.
 - 하중 채널이 센서 단면(`ForceChannelSpec.contact == "section"`)이면 model.k에 센서 파트 하나만 담은 파트 세트

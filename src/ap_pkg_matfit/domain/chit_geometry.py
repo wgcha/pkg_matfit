@@ -4,7 +4,7 @@
 장착 기준면(n0 = `mount_face`)에 투영한 점이라 장착면은 n = 0이다. 모든 a·b 오프셋은 이 원점 기준이고,
 패키지 중심 = `PlacementSpec` 오프셋, 팁 축 = 패키지 중심 + `TipSpec` 오프셋.
 
-직접 부착(`load_type="direct"`, 계약 stage33)은 지그·PCB 상자가 없다: 패키지가 장착면(n = 0)에 바로 놓이고 팁은 늘 패키지를
+직접 부착(`load_type="direct"`, 계약 stage35)은 지그·PCB 상자가 없다: 패키지가 장착면(n = 0)에 바로 놓이고 팁은 늘 패키지를
 친다. 전면 = 패키지 밑면(PCB 쪽)이 충격면에 닿고 윗면을, 후면 = 뒤집어 윗면이 닿고 밑면을 친다.
 """
 from __future__ import annotations

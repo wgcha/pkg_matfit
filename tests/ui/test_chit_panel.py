@@ -752,7 +752,7 @@ def test_chit_tabs_fit_1280x720(make_window, tmp_path, pump):
     assert row.mapTo(win, row.rect().topRight()).x() <= win.width()
 
 
-# ---------------------------------------------------------------- 직접 부착(단계 33)
+# ---------------------------------------------------------------- 직접 부착(단계 35)
 
 def test_direct_mount_from_new_recipe_to_confirmed_model(qapp, tmp_path, pump):
     """하중 조건 '직접 부착' → 지그·PCB 칸이 사라지고 충격면 연결 칸이 보인다 → 접촉만으로 바꿔 확정하면 덱에 TIED가 없다."""

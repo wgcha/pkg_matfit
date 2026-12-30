@@ -17,7 +17,7 @@ from .specimens import ImpactorSpec
 from .tape_coupon import COUPON_SIZES
 from .tape_frame import FRAME_SIZES
 
-# "direct" = 직접 부착(단계 33): 지그·PCB 없이 패키지를 시험기 충격면(장착 파트의 앞면)에 바로 놓는다
+# "direct" = 직접 부착(단계 35): 지그·PCB 없이 패키지를 시험기 충격면(장착 파트의 앞면)에 바로 놓는다
 LoadType = Literal["compression", "bending", "direct"]
 Side = Literal["front", "rear"]
 
@@ -241,7 +241,7 @@ class ChitAssembly:
     rig_board: BoxPart | None = None
     # 다단 블록 PKG(단계 16 PR B). 블록이 없으면 ()이고 저장·해시에서 빠진다
     blocks: tuple[ChitBlock, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
-    # 직접 부착(단계 33): 패키지가 장착면(n = 0) 바로 위에 놓인다. 후면이면 뒤집혀 layer_n이 위에서 아래로 줄어든다
+    # 직접 부착(단계 35): 패키지가 장착면(n = 0) 바로 위에 놓인다. 후면이면 뒤집혀 layer_n이 위에서 아래로 줄어든다
     direct: bool = field(default=False, metadata={OMIT_DEFAULT: True})
 
 

@@ -9,7 +9,7 @@ from typing import Mapping
 # 결과·리포트·화면 배너·재료카드 메모가 함께 쓰는 예제 표시(한 곳에서만 정한다)
 DEMO_TEXT = "예제 결과(가상 시험 데이터·가상 솔버) — 실제 물성 아님"
 
-# 소형충격 하중 조건 "direct": 지그·PCB 없이 패키지를 시험기 충격면에 바로 놓는 시험(단계 33)
+# 소형충격 하중 조건 "direct": 지그·PCB 없이 패키지를 시험기 충격면에 바로 놓는 시험(단계 35)
 DIRECT_NAME = "직접 부착"
 # 그때 패키지 ↔ 충격면(`ChitSpec.direct_contact`)
 DIRECT_CONTACT_KO: Mapping[str, str] = {"tied": "TIED(붙임)", "automatic": "접촉만(닿아 있음)"}

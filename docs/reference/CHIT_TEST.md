@@ -8,7 +8,7 @@
 - 충격체 재질 알루미늄·강. 팁은 지름 20 mm 구면 캡(논문 곡률 반경 100 mm, 모델 파트 이름은 Tip_200R).
 - 계측: 충돌 직전 레이저 속도, 일렬 힘 센서의 전달 하중(F–t).
 - 하중 조건 4종: rear compression, rear bending, front compression, front bending.
-- 프로그램에는 지그·PCB 없이 패키지를 충격면에 바로 놓는 직접 부착도 있다(논문에 없는 조건, 계약 `docs/contracts/stage33-direct-mount.md`).
+- 프로그램에는 지그·PCB 없이 패키지를 충격면에 바로 놓는 직접 부착도 있다(논문에 없는 조건, 계약 `docs/contracts/stage35-direct-mount.md`).
 - 빈 지그(패키지 없음) 충격 2.5, 3.2 m/s로 시험기 모델의 F–t를 먼저 검증했다(5회 반복 밴드).
 
 ## 시험기 모델(요약본, 단위 ton-mm-s, 충격 방향 −x)

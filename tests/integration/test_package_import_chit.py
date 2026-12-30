@@ -329,7 +329,7 @@ def test_plan_package_conflict_and_unlinked(chit):
 @pytest.mark.parametrize("contact", ["tied", "automatic"])
 @pytest.mark.parametrize("side", ["front", "rear"])
 def test_imported_package_mounted_directly(chit, side, contact):
-    """직접 부착(단계 33): 가져온 패키지를 지그·PCB 없이 충격면에 놓는다. 후면은 장착면 반대쪽이 닿는다."""
+    """직접 부착(단계 35): 가져온 패키지를 지그·PCB 없이 충격면에 놓는다. 후면은 장착면 반대쪽이 닿는다."""
     app = chit.app()
     pkg = _import(app)
     rid = f"imp_{side}"
