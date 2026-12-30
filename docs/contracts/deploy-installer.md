@@ -38,10 +38,14 @@
 ## 4. 만들기와 시험
 
 `windows-installer` 워크플로가 설치 파일을 만들고 `installer_test.py`로 설치 → mock 실행 → 창 → 실행 중 거절 → Gemini 연결 → 업데이트 → 되돌리기 →
-제거를 실제로 한다. 패키징·worker 코드나 `__version__`이 바뀐 PR에서 돌고, 손으로도 돌릴 수 있다(workflow_dispatch). 공개 배포(Release)는 하지 않는다.
+제거를 실제로 한다. 패키징·worker 코드나 `__version__`이 바뀐 PR에서 돌고, 손으로도 돌릴 수 있다(workflow_dispatch).
 
 나눠 줄 파일은 `__version__`을 올린 코드에서 손으로 돌려 만든다. `previous_run`에 앞서 나눠 준 설치 파일의 실행 번호를 넣으면 그 파일을 깔고
 새 파일로 업데이트·되돌리기까지 해 본다. 손으로 돌린 실행의 설치 파일은 90일, PR 실행은 14일 남는다.
+
+받는 곳은 GitHub Release다(누구나 받을 수 있다). `publish_run`에 위 실행 번호를 넣고 다시 돌리면 새로 만들지 않고 그 파일을 그대로 Release 초안에 올린다.
+그 실행이 모두 통과했고 그 코드가 main에 있을 때만 올리며, 태그 `v<버전>`은 설치 파일을 만든 커밋을 가리킨다. 안내문은 `packaging/release_notes.md`.
+공개는 초안을 확인한 뒤 사람이(또는 사람의 요청을 받아) 한다.
 
 직접 만들 때: `pip install -e ".[ui,agent]" pyinstaller` → `pyinstaller packaging\matfit_onedir.spec` → `iscc /DMyAppVersion=<버전> packaging\matfit.iss`
 → `dist\installer\`.

@@ -24,12 +24,12 @@ AP PKG 가상시험 및 재료물성 자동 역추정 프로그램. 3점 굽힘 
 
 ## 설치 파일(Python 없이 설치)
 
-`AP_PKG_MatFit_Setup_<버전>.exe`를 실행하면 내 계정에만 설치된다(관리자 권한·Python 필요 없음). 시작 메뉴의 **AP_PKG_MatFit**으로 켜고, AI 도구는 시작 메뉴의 "Gemini CLI 연결"·"Codex CLI 연결"·"Claude Code 연결"로 연다. LS-DYNA와 Gemini CLI·Codex CLI·Claude Code 자체는 들어 있지 않다.
+[Releases](https://github.com/wgcha/pkg_matfit/releases/latest)에서 `AP_PKG_MatFit_Setup_<버전>.exe`를 받아 실행하면 내 계정에만 설치된다(관리자 권한·Python 필요 없음). 시작 메뉴의 **AP_PKG_MatFit**으로 켜고, AI 도구는 시작 메뉴의 "Gemini CLI 연결"·"Codex CLI 연결"·"Claude Code 연결"로 연다. LS-DYNA와 Gemini CLI·Codex CLI·Claude Code 자체는 들어 있지 않다.
 
 - 업데이트와 되돌리기는 원하는 버전의 설치 파일을 그대로 실행한다(먼저 제거하지 않아도 된다). 프로그램 창이 열려 있거나 계산이 도는 동안은 설치하지 않는다.
 - LS-DYNA 경로가 다르면 설치 폴더(`%LOCALAPPDATA%\Programs\AP_PKG_MatFit`)의 `dyna\run_lsdyna_mpp.bat`을 고치거나 1번 탭 "솔버 실행 프로필"에서 등록한다. 고친 배치는 업데이트해도 그대로다(새 원본은 `run_lsdyna_mpp.default.bat`).
 - 코드 서명이 없어 Windows나 사내 보안 프로그램이 경고할 수 있다.
-- 설치 파일은 GitHub Actions `windows-installer`가 만들고 설치·업데이트·되돌리기·제거를 시험한다. 배포 순서: `__version__`을 올린 코드에서 `windows-installer`를 손으로 실행(`previous_run`에 앞 배포 파일의 실행 번호) → 그 실행의 Artifacts에서 설치 파일을 받아 배포(90일 보관). 규칙: [docs/contracts/deploy-installer.md](docs/contracts/deploy-installer.md).
+- 설치 파일은 GitHub Actions `windows-installer`가 만들고 설치·업데이트·되돌리기·제거를 시험한다. 배포 순서: `__version__`을 올린 코드에서 `windows-installer`를 손으로 실행(`previous_run`에 앞 배포 파일의 실행 번호) → 통과하면 그 코드를 main에 병합 → `publish_run`에 그 실행 번호를 넣고 다시 실행하면 Release 초안이 생김 → 확인하고 공개. 규칙: [docs/contracts/deploy-installer.md](docs/contracts/deploy-installer.md).
 
 ## 업데이트와 되돌리기
 
