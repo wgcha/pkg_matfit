@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import sys
 import time
 from dataclasses import dataclass, replace
@@ -230,8 +231,14 @@ def _remover(root: Path) -> Callable[[str], None]:
 
 
 def _save_copy(path: str, data: bytes) -> None:
-    """사용자가 저장 창에서 고른 자리에 쓴다(프로젝트 파일이 아니라 사본이다)."""
-    Path(path).write_bytes(data)
+    """사용자가 저장 창에서 고른 자리에 쓴다. 임시 파일로 쓰고 바꾸므로 쓰다 실패해도 그 자리에 있던 파일이 상하지 않는다."""
+    target = Path(path)
+    tmp = target.with_name(f".{os.getpid()}.save.tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def project_schema(root: Path) -> int | None:

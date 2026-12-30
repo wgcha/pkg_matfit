@@ -40,6 +40,12 @@ def test_save_the_specimen_load_where_the_user_picks(make_window, project, pump,
     assert {r["case_id"] for r in rows} == {"bend_a_front", "bend_a_rear", "impact_a_30", "impact_a_44", "drop_a", "drop_b"}
     assert out.read_bytes() == (project.root / "runs" / run / "publish" / "specimen_load.csv").read_bytes()
 
+    kept = tmp_path / "열린 파일.csv"                               # 바꿀 수 없는 자리: 있던 것은 그대로, 임시 파일도 남지 않는다
+    kept.mkdir()
+    page.pick_save = pick(kept)
+    QTest.mouseClick(page.load_btn, Qt.LeftButton)
+    assert pump(lambda: page._load_task is None) and "저장하지 못했습니다" in page.message.text()
+    assert kept.is_dir() and not list(tmp_path.glob("*.tmp"))
     page.pick_save = pick(tmp_path / "없는 폴더" / "a.csv")
     QTest.mouseClick(page.load_btn, Qt.LeftButton)
     assert pump(lambda: page._load_task is None) and "저장하지 못했습니다" in page.message.text() and page.load_btn.isEnabled()
