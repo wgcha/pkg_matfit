@@ -16,8 +16,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleS
 
 from ap_pkg_matfit.application.method_fields import JIG_LIMITS
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.geometry import (MAX_BLOCKS, MAX_LAYERS, Block, Layer, PackageSpec, block_layer_indices,
-                                           material_modes, package_height, validate_package)
+from ap_pkg_matfit.domain.geometry import (MAX_BLOCKS, MAX_LAYERS, Block, Layer, PackageSpec, block_centers,
+                                           block_layer_indices, block_z_ranges, material_modes, mold_indices,
+                                           package_height, validate_package)
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
@@ -109,6 +110,9 @@ BASE_TEXT = "바닥(기준)"
 UP_DOWN_TIP = ("고른 층을 표에서 한 칸 옮깁니다(층 1 = PCB에 붙는 맨 아래 층). 순서가 바뀌면 형상이 바뀌어 저장 뒤 시험 레시피를 "
                "다시 확정해야 합니다.")
 UP_DOWN_TIP_BLOCK = "고른 층을 이 블록 안에서 한 칸 옮깁니다. 층 1 = 놓이는 블록 윗면(블록 1은 PCB)에 닿는 층."
+OVERMOLD_TEXT = "오버몰드(다이를 감싸는 몰딩)"
+_MOLD_ROLE = Qt.UserRole            # 블록 번호 칸: 오버몰드를 켰는가
+_MOLD_MEMO_ROLE = Qt.UserRole + 1   # 블록 번호 칸: 켜기 전 값과 켠 직후 값(끄면 되돌리기용)
 _BLOCK_PATH = re.compile(r"^package\.blocks\[(\d+)\](?:\.(\w+))?$")
 _LAYER_PATH = re.compile(r"^package\.layers\[(\d+)\]\.(\w+)$")
 
@@ -253,6 +257,14 @@ class PackageEditor(QWidget):
                        "이 블록 중심까지. 블록 사이는 TIED로 묶습니다.")
         bhint.setWordWrap(True)
         theme.muted(bhint)
+        self.overmold_check = QCheckBox(OVERMOLD_TEXT)     # 고른 블록에 적용
+        self.overmold_note = QLabel("")
+        self.overmold_note.setWordWrap(True)
+        theme.muted(self.overmold_note)
+        orow = QHBoxLayout()
+        orow.setSpacing(10)
+        orow.addWidget(self.overmold_check)
+        orow.addWidget(self.overmold_note, 1)
         self.block_summary = QLabel("")
         theme.muted(self.block_summary)
         # 실시간 검사 한 줄(첫 문구 + " 외 N건"): 아래 표를 고칠 때는 카드 맨 위의 결과 글이 안 보일 수 있어 표 바로 밑에도 보인다
@@ -270,6 +282,7 @@ class PackageEditor(QWidget):
         bh.addWidget(bhint, 1)
         bl.addLayout(bh)
         bl.addWidget(self.block_table)
+        bl.addLayout(orow)
         bl.addWidget(self.block_summary)
         bl.addWidget(self.issue_label)
         self.block_box.setVisible(False)
@@ -319,6 +332,7 @@ class PackageEditor(QWidget):
         self.table.itemChanged.connect(lambda it: self.layers_changed.emit() if it.column() == 3 else None)
         self.block_table.itemChanged.connect(self._block_item_changed)
         self.block_table.currentCellChanged.connect(lambda r, _c, _pr, _pc: self._current_block_changed(r))
+        self.overmold_check.toggled.connect(lambda on: self.set_overmold(self._sel, on))
         self.length_spin.valueChanged.connect(lambda v: self._spin_to_block(C_L, v))
         self.width_spin.valueChanged.connect(lambda v: self._spin_to_block(C_W, v))
 
@@ -364,7 +378,7 @@ class PackageEditor(QWidget):
                 for k, b in enumerate(pkg.blocks):
                     self._add_block_row(k, {"name": b.name, "length_mm": b.length_mm, "width_mm": b.width_mm,
                                             "on_block": b.on_block, "offset_x_mm": b.offset_x_mm,
-                                            "offset_y_mm": b.offset_y_mm}, len(groups[k]))
+                                            "offset_y_mm": b.offset_y_mm, "overmold": b.overmold}, len(groups[k]))
                 self._fill_layers(self._block_layers[0])
                 self.block_table.setCurrentCell(0, C_NAME)
             else:
@@ -611,12 +625,125 @@ class PackageEditor(QWidget):
         combo = self._on_combo(k)
         on = int(combo.currentData()) if combo is not None and combo.currentData() is not None else k - 1
         return Block(self._btext(k, C_NAME), _num(self._btext(k, C_L)), _num(self._btext(k, C_W)), on,
-                     _num(self._btext(k, C_DX)), _num(self._btext(k, C_DY)))
+                     _num(self._btext(k, C_DX)), _num(self._btext(k, C_DY)), self.is_overmold(k))
 
     def _row_values(self, k: int) -> dict[str, Any]:
         b = self._row_block(k)
         return {"name": self._btext(k, C_NAME), "length_text": self._btext(k, C_L), "width_text": self._btext(k, C_W),
-                "on_block": b.on_block, "dx_text": self._btext(k, C_DX), "dy_text": self._btext(k, C_DY)}
+                "on_block": b.on_block, "dx_text": self._btext(k, C_DX), "dy_text": self._btext(k, C_DY),
+                "overmold": b.overmold, "overmold_memo": self.block_table.item(k, C_NO).data(_MOLD_MEMO_ROLE)}
+
+    def is_overmold(self, k: int) -> bool:
+        it = self.block_table.item(k, C_NO)
+        return k > 0 and it is not None and bool(it.data(_MOLD_ROLE))
+
+    def set_overmold(self, k: int, on: bool) -> None:
+        """블록 k를 몰딩으로 켜거나 끈다. 켤 때 다이 위에 올려 둔 블록이면 기판 위로 내리고 그 높이만큼 두껍게 하며(전체 높이와
+        다이 위 두께는 그대로), 다이를 감싸지 못하는 크기면 기판 크기로 맞춘다. 켠 뒤 고치지 않고 끄면 켜기 전 값으로 돌아간다."""
+        if self._quiet or not self.block_mode or not (0 < k < self.block_table.rowCount()) or on == self.is_overmold(k):
+            self._update_overmold()
+            return
+        self.select_block(k)
+        no = self.block_table.item(k, C_NO)
+        self._quiet += 1
+        try:
+            before = self._mold_values(k)
+            memo = no.data(_MOLD_MEMO_ROLE)
+            no.setData(_MOLD_ROLE, on)
+            if on:
+                self._fit_mold(k)
+                no.setData(_MOLD_MEMO_ROLE, (before, self._mold_values(k)))
+            else:
+                if memo and tuple(memo[1]) == before:
+                    self._set_mold_values(k, tuple(memo[0]))
+                no.setData(_MOLD_MEMO_ROLE, None)
+        finally:
+            self._quiet -= 1
+        self._update_ranges()
+        self._update_total()
+        self._emit_edited()
+
+    def _mold_values(self, k: int) -> tuple[Any, ...]:
+        """켤 때 자동으로 바꾸는 값: 놓이는 곳, L·W·dx·dy 글, 첫 층 두께 글."""
+        t = self.table.item(0, 2)
+        return (self._row_block(k).on_block, *(self._btext(k, c) for c in (C_L, C_W, C_DX, C_DY)),
+                t.text().strip() if t is not None else "")
+
+    def _set_mold_values(self, k: int, vals: tuple[Any, ...]) -> None:
+        combo = self._on_combo(k)
+        if combo is not None:
+            combo.setCurrentIndex(max(0, combo.findData(vals[0])))
+        for c, text in zip((C_L, C_W, C_DX, C_DY), vals[1:5]):
+            self.block_table.item(k, c).setText(text)
+        if self.table.item(0, 2) is not None:
+            self.table.item(0, 2).setText(vals[5])
+
+    def _fit_mold(self, k: int) -> None:
+        """오버몰드를 켠 블록 k의 놓이는 곳·두께·크기를 다이를 감싸게 맞춘다(이미 감싸면 그대로)."""
+        pkg = self.package()
+        blocks = pkg.blocks
+        p, L, W, dx, dy, t0 = self._mold_values(k)
+        zr = block_z_ranges(pkg)
+
+        def dies(base: int) -> list[int]:
+            """`base` 위에 놓인 다이와 그 위에 쌓인 블록(몰딩 k와 k 위의 블록 제외)."""
+            out: list[int] = []
+            for j in range(1, len(blocks)):
+                if j != k and ((blocks[j].on_block == base and not blocks[j].overmold) or blocks[j].on_block in out):
+                    out.append(j)
+            return out
+
+        lift = 0.0
+        if p > 0 and not any(blocks[j].on_block == p for j in dies(p)):     # 다이 위에 올려 둔 몰딩: 기판 위로 내린다
+            lift, p = zr[k][0] - zr[0][1], 0
+        inner = dies(p)
+        base = blocks[p]
+        thick = zr[k][1] - zr[k][0] + lift
+        if inner and lift == 0.0:
+            need = max(zr[j][1] for j in inner) - zr[p][1]
+            if math.isfinite(need) and thick <= need + 1e-9:                # 다이보다 얇다: 적은 두께를 다이 위 두께로 본다
+                lift = need
+        if inner and math.isfinite(lift) and lift > 0 and math.isfinite(_num(t0)):
+            t0 = f"{round(_num(t0) + lift, 9):g}"
+        moved = tuple(replace(b, on_block=p) if j == k else b for j, b in enumerate(blocks))
+        centers = block_centers(replace(pkg, blocks=moved))
+        me = moved[k]
+        around = all(abs(centers[j][a] - centers[k][a]) + sj / 2 <= sk / 2 + 1e-9
+                     for j in inner for a, sj, sk in ((0, blocks[j].length_mm, me.length_mm),
+                                                      (1, blocks[j].width_mm, me.width_mm)))
+        larger = all(me.length_mm * me.width_mm > blocks[j].length_mm * blocks[j].width_mm for j in inner)
+        if inner and not (around and larger):
+            L, W, dx, dy = f"{base.length_mm:g}", f"{base.width_mm:g}", "0", "0"
+        self._set_mold_values(k, (p, L, W, dx, dy, t0))
+
+    def _update_overmold(self) -> None:
+        """고른 블록의 오버몰드 칸 상태와 설명(몰딩 두께·다이 위 두께, 또는 몰딩 안에 있음)."""
+        k, note, tip = self._sel, "켜면 이 블록이 기판 위 다이를 감쌉니다.", ""       # 말풍선 설명은 도움말(features.yaml)에
+        on, usable = self.is_overmold(k), k > 0
+        pkg = self.package()
+        inside = mold_indices(pkg)
+        if k == 0:
+            note, tip = "블록 2 이상(기판 위 몰딩)을 고르면 켤 수 있습니다.", "블록 1은 기판(바닥)이라 몰딩으로 쓰지 않습니다."
+        elif inside[k] >= 0 and not on:
+            usable = False
+            note = f"블록 {inside[k] + 1} 몰딩 안에 있습니다."
+            tip = f"블록 {inside[k] + 1}이 이 블록을 감쌉니다. 맞닿은 면은 절점을 공유합니다."
+        elif on:
+            zr = block_z_ranges(pkg)
+            tops = [zr[j][1] for j, m in enumerate(inside) if m == k]
+            over = zr[k][1] - max(tops) if tops else float("nan")
+            p = pkg.blocks[k].on_block
+            note = f"몰딩 두께 {fmt_mm(zr[k][1] - zr[k][0])} mm({'기판' if p == 0 else f'블록 {p + 1}'} 윗면부터)"
+            if math.isfinite(over):
+                note += " · 다이 윗면이 드러남" if abs(over) <= 1e-9 else f" · 다이 위 {fmt_mm(over)} mm" if over > 0 else ""
+        self.overmold_check.blockSignals(True)
+        self.overmold_check.setChecked(on)
+        self.overmold_check.blockSignals(False)
+        self.overmold_check.setEnabled(usable)
+        self.overmold_check.setToolTip(tip)
+        if self.overmold_note.text() != note:
+            self.overmold_note.setText(note)
+            self._sync_min_height()                             # 줄 수가 바뀔 수 있다
 
     def _add_block_row(self, k: int, v: dict[str, Any], n_layers: int) -> None:
         """블록 표 행 k를 만든다(편집 신호 없음). v: name, length_mm/width_mm 또는 *_text, on_block, offset/dx_text."""
@@ -626,6 +753,8 @@ class PackageEditor(QWidget):
             t.insertRow(k)
             no = QTableWidgetItem(str(k + 1))
             no.setFlags(no.flags() & ~Qt.ItemIsEditable)
+            no.setData(_MOLD_ROLE, k > 0 and bool(v.get("overmold", False)))
+            no.setData(_MOLD_MEMO_ROLE, v.get("overmold_memo"))
             t.setItem(k, C_NO, no)
             t.setItem(k, C_NAME, QTableWidgetItem(str(v.get("name", ""))))
 
@@ -1082,6 +1211,12 @@ class PackageEditor(QWidget):
                              else f"|{axis}| ≤ {fmt_mm(lim)} 초과" if math.isfinite(lim) else f"{axis} 범위 밖")
                 elif field == "on_block":
                     mark("block", i, C_ON, msg)
+                elif field == "overmold":
+                    mark("block", i, C_L, msg)
+                    mark("block", i, C_W, msg)
+                    inside = mold_indices(pkg)
+                    mark("block", i, C_RANGE, "몰딩 안 몰딩" if inside[i] >= 0 else "다이가 밖으로 나감" if i in inside
+                         else "감쌀 다이 없음")
                 elif not field:
                     if overlap_targets(pkg, i):
                         mark("block", i, C_DX, msg)
@@ -1125,6 +1260,7 @@ class PackageEditor(QWidget):
                 h = f"{package_height(pkg):.2f} mm"
             except Exception:  # noqa: BLE001 - 값이 비었을 때
                 h = "?"
+            self._update_overmold()
             self.block_summary.setText(f"외곽 {fmt_mm(pkg.length_mm)} × {fmt_mm(pkg.width_mm)} mm(블록 1) · 총 높이 {h} · "
                                        f"블록 {len(pkg.blocks)}개 · 층 {len(pkg.layers)}개")
         except Exception:  # noqa: BLE001 - 표시 보조

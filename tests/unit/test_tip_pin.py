@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 import pytest
-from chit_block_helpers import COMBOS, sim_case, spec_for, standin_bundle, tower
+from chit_block_helpers import COMBOS, mesh_for, sim_case, spec_for, standin_bundle, tower
 from chit_q2_helpers import fixed_parts, package
 
 from ap_pkg_matfit.application import method_fields as mf
@@ -14,10 +14,11 @@ from ap_pkg_matfit.application.tape_impact_recipes import TapeImpactMethod
 from ap_pkg_matfit.domain import dupont_geometry, dupont_spec
 from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import (
-    NEW_DRAFT_MESH, apex_terms, build_assembly, pin_faults, tip_rise, tip_sag, validate_chit,
+    NEW_DRAFT_MESH, apex_terms, build_assembly, contact_block, pin_faults, tip_rise, tip_sag, validate_chit,
 )
 from ap_pkg_matfit.domain.chit_mesh import _cyl_depth, element_estimate, mesh_chit
 from ap_pkg_matfit.domain.chit_spec import ChitMeshSpec, IdPlan, RigMethod, TipPart, TipSpec
+from ap_pkg_matfit.domain.geometry import Block, Layer, PackageSpec
 from ap_pkg_matfit.domain.hashing import to_jsonable
 from ap_pkg_matfit.domain.mesh import aspect_ratios, scaled_jacobians
 from ap_pkg_matfit.domain.rig import to_canonical
@@ -181,6 +182,19 @@ def test_the_body_can_meet_a_neighbour_block_first():
     assert len(apex_terms(asm.blocks, asm.tip.center_a, asm.tip.center_b, asm.tip.diameter, None, (4.0, 8.0))) == 2
     asm, spec = assembled(0.2)
     assert asm.tip.apex_n == pytest.approx(high - 0.2 + spec.tip.initial_gap_mm)   # 몸통이 윗블록에
+
+
+@pytest.mark.parametrize(("load", "side"), COMBOS)
+def test_a_pin_on_an_overmolded_package(load, side):
+    """오버몰드(단계 34)와 함께 쓴다: 다이 윗면이 드러난 PKG도 메쉬 검사를 통과하고, 전면에서는 핀이 덮는 다이가 접촉 블록이다."""
+    pkg = PackageSpec("pkg_pop", 14.0, 14.0, (
+        Layer("sub", 0.2, "die"), Layer("die", 0.2, "die", block=1), Layer("mold", 0.2, "emc", block=2)),
+        blocks=(Block("sub", 14.0, 14.0), Block("die", 6.0, 5.0, 0), Block("mold", 10.0, 9.0, 0, overmold=True)))
+    mesh, _ids, asm, _spec = mesh_for(pkg, load, side, tip=PIN, mesh=FINE)
+    assert mesh.ok, [c for c in mesh.checks if not c.passed]
+    t = asm.tip
+    best = contact_block(asm.blocks, t.center_a, t.center_b, t.diameter, t.cap_radius, (t.pin_diameter, t.pin_length))
+    assert best is not None and (side == "rear" or best[0] == 1)
 
 
 def test_overlap_uses_both_cylinders():

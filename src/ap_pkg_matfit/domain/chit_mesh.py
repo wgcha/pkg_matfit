@@ -35,6 +35,7 @@ from .mesh import (
     aspect_ratios,
     scaled_jacobians,
 )
+from .overmold import Solid, coincident_nodes, molded_mesh
 from .rig import IdUse, RigMesh, RigPart, to_global
 from .tip_pin import pin_block, pin_mesh_plan
 from .rig_blocks import (  # noqa: F401 - 옮긴 이름을 예전 경로(chit_mesh.<이름>)로도 쓴다
@@ -78,14 +79,15 @@ _FACE_HIGH_N = (4, 5, 6, 7)
 def id_counts(asm: ChitAssembly, n_nodes: int, n_elements: int,
               n_unbonded: int = 0) -> dict[str, int]:
     """생성 모델이 쓰는 ID 개수(범위 예약). part = 상자 + 팁, mid = 100 + 비층 파트 수,
-    set = 100 + 파트 수(Q4 part list), contact = 4 + 비접합 층 경계 수 + 홈 + 블록 TIED(블록 수 − 1), secid = 1."""
+    set = 100 + 파트 수(Q4 part list), contact = 4 + 비접합 층 경계 수 + 홈 + 블록 TIED(블록 1과 몰딩 안 블록을 뺀 블록 수),
+    secid = 1."""
     n_parts = len(asm.boxes) + 1
     n_nonlayer = sum(1 for b in asm.boxes if b.role != "layer") + 1
     g = 1 if has_groove(asm) else 0      # 홈: 층 part list 1개 + 패키지↔받침판 접촉 1개
     return {"node": n_nodes, "element": n_elements, "part": n_parts,
             "mid": MID_FIXTURE_OFFSET + n_nonlayer, "secid": 1,
             "set": SET_PART_LIST_OFFSET + max(n_parts, GROOVE_PSET + 1 if g else 0),
-            "contact": N_FIXED_CONTACTS + n_unbonded + g + max(len(asm.blocks) - 1, 0)}
+            "contact": N_FIXED_CONTACTS + n_unbonded + g + sum(b.mold < 0 for b in asm.blocks[1:])}
 
 
 GROOVE_PSET = 4                         # 홈 접촉용 층 part list = set + 100 + 4
@@ -167,16 +169,18 @@ def _tip_in_disk(asm: ChitAssembly, b: ChitBlock) -> bool:
 
 def _block_axes(asm: ChitAssembly, spec: ChitMeshSpec) -> list[tuple[np.ndarray, np.ndarray]]:
     """블록별 a·b 격자(계약 stage16b §3, PR A `_block_axis`): 후보 = 부모·자식 블록 엣지(조각 규칙 0.5 × target),
-    필수 = 전면에서 팁 원판에 드는 블록의 팁 축 선(블록마다 팁 축 최근접점이 절점 → tip_gap 정확)."""
+    필수 = 전면에서 팁 원판에 드는 블록의 팁 축 선(블록마다 팁 축 최근접점이 절점 → tip_gap 정확)과, 몰딩이면 안쪽 블록의
+    엣지(계약 stage34 §3)."""
     front = asm.layer_n[1] > asm.layer_n[0]
     out = []
     for b in asm.blocks:
         nbrs = [c for c in asm.blocks if c.on_block == b.index or c.index == b.on_block]
         must = front and _tip_in_disk(asm, b)
-        as_ = _block_axis(b.a0, b.a1, [asm.tip.center_a] if must else [], [e for c in nbrs for e in (c.a0, c.a1)],
-                          spec.pkg_size_mm)
-        bs = _block_axis(b.b0, b.b1, [asm.tip.center_b] if must else [], [e for c in nbrs for e in (c.b0, c.b1)],
-                         spec.pkg_size_mm)
+        inner = [c for c in asm.blocks if c.mold == b.index]
+        as_ = _block_axis(b.a0, b.a1, ([asm.tip.center_a] if must else []) + [e for c in inner for e in (c.a0, c.a1)],
+                          [e for c in nbrs for e in (c.a0, c.a1)], spec.pkg_size_mm)
+        bs = _block_axis(b.b0, b.b1, ([asm.tip.center_b] if must else []) + [e for c in inner for e in (c.b0, c.b1)],
+                         [e for c in nbrs for e in (c.b0, c.b1)], spec.pkg_size_mm)
         out.append((as_, bs))
     return out
 
@@ -184,38 +188,70 @@ def _block_axes(asm: ChitAssembly, spec: ChitMeshSpec) -> list[tuple[np.ndarray,
 def _block_package(asm: ChitAssembly, layer_boxes: Sequence[BoxPart], bonded: Sequence[bool],
                    spec: ChitMeshSpec) -> tuple[np.ndarray, list[np.ndarray]]:
     """블록 PKG 층: 블록마다 따로 `_package_block`(블록 사이 절점 공유 없음, 블록 첫 층 bonded_to_below 무시).
+    오버몰드는 몰딩과 안쪽 블록을 격자 하나로 만든다(계약 stage34 §3).
     반환은 `_package_block`과 같은 꼴(절점 전체, 평탄 층 순서의 층별 요소)."""
     pts_all: list[np.ndarray] = []
-    elems: list[np.ndarray] = []
+    elems: dict[int, np.ndarray] = {}
     off = 0
-    for b, rng, axes in zip(asm.blocks, _layer_groups(asm), _block_axes(asm, spec)):
-        pts, el = _package_block([layer_boxes[i] for i in rng], b.layer_n, [bonded[i] for i in rng], spec, axes)
+    groups = _layer_groups(asm)
+    for b, rng, axes in zip(asm.blocks, groups, _block_axes(asm, spec)):
+        if b.mold >= 0:                 # 몰딩 차례에 함께 만든다
+            continue
+        inner = [c for c in asm.blocks if c.mold == b.index]
+        if inner:
+            mm = molded_mesh(*axes, _solid(b, rng), [_solid(c, groups[c.index]) for c in inner],
+                             spec.pkg_max_size_n_mm, spec.min_elements_per_layer)
+            pts = mm.points[:, [2, 0, 1]]                     # (a, b, n) → 정준 (n, a, b)
+            for i in [i for c in (b, *inner) for i in groups[c.index]]:
+                elems[i] = mm.elements[mm.keys == i] + off
+        else:
+            pts, el = _package_block([layer_boxes[i] for i in rng], b.layer_n, [bonded[i] for i in rng], spec, axes)
+            elems.update({i: e + off for i, e in zip(rng, el)})
         pts_all.append(pts)
-        elems += [e + off for e in el]
         off += len(pts)
-    return np.concatenate(pts_all), elems
+    return np.concatenate(pts_all), [elems[i] for i in sorted(elems)]
+
+
+def _solid(b: ChitBlock, rng: range) -> Solid:
+    """정준 블록 → 격자용 블록(평면 a·b, 두께 n이 커지는 순, 층 번호 = 평탄 층 인덱스)."""
+    up = b.layer_n[-1] > b.layer_n[0]
+    return Solid(b.a0, b.a1, b.b0, b.b1, tuple(b.layer_n if up else reversed(b.layer_n)),
+                 tuple(rng if up else reversed(rng)))
+
+
+def _bodies(asm: ChitAssembly) -> list[int]:
+    """평탄 층마다 그 층이 속한 덩어리(몰딩 안 블록이면 몰딩, 아니면 자기 블록) 인덱스. 블록이 없으면 빈 목록."""
+    return [b.mold if b.mold >= 0 else b.index for b, rng in zip(asm.blocks, _layer_groups(asm)) for _ in rng]
 
 
 def _block_geoms(asm: ChitAssembly, part_base: int) -> list[BlockGeom]:
     """CHIT 블록 → PR A 검사용 BlockGeom(x = a, y = b, z = n, layer_z = PCB 쪽부터). part_ids = 메쉬 파트 ID."""
     return [BlockGeom(b.name, b.index, b.on_block, b.a0, b.a1, b.b0, b.b1, (), tuple(b.layer_n),
-                      tuple(part_base + i for i in rng)) for b, rng in zip(asm.blocks, _layer_groups(asm))]
+                      tuple(part_base + i for i in rng), b.mold) for b, rng in zip(asm.blocks, _layer_groups(asm))]
 
 
 def _block_tied_sets(asm: ChitAssembly, canon: np.ndarray, eidx: np.ndarray, pidx: np.ndarray,
                      layer_first: int) -> list[tuple[str, np.ndarray, np.ndarray]]:
     """블록 TIED 면(계약 stage16b §3): (블록 이름, slave 면, master 면), 0-기반 절점 인덱스, 블록 인덱스 순.
     slave = 자식 첫 층의 PCB 쪽 면(전면 낮은 n, 후면 높은 n), master = 부모 끝 층 바깥면 중 자식 평면과
-    양의 면적으로 겹치는 면(PR A `_overlaps`를 (a, b)에)."""
+    양의 면적으로 겹치는 면(PR A `_overlaps`를 (a, b)에). 오버몰드는 몰딩과 안쪽 블록이 한 덩어리라 세트도 하나다."""
     front = asm.layer_n[1] > asm.layer_n[0]
     groups = _layer_groups(asm)
     geoms = _block_geoms(asm, 0)
+    bodies = np.array(_bodies(asm), dtype=np.int64)
+    molds = {b.mold for b in asm.blocks if b.mold >= 0}
+
+    def elements(k: int, end: int) -> np.ndarray:            # 블록 k의 첫 층(0)·끝 층(-1) 요소. 몰딩이면 덩어리 전체
+        rows = np.flatnonzero(bodies == k) if k in molds else np.array([groups[k][end]])
+        return eidx[np.isin(pidx, layer_first + rows)]
+
     out = []
     for c in asm.blocks[1:]:
+        if c.mold >= 0:
+            continue
         par = asm.blocks[c.on_block]
         n_if = float(c.layer_n[0])
-        child = eidx[pidx == layer_first + groups[c.index][0]]
-        parent = eidx[pidx == layer_first + groups[par.index][-1]]
+        child, parent = elements(c.index, 0), elements(par.index, -1)
         sf = child[:, list(_FACE_LOW_N if front else _FACE_HIGH_N)]
         mf = parent[:, list(_FACE_HIGH_N if front else _FACE_LOW_N)]
         sf = sf[np.all(np.abs(canon[sf, 0] - n_if) <= _PLANE_TOL, axis=1)]
@@ -402,8 +438,9 @@ def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Seque
     if pcb_bottom is not None:
         seg_sets += (SegmentSet(plan.set + SET_PCB_BOTTOM, "pcb_bottom", pcb_bottom + plan.node),)
     if asm.blocks:
-        for k, (name, slave, master) in enumerate(_block_tied_sets(asm, canon, eidx, pidx, layer_first)):
-            sid = plan.set + SET_BLOCK_TIED_OFFSET + 2 * k
+        index = {b.name: b.index for b in asm.blocks}
+        for name, slave, master in _block_tied_sets(asm, canon, eidx, pidx, layer_first):
+            sid = plan.set + SET_BLOCK_TIED_OFFSET + 2 * (index[name] - 1)
             seg_sets += (SegmentSet(sid, f"tied_{name}_slave", slave + plan.node),
                          SegmentSet(sid + 1, f"tied_{name}_master", master + plan.node))
     node_sets = (NodeSet(plan.set + SET_TIP_HISTORY, "tip_history",
@@ -710,8 +747,13 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
     worst_pen = -math.inf
     boxes = list(asm.boxes)
     subs = [_sub_boxes(b) for b in boxes]
+    molds = {b.mold for b in asm.blocks if b.mold >= 0}
+    owners = iter(_bodies(asm))
+    body = [next(owners) if molds and b.role == "layer" else -1 for b in boxes]
     for i in range(len(boxes)):
         for j in range(i + 1, len(boxes)):
+            if body[i] in molds and body[i] == body[j]:      # 몰딩과 안쪽 블록은 칸을 나눠 가진다(겹친 요소 없음)
+                continue
             d = max(_box_depth(l1, h1, l2, h2) for l1, h1 in subs[i] for l2, h2 in subs[j])
             worst_pen = max(worst_pen, d)
             if d > tol:
@@ -787,7 +829,11 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
     bad_if = []
     if asm.blocks:
         bounds = [(k, float(b.layer_n[j])) for b, rng in zip(asm.blocks, _layer_groups(asm))
-                  for j, k in enumerate(rng) if j > 0]
+                  for j, k in enumerate(rng) if j > 0 and b.mold < 0 and b.index not in molds]
+        for m in sorted(molds):         # 오버몰드 덩어리: 같은 자리에 겹친 절점이 없어야 한다
+            rows_m = [layers[i] for i, o in enumerate(_bodies(asm)) if o == m]
+            if coincident_nodes(canon[np.unique(eidx[np.isin(pidx, rows_m)])]):
+                bad_if.append(f"{asm.blocks[m].name}/" + "+".join(b.name for b in asm.blocks if b.mold == m))
     else:
         bounds = [(i, None) for i in range(1, len(layers))]
     for i, n_blk in bounds:

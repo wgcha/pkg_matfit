@@ -193,7 +193,7 @@ def _punch_gap(s: dict[str, Any]) -> tuple[float, float] | None:
 
 def _draw_block_section(ax, s: dict[str, Any]) -> None:  # noqa: ANN001
     """블록 경로 xz 단면: 블록별 층 사각형(재료 색), 메쉬 격자선, 블록 사이 TIED 빨간 점선, t = 총 높이,
-    간극 = 가압선 아래 최고 윗면 기준."""
+    간극 = 가압선 아래 최고 윗면 기준. 오버몰드의 안쪽 블록은 몰딩 위에 그려 몰딩이 n자로 보인다."""
     from matplotlib.lines import Line2D
     from matplotlib.patches import Rectangle
 
@@ -209,6 +209,8 @@ def _draw_block_section(ax, s: dict[str, Any]) -> None:  # noqa: ANN001
     labeled: set[str] = set()
     zlo, zhi = math.inf, -math.inf
     for b in blocks:
+        inside = int(b.get("mold", -1)) >= 0
+        above = {"zorder": 2.5} if inside else {}               # 몰딩의 격자선(zorder 2)까지 가린다
         x0, x1 = float(b["x0"]), float(b["x1"])
         zs = [float(z) for z in b.get("layer_z") or [0.0]]
         layers = list(b.get("layers") or [])
@@ -217,26 +219,28 @@ def _draw_block_section(ax, s: dict[str, Any]) -> None:  # noqa: ANN001
             mat = str(layers[i].get("material", "")) if i < len(layers) else ""
             lab = f"재료 {mat}"
             ax.add_patch(Rectangle((x0, a), x1 - x0, c - a, facecolor=colors.get(mat, LAYER_COLORS[0]),
-                                   edgecolor="#1F2937", linewidth=0.7, alpha=0.9,
-                                   label=None if lab in labeled else lab))
+                                   edgecolor="#1F2937", linewidth=0.7, alpha=1.0 if inside else 0.9,
+                                   label=None if lab in labeled else lab, **above))
             labeled.add(lab)
             nz = max(nmin, math.ceil((c - a) / dz_max - 1e-9))
             for k in range(1, nz):
                 z = a + (c - a) * k / nz
-                ax.plot([x0, x1], [z, z], color="white", linewidth=0.35, alpha=0.8)
+                ax.plot([x0, x1], [z, z], color="white", linewidth=0.35, alpha=0.8, **above)
         nx = max(1, round((x1 - x0) / dx))
         for k in range(1, nx):
             x = x0 + (x1 - x0) * k / nx
-            ax.plot([x, x], [zs[0], zs[-1]], color="white", linewidth=0.35, alpha=0.8)
+            ax.plot([x, x], [zs[0], zs[-1]], color="white", linewidth=0.35, alpha=0.8, **above)
     by_index = {int(b.get("index", i)): b for i, b in enumerate(blocks)}
     tied = False
+    molded = any(int(b.get("mold", -1)) >= 0 for b in blocks)
     for b in blocks:
         p = by_index.get(int(b.get("on_block", -1)))
-        if p is None:
+        if p is None or int(b.get("mold", -1)) >= 0:            # 몰딩 안 블록은 몰딩과 절점을 공유한다
             continue
         zs, pz = [float(z) for z in b["layer_z"]], [float(z) for z in p["layer_z"]]
         z = zs[0] if abs(zs[0] - max(pz)) <= abs(zs[-1] - min(pz)) else zs[-1]   # 놓이는 블록과 맞닿은 면
-        ax.plot([float(b["x0"]), float(b["x1"])], [z, z], color="#DC2626", linestyle=(0, (3, 2)), linewidth=1.4)
+        ax.plot([float(b["x0"]), float(b["x1"])], [z, z], color="#DC2626", linestyle=(0, (3, 2)), linewidth=1.4,
+                zorder=3 if molded else 2)
         tied = True
     gp = _punch_gap(s)
     zb = _draw_jigs(ax, s, zlo, gp[1] if gp else zhi, gp[0] if gp else None, " (가압선 아래 최고 윗면 기준)")

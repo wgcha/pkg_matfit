@@ -229,6 +229,7 @@ class ChitBlock:
     b1: float
     first_layer: int                        # 이 블록 첫 층의 평탄 층 인덱스(PackageSpec.layers)
     layer_n: tuple[float, ...]              # 층 경계 n: PCB 쪽부터 바깥쪽 순(len = 블록 층 수 + 1)
+    mold: int = field(default=-1, metadata={OMIT_DEFAULT: True})    # 이 블록을 감싸는 몰딩 블록 인덱스(없으면 -1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,7 +276,9 @@ def package_geometry_hash(pkg: PackageSpec) -> str:
             "length_mm": float(pkg.length_mm), "width_mm": float(pkg.width_mm), "height_mm": float(imp.height_mm),
         })
     if pkg.blocks:   # 다단 블록(단계 16): 같은 dict + 블록, 층 튜플에 블록 인덱스. 블록이 없으면 아래 식 그대로
+        molds = [k for k, b in enumerate(pkg.blocks) if b.overmold]          # 없으면 예전 해시 그대로(단계 34)
         return content_hash({
+            **({"overmold": molds} if molds else {}),
             "length_mm": float(pkg.length_mm),
             "width_mm": float(pkg.width_mm),
             "layers": [(la.name, float(la.thickness_mm), la.material, bool(la.bonded_to_below), int(la.block))

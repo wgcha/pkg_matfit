@@ -14,7 +14,9 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from .ports import MatNexusAccount, MatNexusAccountStore, MatNexusReply, MatNexusTransport
 
 MESSAGE_LEN = 300
-TOKEN_HELP = "MatNexus 웹의 [Abaqus 연결] 같은 플러그인 연결 화면에서 토큰을 발급해 [연결 설정]에 넣으세요"
+# MatNexus 1.360.0까지는 [토큰 발급] 메뉴가 없고 프로그램마다 있는 연결 화면에서 발급한다
+TOKEN_PLACE = "MatNexus 웹 일반 모드의 [CAE 플러그인 > 토큰 발급](이 메뉴가 없으면 [CAE 플러그인 > Abaqus])"
+TOKEN_HELP = f"{TOKEN_PLACE}에서 토큰을 발급해 [연결 설정]에 넣으세요"
 
 T = TypeVar("T")
 
@@ -149,4 +151,4 @@ def _refused(reply: MatNexusReply) -> MatfitError:
     return MatfitError(ErrorCode.INVALID_STATE, f"MatNexus 서버가 답하지 못했습니다(HTTP {reply.status}). 잠시 뒤 다시 하세요")
 
 
-__all__ = ["MatNexusService", "normalize_server", "MESSAGE_LEN", "TOKEN_HELP"]
+__all__ = ["MatNexusService", "normalize_server", "MESSAGE_LEN", "TOKEN_HELP", "TOKEN_PLACE"]

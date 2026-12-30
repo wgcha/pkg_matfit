@@ -21,7 +21,14 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QTabWidget, QVBoxLayout, QWidget
 
 from ap_pkg_matfit.domain.errors import Issue
-from ap_pkg_matfit.domain.geometry import Block, PackageSpec, block_centers, block_layer_indices, block_z_ranges
+from ap_pkg_matfit.domain.geometry import (
+    Block,
+    PackageSpec,
+    block_centers,
+    block_layer_indices,
+    block_z_ranges,
+    mold_indices,
+)
 from ap_pkg_matfit.ui import theme
 
 # 재료 키 순서 색(평면·단면·3D 같게). 처음 나온 재료 키 순서로 돌려 쓴다.
@@ -72,6 +79,8 @@ class BlockRect:
     allow: tuple[float, float] | None = None             # 놓이는 블록 중심 기준 허용 중심 반폭 (x, y)
     parent_center: tuple[float, float] | None = None
     ok: bool = True                                      # 값이 모두 유한·양수(그릴 수 있음)
+    overmold: bool = False                               # 오버몰드(다이를 감싸는 몰딩) 블록인가
+    mold: int = -1                                       # 이 블록을 감싸는 몰딩 블록(-1 = 없음)
 
     @property
     def x0(self) -> float:
@@ -118,6 +127,7 @@ def block_rects(pkg: PackageSpec) -> tuple[BlockRect, ...]:
     centers = block_centers(p)
     zr = block_z_ranges(p)
     groups = block_layer_indices(p)
+    inside = mold_indices(p)
     out: list[BlockRect] = []
     for k, b in enumerate(p.blocks):
         cx, cy = centers[k]
@@ -141,7 +151,7 @@ def block_rects(pkg: PackageSpec) -> tuple[BlockRect, ...]:
         if par >= 0:
             ok = ok and out[par].ok
         out.append(BlockRect(k, b.name, par, float(cx), float(cy), L, W, float(z0), float(z1), tuple(layers),
-                             allow, pc, ok))
+                             allow, pc, ok, k > 0 and bool(b.overmold), inside[k]))
     return tuple(out)
 
 
@@ -180,8 +190,12 @@ def overlap_targets(pkg: PackageSpec, j: int) -> bool:
     """필드 없는 `blocks[j]` 오류가 형제 겹침인가: j ≥ 1이고 같은 놓이는 곳의 앞 형제가 있으면 겹침(아니면 층 수)."""
     if j < 1 or j >= len(pkg.blocks):
         return False
-    on = pkg.blocks[j].on_block
-    return any(pkg.blocks[i].on_block == on for i in range(1, j))
+    return any(_rivals(pkg.blocks[i], pkg.blocks[j]) for i in range(1, j))
+
+
+def _rivals(a: Block, b: Block) -> bool:
+    """겹치면 안 되는 형제인가: 같은 블록 위에 놓이고, 몰딩(오버몰드)과 다이 사이가 아니다."""
+    return a.on_block == b.on_block and bool(a.overmold) == bool(b.overmold)
 
 
 def chip_states(pkg: PackageSpec, issues: Sequence[Issue]) -> tuple[Chip, ...]:
@@ -218,11 +232,28 @@ def chip_states(pkg: PackageSpec, issues: Sequence[Issue]) -> tuple[Chip, ...]:
     size_msgs = [m for (k, f), ms in by_block.items() if f in ("length_mm", "width_mm") for m in ms]
     size_msgs += [i.message for i in errs if i.path in ("package.length_mm", "package.width_mm")]
     chips.append(Chip("블록 크기 ≤ 놓이는 블록", not size_msgs, "\n".join(size_msgs)))
-    ons = [b.on_block for b in blocks[1:]]
-    if len(ons) != len(set(ons)):           # 같은 블록 위에 형제가 있을 때만
+    chips += [_mold_chip(pkg, m, errs) for m in range(1, len(blocks)) if blocks[m].overmold]
+    if any(_rivals(blocks[i], blocks[j]) for j in range(2, len(blocks)) for i in range(1, j)):   # 형제가 있을 때만
         ov = [m for (k, f), ms in by_block.items() if not f and overlap_targets(pkg, k) for m in ms]
         chips.append(Chip("같은 윗면 겹침 없음", not ov, "\n".join(ov)))
     return tuple(chips) + _layer_chips(pkg, errs)
+
+
+def _mold_chip(pkg: PackageSpec, m: int, errs: Sequence[Issue]) -> Chip:
+    """오버몰드 칩: 몰딩이 안쪽 블록을 평면·높이로 모두 감싸는가(블록 `overmold` 경로와 그 묶음의 층 두께·접합 경로)."""
+    inside = mold_indices(pkg)
+    group = {m, *(k for k, v in enumerate(inside) if v == m)}
+    msgs = []
+    for i in errs:
+        bp, lp = _block_path(i.path), _LAYER_PATH.match(i.path)
+        if bp == (m, "overmold"):
+            msgs.append(i.message)
+        elif lp and int(lp.group(1)) < len(pkg.layers):
+            block = pkg.layers[int(lp.group(1))].block
+            if (lp.group(2) == "thickness_mm" and block == m) or (lp.group(2) == "bonded_to_below" and block in group):
+                msgs.append(i.message)
+    inner = " · ".join(f"블록 {k + 1}" for k in sorted(group - {m}))
+    return Chip(f"블록 {m + 1} 몰딩 안에 {inner or '다이 없음'}", not msgs, "\n".join(msgs))
 
 
 def _layer_chips(pkg: PackageSpec, errs: Sequence[Issue]) -> tuple[Chip, ...]:
@@ -248,8 +279,11 @@ def z_exaggeration(rects: Sequence[BlockRect]) -> float:
 
 def box_faces(rects: Sequence[BlockRect], z_scale: float,
               colors: dict[str, str] | None = None) -> tuple[np.ndarray, np.ndarray, list[str], list[tuple[str, str]]]:
-    """층마다 상자(절점 (N,3), 면 (F,4), 면별 색, 범례 (이름, 색)). z는 `z_scale`배. ok가 아닌 블록은 건너뛴다."""
+    """층마다 상자(절점 (N,3), 면 (F,4), 면별 색, 범례 (이름, 색)). z는 `z_scale`배. ok가 아닌 블록은 건너뛴다.
+    오버몰드가 있으면 `_cut_faces`로 몰딩 앞쪽을 잘라 안쪽 다이가 보이게 한다."""
     colors = dict(colors or {})
+    if any(r.ok and r.mold >= 0 and rects[r.mold].ok for r in rects):
+        return _cut_faces([r for r in rects if r.ok], z_scale, colors)
     nodes: list[tuple[float, float, float]] = []
     faces: list[tuple[int, ...]] = []
     face_colors: list[str] = []
@@ -269,6 +303,53 @@ def box_faces(rects: Sequence[BlockRect], z_scale: float,
     n = np.asarray(nodes, dtype=float).reshape(-1, 3)
     f = np.asarray(faces, dtype=np.int64).reshape(-1, 4)
     return n, f, face_colors, list(legend.items())
+
+
+def _cut_faces(rects: Sequence[BlockRect], z_scale: float,
+               colors: dict[str, str]) -> tuple[np.ndarray, np.ndarray, list[str], list[tuple[str, str]]]:
+    """오버몰드가 있는 PKG의 `box_faces`: 몰딩에서 앞쪽(y < 첫 다이 중심)을 뺀 모양의 겉면만 낸다. 블록이 서로 붙고 감싸므로
+    전체를 한 격자의 칸으로 나누고 빈 칸과 맞닿은 면만 남긴다(칸 크기를 고르게 해 뒤 면이 앞에 그려지지 않는다)."""
+    legend: dict[str, str] = {}
+    for r in rects:
+        for _name, mat, _z0, _z1 in r.layers:
+            legend.setdefault(mat, colors.setdefault(mat, MATERIAL_COLORS[len(colors) % len(MATERIAL_COLORS)]))
+    cuts = {r.mold: r.cy for r in reversed(rects) if r.mold >= 0}          # 몰딩 → 첫 다이 중심 y
+    step = max(max(r.length, r.width) for r in rects) / 16.0
+
+    def lines(vals: Sequence[float], size: float) -> np.ndarray:
+        marks: list[float] = []
+        for v in sorted(vals):
+            if not marks or v > marks[-1] + _TOL:
+                marks.append(v)
+        out = [marks[0]]
+        for a, b in zip(marks[:-1], marks[1:]):
+            out += list(np.linspace(a, b, max(1, math.ceil((b - a) / size - 1e-9)) + 1)[1:])
+        return np.array(out)
+
+    xs = lines([v for r in rects for v in (r.x0, r.x1)], step)
+    ys = lines([v for r in rects for v in (r.y0, r.y1)] + list(cuts.values()), step)
+    zs = lines([v for r in rects for _n, _m, a, b in r.layers for v in (a, b)], math.inf)
+    xc, yc, zc = (0.5 * (v[:-1] + v[1:]) for v in (xs, ys, zs))
+    names = list(legend)
+    cell = np.full((len(xc) + 2, len(yc) + 2, len(zc) + 2), -1)            # 둘레 한 겹은 빈 칸
+    for r in sorted(rects, key=lambda r: r.mold >= 0):                      # 몰딩 안 블록이 몰딩 칸을 차지한다
+        ix, iy = np.flatnonzero((xc > r.x0) & (xc < r.x1)) + 1, np.flatnonzero((yc > r.y0) & (yc < r.y1)) + 1
+        if r.index in cuts:
+            iy = iy[yc[iy - 1] > cuts[r.index]]
+        for _name, mat, z0, z1 in r.layers:
+            cell[np.ix_(ix, iy, np.flatnonzero((zc > z0) & (zc < z1)) + 1)] = names.index(mat)
+    corner = np.array([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)])
+    sides = ((0, 0, -1), (0, 0, 1), (0, -1, 0), (1, 0, 0), (0, 1, 0), (-1, 0, 0))      # _HEX_FACES 순서
+    full = np.argwhere(cell >= 0)
+    quads, mats = [], []
+    for f, d in zip(_HEX_FACES, sides):
+        at = full[cell[tuple((full + d).T)] < 0]
+        quads.append(at[:, None, :] - 1 + corner[list(f)][None, :, :])
+        mats.append(cell[tuple(at.T)])
+    grid = np.concatenate(quads).reshape(-1, 3)
+    nodes = np.column_stack([xs[grid[:, 0]], ys[grid[:, 1]], zs[grid[:, 2]] * z_scale])
+    face_colors = [legend[names[m]] for m in np.concatenate(mats).tolist()]
+    return nodes, np.arange(len(nodes), dtype=np.int64).reshape(-1, 4), face_colors, list(legend.items())
 
 
 def bad_blocks(pkg: PackageSpec, issues: Sequence[Issue]) -> set[int]:
@@ -306,7 +387,7 @@ def _sibling_overlaps(rects: Sequence[BlockRect]) -> list[tuple[float, float, fl
     for j in range(1, len(rects)):
         for i in range(1, j):
             a, b = rects[i], rects[j]
-            if a.on_block != b.on_block or not (a.ok and b.ok):
+            if a.on_block != b.on_block or not (a.ok and b.ok) or a.overmold != b.overmold:
                 continue
             x0, x1 = max(a.x0, b.x0), min(a.x1, b.x1)
             y0, y1 = max(a.y0, b.y0), min(a.y1, b.y1)
@@ -459,6 +540,10 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
             face, edge = (BAD_FACE, BAD_EDGE)
         box = Rectangle((r.x0, r.y0), r.length, r.width, facecolor=face, edgecolor=edge,
                         linewidth=1.8 if is_sel else 1.0, zorder=2 + r.index * 0.01 + (0.5 if is_sel else 0))
+        if r.mold >= 0 and rects[r.mold].ok:     # 몰딩 안 다이: 몰딩보다 위에 그리고, 몰딩에 덮이면 점선(숨은선)
+            box.set_zorder(2.7 + r.index * 0.01)
+            if r.z1 < rects[r.mold].z1 - _TOL:
+                box.set_linestyle((0, (4, 2)))
         ax.add_patch(box)
         color = edge if r.index in bad else ("#134E4A" if is_sel else "#334155")
         if r.index == 0:     # 블록 1(외곽): 사각형 바로 위 바깥(위 블록·화살표·점선과 겹치지 않는 자리)
@@ -469,15 +554,19 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
         # 위 블록: 자기 사각형 안 왼쪽, 놓이는 블록 중심에서 먼 쪽 모서리(dx·dy 화살표·글은 중심 쪽에 있다).
         # 폭에 맞게 줄이고(이름 → 번호) 사각형 밖은 잘라 옆 블록 위로 넘치지 않는다
         pc = r.parent_center or (0.0, 0.0)
-        up = r.cy > pc[1] + _TOL
+        up = r.overmold or (r.cy > pc[1] + _TOL and r.mold < 0)     # 몰딩 이름은 위쪽, 안쪽 다이 이름은 아래쪽
         t = ax.annotate("", xy=(r.x0, r.y1 if up else r.y0), xytext=(2, -2 if up else 2), textcoords="offset points",
                         ha="left", va="top" if up else "bottom", fontsize=6.6, color=color, zorder=8,
                         bbox=dict(_LABEL_BOX, facecolor=face))
-        pl.fit(t, (f"{r.label} · {r.name} {r.length:g}×{r.width:g}", f"{r.label} · {r.name}", r.label,
+        pl.fit(t, (f"{r.label} · {r.name} {r.length:g}×{r.width:g}" + (" (몰딩)" if r.overmold else ""),
+                   f"{r.label} · {r.name}", r.label,
                    str(r.index + 1), ""), box)
     for r in rects[1:]:
         if r.ok and r.on_block >= 0 and rects[r.on_block].ok:
             for box in _overflow(r, rects[r.on_block]):
+                _hatch(ax, box)
+        if r.ok and r.mold >= 0 and rects[r.mold].ok:           # 다이가 몰딩 밖으로 나간 부분
+            for box in _overflow(r, rects[r.mold]):
                 _hatch(ax, box)
     for box in _sibling_overlaps(rects):
         _hatch(ax, box)
@@ -565,18 +654,18 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
     zmax = max((r.z1 for r in cut), default=1.0)
     labels: list[tuple[float, float, str]] = []
     for r in cut:
-        for name, mat, z0, z1 in r.layers:
+        for name, mat, z0, z1 in r.layers:                      # 몰딩 안 다이는 몰딩 위에 그린다(몰딩이 n자로 남는다)
             sx.add_patch(Rectangle((r.x0, z0), r.length, z1 - z0, facecolor=colors.get(mat, "#CBD5E1"),
-                                   edgecolor="#334155", linewidth=0.6, zorder=3))
+                                   edgecolor="#334155", linewidth=0.6, zorder=3 if r.mold < 0 else 3.5))
             labels.append(((z0 + z1) / 2, r.x1, f"{name} · {mat} {fmt_mm(z1 - z0)}"))
-        if r.index > 0:
+        if r.index > 0 and r.mold < 0:                          # 몰딩 안 다이의 밑면은 몰딩 밑면 TIED에 들어 있다
             sx.plot([r.x0, r.x1], [r.z0, r.z0], color=TIED_COLOR, linestyle=(0, (3, 2)), linewidth=1.4, zorder=5)
             if r.on_block >= 0 and rects[r.on_block].ok:
                 p = rects[r.on_block]
                 for x0, w in ((r.x0, min(r.x1, p.x0) - r.x0), (max(r.x0, p.x1), r.x1 - max(r.x0, p.x1))):
                     if w > _TOL:
                         _hatch(sx, (x0, r.z0, w, r.z1 - r.z0))
-    if s.ok and s.index > 0 and any(r.index == s.index for r in cut):
+    if s.ok and s.index > 0 and s.mold < 0 and any(r.index == s.index for r in cut):
         # TIED 글: 선 바로 위, 놓이는 블록 윗면에서 선택 블록 옆 빈 칸(넓은 쪽). 같은 높이의 다른 블록(나란한 형제 등)이
         # 있으면 그 블록까지만 빈 칸이다. 칸 폭에 맞게 줄이고(긴 글 → 짧은 글 → 없음) 칸 밖은 잘라 다른 블록에 겹치지 않는다
         p = rects[s.on_block] if 0 <= s.on_block < len(rects) else base
@@ -613,9 +702,10 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
 
 
 def pick_block(rects: Sequence[BlockRect], x: float, y: float) -> int:
-    """평면 클릭 위치 (x, y)의 블록: 덮는 블록 중 가장 위(인덱스 큰 것). 없으면 -1."""
+    """평면 클릭 위치 (x, y)의 블록: 덮는 블록 중 가장 위(인덱스 큰 것). 몰딩 안 다이는 몰딩보다 먼저. 없으면 -1."""
     hit = [r.index for r in rects if r.ok and r.x0 <= x <= r.x1 and r.y0 <= y <= r.y1]
-    return max(hit) if hit else -1
+    covered = {r.mold for r in rects if r.index in hit and r.mold >= 0}
+    return max((k for k in hit if k not in covered), default=-1)
 
 
 # ================================================================ 위젯
@@ -768,8 +858,9 @@ class PkgPreview(QWidget):
         rects = block_rects(self.pkg)
         k = z_exaggeration(rects)
         nodes, faces, colors, legend = box_faces(rects, k, material_colors(self.pkg))
-        self.viewer.set_faces(nodes, faces, colors, legend, label=f"두께 ×{k:.0f} 과장" if k > 1.5 else "실제 비율",
-                              home=VIEWS["등각"])
+        cut = " · 몰딩 앞쪽을 잘라 표시" if any(r.mold >= 0 for r in rects) else ""
+        self.viewer.set_faces(nodes, faces, colors, legend,
+                              label=(f"두께 ×{k:.0f} 과장" if k > 1.5 else "실제 비율") + cut, home=VIEWS["등각"])
 
     def _clicked(self, event) -> None:  # noqa: ANN001
         if self._plan_ax is None or event.inaxes is not self._plan_ax or self.pkg is None:
