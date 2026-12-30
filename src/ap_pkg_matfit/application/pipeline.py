@@ -1040,7 +1040,7 @@ class RunExecutor:
                 if self._cancel_requested(ctx):
                     raise _Cancelled()
                 for lv in active:
-                    lv.batch = tuple(lv.opt.ask(min(lv.st.batch_size, lv.st.max_evaluations - lv.budget)))
+                    lv.batch = tuple(lv.opt.ask(_ask_limit(lv.st, lv.budget)))
                     if not lv.batch:
                         lv.exhausted = True
                 if not any(lv.batch for lv in lives):
@@ -1051,15 +1051,15 @@ class RunExecutor:
                         ctx.commit(events=(ctx.event(MessageCode.BATCH_PROPOSED, stage_id=lv.st.stage_id,
                                                      detail=",".join(c.candidate_id for c in lv.batch)),))
             pending = False
-            # 라운드의 모든 요청을 Stage 순으로 이어 붙여 평가 실행기에 한 번에 넣는다
+            # 라운드의 모든 요청을 평가 실행기에 한 번에 넣는다. 같은 Wave의 Stage가 여럿이면 후보를 Stage마다 번갈아
+            # 놓아(후보 하나의 케이스 잡은 붙여서) 한 Stage의 라운드가 다른 Stage를 오래 막지 않게 한다.
             reqs: list[EvalRequest] = []
             spans: list[tuple[_Live, Candidate, int, int]] = []
-            for lv in lives:
-                for c in lv.batch:
-                    r = self._requests(ctx, plan, lv.st, c.candidate_id, merged(lv, c), lv.models, model, cctx,
-                                       ledger, lv.lock)
-                    spans.append((lv, c, len(reqs), len(reqs) + len(r)))
-                    reqs.extend(r)
+            for lv, c in _interleaved(lives):
+                r = self._requests(ctx, plan, lv.st, c.candidate_id, merged(lv, c), lv.models, model, cctx,
+                                   ledger, lv.lock)
+                spans.append((lv, c, len(reqs), len(reqs) + len(r)))
+                reqs.extend(r)
             board = _LiveBoard(self._files, ctx, reqs, spans, self._candidate_eval)
             ledger.on_outcome = board.add
             try:
@@ -1373,6 +1373,22 @@ class _Live:
         if self.st.objective is None or (geo.tape is None and geo.dupont is None and geo.dupont_shear is None):
             return ""
         return unmeasured_reason(ev, self.st.objective)
+
+
+def _ask_limit(st: StagePlan, used: int) -> int:
+    """최적화기에 한 번에 청할 후보 수. 빈 칸 바로 채우기(`fill_slots`, 단계 33)면 남은 예산 전부 — 최적화기가 다음
+    결과 없이 낼 수 있는 만큼(적응형 = 라운드 끝까지, 재중심 단계 = 1개)만 내고, 평가 실행기가 동시 해석 수를 지키며
+    끝나는 대로 다음 잡을 넣는다. 계획 파일에 '한 회차의 해석 수'가 있으면 예전처럼 그 수씩."""
+    left = st.max_evaluations - used
+    return left if st.fill_slots else min(st.batch_size, left)
+
+
+def _interleaved(lives: Sequence["_Live"]) -> list[tuple["_Live", Candidate]]:
+    """Wave의 Stage별 제안 후보를 번갈아 늘어놓는다(Stage 1개면 제안 순서 그대로)."""
+    out: list[tuple[_Live, Candidate]] = []
+    for k in range(max((len(lv.batch) for lv in lives), default=0)):
+        out += [(lv, lv.batch[k]) for lv in lives if k < len(lv.batch)]
+    return out
 
 
 class _LiveBoard:

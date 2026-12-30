@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import numpy as np
@@ -66,12 +66,15 @@ def candidates_of(items: Sequence[Mapping[str, Any]], stage_id: str) -> list[Can
 @dataclass
 class StageLive:
     """실행 중 단계 현황: 반영된 후보(`cands`), 지금 평가 중인 후보(`pending`, 아직 loss 없음),
-    최적화기의 현재 탐색 상자(`box`: 키 → (하한, 상한), 적응형 탐색만), 쓴 평가 수·예산."""
+    최적화기의 현재 탐색 상자(`box`: 키 → (하한, 상한), 적응형 탐색만), 쓴 평가 수·예산.
+    `queued`: 제안됐지만 잡이 아직 하나도 시작 안 한 후보(동시 해석 칸을 기다림). 읽는 쪽이 잡 시작 여부를 알려 줄 때만
+    채우고, 알려 주지 않으면 제안된 후보는 모두 `pending`이다(단계 33)."""
     cands: list[Candidate] = field(default_factory=list)
     pending: list[Candidate] = field(default_factory=list)
     box: dict[str, tuple[float, float]] = field(default_factory=dict)
     used: int = 0
     budget: int = 0
+    queued: list[Candidate] = field(default_factory=list)
 
 
 def box_of(state: Any) -> dict[str, tuple[float, float]]:
@@ -101,11 +104,13 @@ def _cursor_of(cp: Mapping[str, Any], sid: str) -> tuple[Mapping[str, Any] | Non
 
 
 def stage_live_from(stage: Mapping[str, Any], evaluations: Any, checkpoints: Iterable[Any],
-                    read_live: Callable[[], Any]) -> StageLive:
+                    read_live: Callable[[], Any], started: Callable[[str], bool] | None = None) -> StageLive:
     """단계 현황(읽기 규칙). `evaluations` = 결과 폴더 evaluations.json(없으면 None) — 있으면 완료 단계.
     진행 중이면 `checkpoints`(최신 것부터, 읽지 못한 것은 None)에서 처음 만나는 그 단계 커서의 반영된 후보·제안됐지만
     아직 반영 안 된 후보(평가 중)·탐색 상자를 읽고, 라운드 안에서 케이스가 다 끝난 후보는 `read_live()`(그 단계
-    `live/<stage>.json`)에서 가져온다. 최신 Wave 체크포인트에 그 단계가 없으면 아직 시작 전."""
+    `live/<stage>.json`)에서 가져온다. 최신 Wave 체크포인트에 그 단계가 없으면 아직 시작 전.
+    `started(job_id)`를 주면 잡이 하나도 시작 안 한 평가 중 후보는 `queued`로 나눈다(한 라운드를 한 번에 제안하므로
+    제안 = 해석 중이 아니다, 단계 33)."""
     sid = str(stage.get("stage_id"))
     mx = _f(stage.get("max_evaluations"))
     budget = int(mx) if math.isfinite(mx) else 0
@@ -129,10 +134,13 @@ def stage_live_from(stage: Mapping[str, Any], evaluations: Any, checkpoints: Ite
         done = [c for c in candidates_of(live if isinstance(live, list) else [], sid) if c.candidate_id in ids]
         cands = sorted(cands + done, key=lambda c: c.candidate_id)
         finished = {c.candidate_id for c in done}
-        pending = [Candidate(c.candidate_id, float("nan"), c.params, pending_jobs(sid, c.candidate_id, stage),
+        waiting = [Candidate(c.candidate_id, float("nan"), c.params, pending_jobs(sid, c.candidate_id, stage),
                              "running") for c in batch if c.candidate_id not in finished]
+        going = {c.candidate_id for c in waiting if started is None or any(started(j) for j in c.job_ids)}
+        pending = [c for c in waiting if c.candidate_id in going]
+        queued = [replace(c, status="queued") for c in waiting if c.candidate_id not in going]
         used = int(_f(cur.get("budget_used"))) if math.isfinite(_f(cur.get("budget_used"))) else len(told)
-        return StageLive(cands, pending, box_of(cur.get("optimizer_state")), used + len(done), budget)
+        return StageLive(cands, pending, box_of(cur.get("optimizer_state")), used + len(done), budget, queued)
     return StageLive(budget=budget)
 
 

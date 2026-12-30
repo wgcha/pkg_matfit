@@ -460,14 +460,16 @@ class ParamCard(QWidget):
         """(키, 등급 글) — 등급이 있는 줄만(시험·자동화용)."""
         return [(r.key, GRADE_MARKS[r.grade][0]) for r in self.rows if r.grade in GRADE_MARKS]
 
-    def set_progress(self, used: int, budget: int, running: Sequence[str]) -> None:
-        """진행 줄: 평가 n/N회 · 해석 중 후보. 실행이 없으면 숨긴다."""
+    def set_progress(self, used: int, budget: int, running: Sequence[str], queued: int = 0) -> None:
+        """진행 줄: 평가 n/N회 · 해석 중 후보 · 대기 후보 수(동시 해석 칸을 기다림). 실행이 없으면 숨긴다."""
         parts = []
         if budget:
             parts.append(f"시도 {used}/{budget}회")
         if running:
             ids = list(running)
             parts.append("해석 중 " + (", ".join(ids) if len(ids) <= 3 else f"{ids[0]}–{ids[-1]} ({len(ids)}개)"))
+        if queued:
+            parts.append(f"대기 {queued}개")
         self.progress_label.setText(" · ".join(parts))
         self.progress_label.setVisible(bool(parts))
 

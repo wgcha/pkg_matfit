@@ -72,6 +72,21 @@ def test_stage_live_running_from_cursor_and_live_file():
     assert [c.candidate_id for c in RV.stage_live_from(STAGE, None, iter([old]), lambda: None).cands] == ["k0001"]
 
 
+def test_stage_live_splits_queued_when_job_start_is_known():
+    """단계 33: 한 라운드를 한 번에 제안하므로, 잡이 하나도 시작 안 한 후보는 `queued`(동시 해석 칸 기다림)로 나눈다.
+    잡 시작 여부를 알려 주지 않는 읽기(에이전트 요약)는 예전처럼 제안된 후보 모두 `pending`."""
+    cursor = {"stage_id": "S1", "evaluations": [], "budget_used": 0,
+              "batch": [_cand("k0001", None, 3.0), _cand("k0002", None, 4.0), _cand("k0003", None, 5.0)]}
+    started = {"S1.k0001.c2", "S1.k0002.c1"}
+    sl = RV.stage_live_from(STAGE, None, iter([{"cursors": [cursor]}]), lambda: [_cand("k0001", 0.4, 3.0)],
+                            started=started.__contains__)
+    assert [c.candidate_id for c in sl.cands] == ["k0001"]                  # 끝난 후보는 시작 여부와 무관
+    assert [(c.candidate_id, c.status) for c in sl.pending] == [("k0002", "running")]
+    assert [(c.candidate_id, c.status) for c in sl.queued] == [("k0003", "queued")]
+    old = RV.stage_live_from(STAGE, None, iter([{"cursors": [cursor]}]), lambda: [])
+    assert [c.candidate_id for c in old.pending] == ["k0001", "k0002", "k0003"] and old.queued == []
+
+
 def test_last_box_newest_state_and_stops_at_non_adaptive_state():
     with_box = {"cursors": [{"stage_id": "S1", "optimizer_state": _state([2.0, 1.2], [8.0, 1.8])}]}
     finished = {"cursors": [{"stage_id": "S1", "optimizer_state": None}, {"stage_id": "S2"}]}

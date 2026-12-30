@@ -138,14 +138,16 @@ def test_stage_live_reads_round_in_progress_from_cursor_and_live_file(tmp_path):
         "stage_id": "static_fit", "phase": "proposed", "cursors": [{
             "stage_id": "static_fit", "budget_used": 2, "optimizer_state": state,
             "evaluations": [_ce("c0001", 0.5, 20000.0), _ce("c0002", 0.2, 45000.0)],
-            "batch": [_cand("c0003", 40000.0), _cand("c0004", 52000.0)]}]})
+            "batch": [_cand("c0003", 40000.0), _cand("c0004", 52000.0), _cand("c0005", 33000.0)]}]})
     _write(rd / "checkpoints" / "000003.json", {"stage_id": "static_fit", "cursors": [{"stage_id": "static_fit"}]})
     _write(rd / "live" / "static_fit.json", [_ce("c0001", 0.5, 20000.0), _ce("c0003", 0.1, 40000.0)])  # c0001 = 지난 라운드
+    (rd / "jobs" / "static_fit.c0004.bend_b" / "attempt-0001").mkdir(parents=True)   # 케이스 하나라도 시작 = 해석 중
     live = stage_live(tmp_path, "r1", STAGE)
     assert [c.candidate_id for c in live.cands] == ["c0001", "c0002", "c0003"]
     assert best_of(live.cands).candidate_id == "c0003"                     # 라운드 끝 전에 수렴·최적 갱신
     assert [c.candidate_id for c in live.pending] == ["c0004"]
     assert live.pending[0].job_ids == ("static_fit.c0004.bend_a", "static_fit.c0004.bend_b")
+    assert [(c.candidate_id, c.status) for c in live.queued] == [("c0005", "queued")]   # 잡 폴더 없음 = 칸 기다림(단계 33)
     assert live.box == {"emc.static_e": (30000.0, 60000.0)} and (live.used, live.budget) == (3, 8)
     rows = param_rows(STAGE, best_of(live.cands), live.cands, box=live.box, pending=live.pending)
     r = rows[0]
@@ -159,6 +161,7 @@ def test_stage_live_first_evaluation_shows_running_candidate(tmp_path):
     rd = tmp_path / "runs" / "r1"
     _write(rd / "checkpoints" / "000001.json", {"stage_id": "static_fit", "stage_index": 0, "budget_used": 0,
                                                 "evaluations": [], "batch": [_cand("c0001", 25000.0)]})  # 예전 형식
+    (rd / "jobs" / "static_fit.c0001.bend_a").mkdir(parents=True)
     live = stage_live(tmp_path, "r1", STAGE)
     assert live.cands == [] and [c.candidate_id for c in live.pending] == ["c0001"]
     rows = param_rows(STAGE, best_of(live.cands), live.cands, pending=live.pending)

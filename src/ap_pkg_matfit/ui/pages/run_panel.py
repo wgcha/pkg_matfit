@@ -416,7 +416,8 @@ class RunPanel(QWidget):
         shown = next((c for c in self._cands if c.candidate_id == self.selected), best)
         rows = self._graded(sid, rd.param_rows(stage, shown, self._cands, box=live.box, pending=live.pending))
         self.params.set_rows(rows, shown.candidate_id if shown else (running[0] if running else None))
-        self.params.set_progress(live.used, live.budget if (stage or {}).get("kind") == "fit" else 0, running)
+        self.params.set_progress(live.used, live.budget if (stage or {}).get("kind") == "fit" else 0, running,
+                                 len(live.queued))
         self.params.title.setText("선택 후보 파라미터" if shown is not None and shown is not best
                                   else "현재 최적 파라미터" if shown is not None
                                   else "해석 중 파라미터" if running else "현재 최적 파라미터")
