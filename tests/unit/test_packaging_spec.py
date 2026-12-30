@@ -61,6 +61,7 @@ def test_inno_script():
     assert "uninsneveruninstall" in t
     version = re.search(r'__version__\s*=\s*"([^"]+)"', _text(ROOT / "src" / "ap_pkg_matfit" / "__init__.py")).group(1)
     assert f'#define MyAppVersion "{version}"' in t or f'MyAppVersion "{version}"' in t
+    assert f"## {version}에서 바뀐 점" in _text(ROOT / "packaging" / "release_notes.md")   # Release 안내문도 이 버전 것으로
 
 
 def test_inno_script_keeps_user_files_and_refuses_while_running():
