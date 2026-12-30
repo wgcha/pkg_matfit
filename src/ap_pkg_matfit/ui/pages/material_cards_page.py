@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QSplitter, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.material_card_library import LIBRARY_DAMAGED, card_curves
+from ap_pkg_matfit.application.matnexus_import import PUBLISHED, header_notes
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.material_cards import ELASTIC_EROSION_MODE
@@ -102,6 +103,9 @@ def wrappable(text: str) -> str:
 
 
 def source_text(entry: Any) -> str:
+    origin = getattr(entry, "origin", None)
+    if origin is not None:
+        return f"MatNexus {origin.card_code}" + ("" if origin.status == PUBLISHED else " (초안)")
     return f"{entry.source_file} (MID {entry.source_mid})" if entry.source_file else f"MID {entry.source_mid}"
 
 
@@ -451,6 +455,7 @@ class MaterialCardsPanel(QWidget):
         super().__init__(parent)
         self._app = app
         self._lib = getattr(app, "material_cards", None)
+        self._matnexus = getattr(app, "matnexus_cards", None)
         self._entries: list[Any] = []
         self.rows: list[Any] = []                     # 표에 보이는 항목(순서 = 표 행)
         self._current: Any = None
@@ -462,6 +467,7 @@ class MaterialCardsPanel(QWidget):
         # ---- 왼쪽: 목록
         self.import_btn = QPushButton(".k 가져오기…")
         theme.set_role("primary", self.import_btn)
+        self.matnexus_btn = QPushButton("MatNexus에서 가져오기…")
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("이름·키워드 검색")
         self.kind_combo = QComboBox()
@@ -469,7 +475,7 @@ class MaterialCardsPanel(QWidget):
             self.kind_combo.addItem(text, key)
         self.hidden_check = QCheckBox("숨긴 카드 보기")
         self.table = CappedTable(LIST_COLUMNS, "등록된 재료카드가 없습니다. [.k 가져오기…]로 LS-DYNA 재료 카드를 "
-                                               "가져오세요.", {0: 140, 1: 150, 2: 120, 3: 130, 4: 76})
+                                               "가져오세요.", {0: 140, 1: 140, 2: 120, 3: 146, 4: 76})
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setMinimumHeight(170)
         self.message = QLabel("")
@@ -509,6 +515,7 @@ class MaterialCardsPanel(QWidget):
         top = QHBoxLayout()
         top.setSpacing(8)
         top.addWidget(self.import_btn)
+        top.addWidget(self.matnexus_btn)
         top.addWidget(self.search_edit, 1)
         top.addWidget(self.kind_combo)
         top.addWidget(self.hidden_check)
@@ -533,7 +540,10 @@ class MaterialCardsPanel(QWidget):
         self.mid_label = QLabel("")
         self.unit_label = QLabel("")
         self.source_label = QLabel("")
-        for lab in (self.kw_label, self.mid_label, self.unit_label, self.source_label):
+        self.origin_label = QLabel("")
+        self.origin_label.setTextFormat(Qt.PlainText)    # 서버에서 온 글이 서식으로 읽히지 않게
+        theme.muted(self.origin_label)
+        for lab in (self.kw_label, self.mid_label, self.unit_label, self.source_label, self.origin_label):
             lab.setWordWrap(True)
             lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.use_chip = chip_label()
@@ -574,6 +584,7 @@ class MaterialCardsPanel(QWidget):
         info.addRow("단위계", self.unit_label)
         info.addRow("출처", self.source_label)
         dl.addLayout(info)
+        dl.addWidget(self.origin_label)
         for chip in (self.use_chip, self.verify_chip):     # 칩마다 한 줄(오른쪽 칸이 좁아도 잘리지 않게)
             urow = QHBoxLayout()
             urow.addWidget(chip)
@@ -628,6 +639,7 @@ class MaterialCardsPanel(QWidget):
         lay.addWidget(self.split, 1)
 
         self.import_btn.clicked.connect(lambda: self.import_file())
+        self.matnexus_btn.clicked.connect(lambda: self.import_matnexus())
         self.search_edit.textChanged.connect(lambda _t: self._fill())
         self.kind_combo.currentIndexChanged.connect(lambda _i: self._fill())
         self.hidden_check.toggled.connect(lambda _on: self.refresh())
@@ -646,6 +658,7 @@ class MaterialCardsPanel(QWidget):
         on = self.available()
         for w in (self.import_btn, self.search_edit, self.kind_combo, self.hidden_check, self.table, self.detail):
             w.setEnabled(on)
+        self.matnexus_btn.setEnabled(on and self._matnexus is not None)
         self.reason_label.setVisible(not on)
         self.reason_label.setText("" if on else "재료카드 라이브러리를 쓸 수 없습니다: 공용 라이브러리 폴더가 연결되지 "
                                                 "않았습니다(프로그램을 다시 시작하거나 AP_PKG_MATFIT_LIBRARY 확인).")
@@ -765,6 +778,7 @@ class MaterialCardsPanel(QWidget):
         self._loading = True
         try:
             self.name_edit.setText(e.name)
+            self.name_edit.setCursorPosition(0)          # 긴 이름은 앞부터 보이게
             self.notes_edit.setText(e.notes)
         finally:
             self._loading = False
@@ -783,13 +797,17 @@ class MaterialCardsPanel(QWidget):
         self.mid_label.setText(f"{e.source_mid} · 함께 보관: {kept}")
         self.unit_label.setText(e.unit_system)
         self.source_label.setText(f"{source_text(e)} · {e.imported_utc[:10]} 가져옴 · {e.card_id}")
+        origin = getattr(e, "origin", None)
+        self.origin_label.setVisible(origin is not None)
+        self.origin_label.setText("" if origin is None else "\n".join(
+            (f"{origin.material_code} {origin.material_name} · {origin.format_label}", *header_notes(origin.header))))
         self.use_chip.setText(VALUE_USE if e.kind == "value" else RAW_USE)
         set_chip(self.use_chip, e.kind)
         self.verify_chip.setText(VERIFY_VALUE_USE if e.kind == "value" else VERIFY_RAW_USE)
         why = " / ".join(e.reasons) if e.reasons else "값을 빠짐없이 읽었습니다(값을 읽은 카드)."
         if getattr(e, "fit_values", ()):
             why += f" {FIT_NOTE}"
-        self.reasons_label.setText(f"판정 근거: {why}")
+        self.reasons_label.setText(wrappable(f"판정 근거: {why}"))
         self._show_values(e)
         self._show_curve(e, curves)
         self.body.setPlainText(text)
@@ -898,7 +916,19 @@ class MaterialCardsPanel(QWidget):
             return False
         dlg = CardImportDialog(self._lib, path, self, pick_file=self.pick_file)
         self.run_dialog(dlg)
-        if not dlg.imported:
+        return self._show_imported(dlg.imported)
+
+    def import_matnexus(self) -> bool:
+        """MatNexus 창을 열고, 거기서 등록한 카드를 목록에 보인다."""
+        if not self.matnexus_btn.isEnabled():
+            return False
+        from .matnexus_dialog import MatNexusDialog
+        dlg = MatNexusDialog(self._matnexus, self)
+        self.run_dialog(dlg)
+        return self._show_imported(tuple(dlg.registered))
+
+    def _show_imported(self, imported: tuple[Any, ...]) -> bool:
+        if not imported:
             return False
         self.search_edit.blockSignals(True)
         self.search_edit.clear()                     # 새 항목이 거름에 가리지 않게
@@ -907,8 +937,8 @@ class MaterialCardsPanel(QWidget):
         self.kind_combo.setCurrentIndex(0)
         self.kind_combo.blockSignals(False)
         self._current = None
-        self.refresh(dlg.imported[0].card_id)
-        _say(self.message, f"{len(dlg.imported)}개 가져옴: {', '.join(e.name for e in dlg.imported)}", "success")
+        self.refresh(imported[0].card_id)
+        _say(self.message, f"{len(imported)}개 가져옴: {', '.join(e.name for e in imported)}", "success")
         self.changed.emit()
         return True
 

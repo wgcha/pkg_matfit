@@ -34,9 +34,11 @@ RAW_CURVE_FIELDS: dict[str, tuple[tuple[int, int], ...]] = {
     "*MAT_002": (),
     "*MAT_JOHNSON_HOLMQUIST_JH1": (),                        # 이슈 #75
     "*MAT_241": (),
+    "*MAT_LOW_DENSITY_FOAM": ((0, 3),),                      # LCID(공칭 응력–변형률). MatNexus 폼 카드(단계 31)
+    "*MAT_057": ((0, 3),),
 }
 # 좌표계 참조 칸 (카드 순번, 칸 순번, 이름): 음수 = `*DEFINE_COORDINATE_*` ID. 원본 카드에 묶지 않으므로(덱에서 끊어지거나
-# 다른 좌표계에 묶인다) 음수면 거부한다. RAW_CURVE_FIELDS의 나머지 키워드(001·024 계열·JH1)에는 이런 칸이 없다.
+# 다른 좌표계에 묶인다) 음수면 거부한다. RAW_CURVE_FIELDS의 나머지 키워드(001·024 계열·JH1·057)에는 이런 칸이 없다.
 RAW_COORD_FIELDS: dict[str, tuple[tuple[int, int, str], ...]] = {
     "*MAT_ORTHOTROPIC_ELASTIC": ((1, 3, "AOPT"),),
     "*MAT_002": ((1, 3, "AOPT"),),
