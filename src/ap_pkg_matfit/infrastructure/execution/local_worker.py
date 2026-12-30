@@ -273,7 +273,7 @@ def _child_env() -> dict[str, str]:
     return env
 
 
-def _spawn(cmd: Sequence[str], cwd: Path, log_path: Path) -> int:
+def _popen(cmd: Sequence[str], cwd: Path, log_path: Path) -> subprocess.Popen:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "ab") as log:
         kwargs: dict = dict(cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True,
@@ -286,7 +286,41 @@ def _spawn(cmd: Sequence[str], cwd: Path, log_path: Path) -> int:
                 p = subprocess.Popen(list(cmd), creationflags=base, **kwargs)
         else:
             p = subprocess.Popen(list(cmd), start_new_session=True, **kwargs)
-    return p.pid
+    return p
+
+
+def _spawn(cmd: Sequence[str], cwd: Path, log_path: Path) -> int:
+    return _popen(cmd, cwd, log_path).pid
+
+
+def helper_command(project_root: str, profile: str | None = None) -> list[str]:
+    """보조 실행 프로세스 명령줄(단계 37): 대기 실행 하나를 가져가 끝내고 종료하는 `worker --once`."""
+    if getattr(sys, "frozen", False):
+        cmd = [cli_executable(), "worker"]
+    else:
+        cmd = [sys.executable, "-m", "ap_pkg_matfit", "worker"]
+    cmd += ["--project", str(project_root), "--once"]
+    return cmd + (["--profile", profile] if profile else [])
+
+
+class LocalRunHelpers:
+    """RunHelpers 구현(단계 37): 프로젝트 worker가 실행 하나를 도는 동안, 같은 솔버 실행 설정의 자리가 남으면 다음 대기
+    실행을 맡을 보조 프로세스(`worker --once`)를 띄운다. 보조 프로세스는 등록부에 오르지 않고(프로젝트 worker는 여전히
+    하나), 실행 하나를 끝내면 스스로 종료한다. 로그는 `.runtime/worker-helper.log`."""
+
+    def __init__(self, project_root: Path, profile: str | None = None) -> None:
+        self.project_root = Path(project_root).resolve()
+        self.profile = profile
+        self._procs: list[subprocess.Popen] = []
+
+    def spawn(self) -> None:
+        root = self.project_root
+        self._procs.append(_popen(helper_command(str(root), self.profile), root,
+                                  root / ".runtime" / "worker-helper.log"))
+
+    def busy(self) -> bool:
+        self._procs = [p for p in self._procs if p.poll() is None]
+        return bool(self._procs)
 
 
 class LocalWorkerLauncher:

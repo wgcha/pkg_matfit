@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import uuid
 from collections import deque
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -23,7 +24,7 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.tests import MetricProfile, TestDefinition, TestSetup
 
 from .ports import (
-    CardContext, Clock, ExecutionProfile, JobHandle, JobSpec, JobState, ProjectFiles,
+    CardContext, Clock, ExecutionProfile, JobHandle, JobSlots, JobSpec, JobState, ProjectFiles,
     RawResultRef, SimulationCase, SolverComponents, _cached_mesh_fingerprint,
 )
 from .recipe_links import link_card_context, link_for, snapshots_by_key
@@ -198,7 +199,9 @@ class _Slot:
 class EvaluationRunner:
     def __init__(self, components: SolverComponents, profile: ExecutionProfile, files: ProjectFiles,
                  clock: Clock, sleep: Callable[[float], None], ledger: JobLedger | None = None,
-                 should_cancel: Callable[[], bool] = lambda: False) -> None:
+                 should_cancel: Callable[[], bool] = lambda: False, slots: JobSlots | None = None) -> None:
+        """`slots`: PC 전체의 동시 해석 자리(단계 37). 주면 잡마다 솔버 실행 설정 ID를 키로 자리를 잡아야 제출하고,
+        끝나면 놓는다 — 같은 설정을 쓰는 다른 실행·프로젝트와 '최대 동시 작업 수'를 나눠 쓴다. 없으면 이 실행 안에서만 센다."""
         self._c = components
         self._p = profile
         self._files = files
@@ -206,6 +209,35 @@ class EvaluationRunner:
         self._sleep = sleep
         self._ledger = ledger
         self._should_cancel = should_cancel
+        self._slots = slots
+        self._held: set[str] = set()
+        # 자리 주인 이름 = 실행기마다 다른 접두어 + 잡 id(다른 실행·프로젝트에 같은 잡 id가 있어도 섞이지 않게)
+        self._holder_prefix = f"{uuid.uuid4().hex[:12]}:"
+
+    # -------------------------------------------------------------- PC 전체 자리(단계 37)
+
+    def _slot_ttl(self) -> float:
+        """자리 만료: 쥔 쪽이 연장하지 못하는 가장 긴 구간(라이선스 대기·원격 업로드)보다 넉넉히."""
+        return max(2.0 * float(self._p.lease_s), 300.0)
+
+    def _take_slot(self, job_id: str, force: bool = False) -> bool:
+        if self._slots is None:
+            return True
+        ok = self._slots.acquire(self._p.profile_id, int(self._p.max_parallel_jobs),
+                                 self._holder_prefix + job_id, self._slot_ttl(), force=force)
+        if ok:
+            self._held.add(job_id)
+        return ok
+
+    def _free_slot(self, job_id: str) -> None:
+        if self._slots is not None and job_id in self._held:
+            self._held.discard(job_id)
+            self._slots.release(self._holder_prefix + job_id)
+
+    def _renew_slots(self) -> None:
+        if self._slots is not None and self._held:
+            self._slots.renew(self._p.profile_id, [self._holder_prefix + j for j in sorted(self._held)],
+                              self._slot_ttl())
 
     # -------------------------------------------------------------- 내부
 
@@ -275,6 +307,7 @@ class EvaluationRunner:
         if handle is None:
             return None
         mappings[index] = deck.output_mapping
+        self._take_slot(req.job_id, force=True)        # 이미 도는 잡: 한도를 넘어도 자리를 센다
         self._record(req, JobState.RUNNING, attempt, fp, handle)
         return _Slot(index, attempt, handle, workdir)
 
@@ -295,6 +328,13 @@ class EvaluationRunner:
     # -------------------------------------------------------------- 공개
 
     def run(self, requests: Sequence[EvalRequest]) -> list[EvalOutcome]:
+        try:
+            return self._run(requests)
+        finally:
+            for job_id in sorted(self._held):      # 예외로 끝나도 자리를 남기지 않는다
+                self._free_slot(job_id)
+
+    def _run(self, requests: Sequence[EvalRequest]) -> list[EvalOutcome]:
         n = len(requests)
         outcomes: list[EvalOutcome | None] = [None] * n
         fps = [simulation_case(r).input_fingerprint() for r in requests]
@@ -328,6 +368,7 @@ class EvaluationRunner:
         while pending or active:
             progressed = False
             waiting = False
+            self._renew_slots()
             for slot in list(active):
                 req = requests[slot.index]
                 i = slot.index
@@ -338,6 +379,7 @@ class EvaluationRunner:
                     continue
                 progressed = True
                 active.remove(slot)
+                self._free_slot(req.job_id)
                 if status.state == JobState.FINISHED:
                     try:
                         result = self._read(req, slot, mappings[i])
@@ -389,6 +431,7 @@ class EvaluationRunner:
             if cancelled:
                 for slot in active:
                     self._c.executor.cancel(slot.handle)
+                    self._free_slot(requests[slot.index].job_id)
                     outcomes[slot.index] = self._finish(requests[slot.index], fps[slot.index],
                                                         slot.attempt, "cancelled", None,
                                                         ErrorCode.CANCELLED, slot.handle)
@@ -403,6 +446,9 @@ class EvaluationRunner:
                 if self._should_cancel():
                     cancelled = True
                     break
+                if not self._take_slot(requests[pending[0]].job_id):
+                    waiting = True         # 같은 솔버 실행 설정의 다른 실행이 PC 전체 자리를 다 쓰는 중: 다음 조회 때 다시
+                    break
                 i = pending.popleft()
                 req = requests[i]
                 attempts[i] += 1
@@ -412,6 +458,7 @@ class EvaluationRunner:
                     deck = self._c.deck_builder.build(simulation_case(req), req.model.setup.output_request,
                                                       workdir)
                 except MatfitError as e:
+                    self._free_slot(req.job_id)
                     outcomes[i] = self._finish(req, fps[i], attempt, "failed", None, e.code, detail=e.message)
                     progressed = True
                     continue
@@ -422,6 +469,7 @@ class EvaluationRunner:
                 try:
                     handle = self._c.executor.submit(spec)
                 except MatfitError as e:
+                    self._free_slot(req.job_id)
                     outcomes[i] = self._finish(req, fps[i], attempt, "failed", None, e.code, detail=e.message)
                     progressed = True
                     continue

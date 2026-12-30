@@ -338,6 +338,23 @@ class JobExecutor(Protocol):
     def cancel(self, handle: JobHandle) -> None: ...
 
 
+class JobSlots(Protocol):
+    """PC 전체의 동시 해석 자리(단계 37). 키(솔버 실행 설정 ID)마다 동시에 도는 잡을 `limit`개까지만 허락한다 — 같은
+    프로젝트의 여러 실행(최적화·가상검증)과 다른 프로젝트의 실행이 함께 나눠 쓴다. 자리 하나 = 잡 하나(`holder` =
+    실행기마다 다른 접두어 + 잡 id).
+
+    `acquire`: 자리를 잡으면 True(이미 그 잡이 쥐고 있으면 만료만 연장). `force`면 한도를 넘어도 잡는다(장애 전에 제출해
+    이미 돌고 있는 잡을 다시 붙잡을 때). `renew`: 쥔 자리들의 만료 연장(만료로 지워졌으면 한도와 관계없이 다시 넣는다 —
+    잡은 아직 돌고 있다). `release`: 놓기(없으면 아무 일 없음).
+    자리는 `ttl_s` 안에 연장하지 않거나 쥔 프로세스가 죽으면 저절로 풀린다."""
+
+    def acquire(self, key: str, limit: int, holder: str, ttl_s: float, force: bool = False) -> bool: ...
+
+    def renew(self, key: str, holders: Sequence[str], ttl_s: float) -> None: ...
+
+    def release(self, holder: str) -> None: ...
+
+
 class ResultReader(Protocol):
     def read(self, raw: RawResultRef, mapping: OutputMapping) -> SimulationResult: ...
 
@@ -651,6 +668,15 @@ class WorkerLauncher(Protocol):
     def launch(self, project_root: str) -> None: ...
 
 
+class RunHelpers(Protocol):
+    """보조 실행 프로세스(단계 37). `spawn`: 다음 대기 실행 하나를 가져가 끝내는 프로세스를 띄운다.
+    `busy`: 띄운 보조 프로세스 중 아직 살아 있는 것이 있는가."""
+
+    def spawn(self) -> None: ...
+
+    def busy(self) -> bool: ...
+
+
 class WorkerPresence(Protocol):
     """프로젝트별 worker 등록부(세대 번호 + heartbeat). WorkerRuntime.loop가 사용한다.
 
@@ -671,6 +697,10 @@ class RunStore(Protocol):
                    parent_run_id: str | None) -> None: ...
 
     def claim_next(self, worker_id: str) -> Claim | None: ...
+
+    def queue_state(self) -> tuple[str | None, tuple[str, ...]]:
+        """(다음 대기 실행 ID 또는 None, lease가 살아 있는 실행 중 실행 ID들). 단계 37 보조 실행 판단용."""
+        ...
 
     def heartbeat(self, claim: Claim) -> None: ...
 

@@ -55,7 +55,8 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.infrastructure.execution.frozen_app import is_frozen, update_waiting  # noqa: F401 - cli가 쓴다
-from ap_pkg_matfit.infrastructure.execution.local_worker import LocalWorkerLauncher
+from ap_pkg_matfit.infrastructure.execution.job_slots import SLOTS_DB_NAME, SqliteJobSlots
+from ap_pkg_matfit.infrastructure.execution.local_worker import LocalRunHelpers, LocalWorkerLauncher
 from ap_pkg_matfit.infrastructure.files.agent_settings import (
     FileAgentPolicySource, FileApprovalKeyStore, read_run_statuses,
 )
@@ -360,13 +361,18 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                 if e.code != ErrorCode.INVALID_STATE:
                     raise
 
-    executor = RunExecutor(registry, files, store, catalog, clock, sleep)
-    worker = WorkerRuntime(store, executor, sleep=sleep, after_run=after_run, presence=presence)
+    # PC 전체의 동시 해석 자리(단계 37): 같은 솔버 실행 설정을 쓰는 실행·프로젝트가 '최대 동시 작업 수'를 나눠 쓴다
+    slots = SqliteJobSlots(user_settings_dir() / SLOTS_DB_NAME)
+    executor = RunExecutor(registry, files, store, catalog, clock, sleep, slots=slots)
+    # 보조 실행 프로세스(단계 37): 실행 하나를 도는 동안 다음 대기 실행(예: 가상검증 뒤 최적화)을 함께 돌린다
+    helpers = LocalRunHelpers(root, profile) if ov.launch_worker else None
+    worker = WorkerRuntime(store, executor, sleep=sleep, after_run=after_run, presence=presence,
+                           helpers=helpers, run_slots=_run_slots_reader(files))
     library = LocalMaterialLibrary(files, registry)
     matnexus = OfflineMatNexusClient(files, library)
     # 프로젝트 매니페스트는 호출 시점에 읽는다(build_app 뒤 케이스·데이터셋이 바뀌어도 최신값 사용)
     studies = VirtualTestService(registry, projects.load, library, catalog, files, HtmlReportRenderer(files),
-                                 clock, sleep, links=links, package_mesh=package_mesh_loader(files))
+                                 clock, sleep, links=links, package_mesh=package_mesh_loader(files), slots=slots)
     packages = PackageImportService(files, rig_io, projects)
     lines = LocalLineAppender(root)
     matnexus_server = UrllibMatNexusTransport(), MatNexusAccountFile(default_account_path())
@@ -421,6 +427,24 @@ class _MaterialModelOnly:
 def build_knowledge() -> KnowledgeService:
     """프로젝트 없이 병합 카탈로그만 읽는 서비스(`matfit knowledge families·validate`). 분류·실행 판정은 쓰지 않는다."""
     return KnowledgeService(knowledge_source(), None, None, _MaterialModelOnly())  # type: ignore[arg-type]
+
+
+def _run_slots_reader(files: ProjectFiles) -> Callable[[str], tuple[str, int]]:
+    """실행 → (솔버 실행 설정 ID, 최대 동시 작업 수): 제출 때 고정한 `runs/<id>/snapshot/execution_profile.json`.
+    스냅샷은 바뀌지 않으므로 실행마다 한 번만 읽는다. 읽지 못하면 ("", 1) — 보조 실행을 띄우지 않는 쪽."""
+    seen: dict[str, tuple[str, int]] = {}
+
+    def read(run_id: str) -> tuple[str, int]:
+        if run_id not in seen:
+            try:
+                prof = files.read_json(f"runs/{run_id}/snapshot/execution_profile.json")
+                val = (str(prof.get("profile_id") or ""), max(1, int(prof.get("max_parallel_jobs") or 1)))
+            except (MatfitError, OSError, ValueError, TypeError, AttributeError):
+                return "", 1                      # 아직 안 쓴 스냅샷일 수 있다: 기억하지 않고 다음에 다시
+            seen[run_id] = val
+        return seen[run_id]
+
+    return read
 
 
 def user_settings_dir() -> Path:
