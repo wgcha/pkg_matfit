@@ -1313,12 +1313,16 @@ tabs:
     items:
     - id: ChitPanel.load_combo
       title: 하중 조건
-      text: "압축은 PCB 아래에 판을 받치고 치는 시험, 굽힘은 양쪽 지지대에 걸쳐 놓고 치는 시험입니다."
-      ex: PCB가 휘는 영향을 보려면 굽힘
+      text: "압축은 PCB 아래에 판을 받치고 치는 시험, 굽힘은 양쪽 지지대에 걸쳐 놓고 치는 시험, 직접 부착은 지그와 PCB 없이 패키지를 시험기 충격면에 바로 놓고 치는 시험입니다."
+      ex: PCB가 휘는 영향을 보려면 굽힘, 지그 없이 패키지만 붙여 쳤으면 직접 부착
     - id: ChitPanel.side_combo
       title: 치는 방향
-      text: 전면은 패키지 쪽을, 후면은 PCB 쪽을 칩니다.
+      text: 전면은 패키지 쪽을, 후면은 PCB 쪽을 칩니다. 직접 부착에서는 전면이 패키지 윗면을, 후면이 뒤집어 놓은 패키지의 밑면을 칩니다.
       ex: PCB 뒷면 낙하 충격은 후면
+    - id: ChitPanel.contact_combo
+      title: 충격면 연결
+      text: "직접 부착에서 패키지와 시험기 충격면을 어떻게 잇는지입니다. TIED는 닿는 면을 붙여 떨어지지 않습니다. 접촉만은 닿아 있기만 해서 미끄러지거나 튀어 떨어질 수 있고, 옆으로는 '지그·치수' 탭의 마찰만 잡아 줍니다."
+      ex: 접착제로 단단히 붙였으면 TIED, 테이프로 위아래를 임시로 잡아 두기만 했으면 접촉만(테이프는 모델에 넣지 않음)
     - id: [ChitPanel.point_a, ChitPanel.point_b]
       title: 타점 위치
       text: 패키지 중심에서 잰 타점 위치입니다. a·b는 충격 축에 수직인 두 방향입니다.
@@ -1419,17 +1423,29 @@ tabs:
       title: 팁 재질
       text: 부딪치는 팁의 재질입니다. 강체로 두면 계산이 빠르고, 탄성체는 팁 변형까지 봅니다.
       ex: Al 팁 시험기면 Al
+    - id: ChitPanel.tip_shape_combo
+      title: 팁 형상
+      text: 때리는 쪽의 모양입니다. 원통형은 원통의 앞면으로, 돌출 핀형은 원통 앞면 가운데에 튀어나온 가는 원기둥(핀)의 끝으로 때립니다. 돌출 핀형을 고르면 핀 치수와 핀에 맞는 메쉬 크기가 처음 값으로 들어가고, 원통형으로 되돌리면 쓰던 값이 돌아옵니다.
+      ex: 뾰족한 충격체면 돌출 핀형
     - id: ChitPanel.spins.tip.diameter_mm
       title: 팁 지름
-      text: 팁 원통의 지름입니다.
+      text: 팁 원통의 지름입니다. 돌출 핀형이면 몸통의 지름입니다.
       ex: 20 mm
     - id: ChitPanel.spins.tip.length_mm
       title: 팁 길이
-      text: 팁 원통의 길이입니다.
+      text: 때리는 끝에서 뒷면까지의 길이입니다. 돌출 핀형이면 돌출 길이를 포함한 전체 길이입니다.
       ex: 60 mm
+    - id: ChitPanel.spins.tip.pin_diameter_mm
+      title: 돌출 지름
+      text: 몸통 앞면 가운데에 튀어나온 원기둥(핀)의 지름입니다. 몸통 지름보다 작아야 합니다. 가늘수록 핀의 요소가 작아져 해석이 오래 걸립니다.
+      ex: 4 mm
+    - id: ChitPanel.spins.tip.pin_length_mm
+      title: 돌출 길이
+      text: 몸통 앞면에서 핀 끝까지의 길이입니다. 핀 끝의 둥근 부분도 들어갑니다.
+      ex: 8 mm
     - id: ChitPanel.spins.tip.cap_radius_mm
       title: 팁 곡률 R
-      text: 팁 앞면의 둥근 반지름입니다. 0이면 평평한 팁입니다. 작을수록 하중이 한 점에 모입니다.
+      text: 때리는 끝의 둥근 반지름입니다. 0이면 평평한 팁입니다. 작을수록 하중이 한 점에 모입니다. 돌출 핀형이면 핀 끝의 R이고, 핀 반지름과 같으면 반구입니다.
       ex: 100 mm
     - id: ChitPanel.spins.tip.initial_gap_mm
       title: 팁 초기 간격
@@ -1464,12 +1480,12 @@ tabs:
       ex: 원주 4, 반경 3
     - id: ChitPanel.spins.mesh.tip_cap_size_mm
       title: 팁 곡면 요소 크기
-      text: 부딪치는 곡면의 요소 크기입니다. 0이면 쓰지 않습니다.
+      text: 부딪치는 곡면의 요소 크기입니다. 돌출 핀형이면 핀 끝에 적용합니다. 0이면 쓰지 않습니다.
       ex: 1 mm
     - id: ChitPanel.spins.mesh.tip_cap_angle_deg
       title: 팁 곡면 각도
-      text: 이웃한 두 면이 꺾이는 최대 각도입니다. 작을수록 곡면이 매끄럽습니다. 0이면 쓰지 않습니다.
-      ex: 3°
+      text: 이웃한 두 면이 꺾이는 최대 각도입니다. 작을수록 곡면이 매끄럽습니다. 0이면 쓰지 않습니다. 돌출 핀형은 끝 R이 작아 이 각도가 요소 크기를 정합니다.
+      ex: 원통형 3°, 돌출 핀형 6°
     - id: ChitPanel.spins.mesh.tip_front_size_mm
       title: 팁 앞면 첫 층
       text: 부딪치는 면의 첫 요소 두께입니다. 여기서부터 1.25배씩 커집니다. 0이면 쓰지 않습니다.

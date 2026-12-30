@@ -87,6 +87,21 @@ def test_hidden_fixture_is_not_checked(drafts):
     assert cm.check_values({**cm.to_values(bend), "plate.rho": 0.0}) == []
 
 
+def test_direct_mount_values(drafts):
+    """직접 부착: 충격면 연결이 초안까지 왕복하고, 쓰지 않는 지그·PCB 칸은 입력 검사에서 막지 않는다."""
+    app, comp, _bend = drafts
+    d = _draft(app, "t_direct", "direct", "rear")
+    vals = cm.to_values(d)
+    assert (vals["load_type"], vals["direct_contact"]) == ("direct", "tied") and cm.apply_values(d, vals) == d
+    loose = cm.apply_values(d, {**vals, "direct_contact": "automatic"})
+    assert loose.chit == replace(d.chit, direct_contact="automatic")
+    unused = {"pcb.thickness_mm": 0.0, "plate.thickness_mm": 0.0, "supports.span_mm": 0.0, "mesh.fixture_size_mm": 0.0,
+              "mesh.pcb_size_mm": 0.0}
+    assert cm.check_values({**vals, **unused}) == [] and cm.check_values({**vals, "mesh.pkg_size_mm": 0.0})
+    assert "pcb.thickness_mm" in dict(cm.check_values({**cm.to_values(comp), **unused}))
+    assert "PCB" not in cm.side_label("direct", "rear") and cm.side_label("compression", "rear") == cm.SIDE_LABELS["rear"]
+
+
 def test_check_values_flags_bad_input(drafts):
     _app, _comp, bend = drafts
     vals = cm.to_values(bend)
@@ -128,3 +143,57 @@ def test_tip_mass_uses_material_density():
     assert cm.tip_mass_g({**v, "tip.material": "steel"}) == pytest.approx(al * 7.85 / 2.70)
     assert cm.tip_mass_g({**v, "tip.material": "rigid"}) == cm.tip_mass_g({**v, "tip.material": "steel"})
     assert cm.tip_mass_g({**v, "tip.material": "unknown"}) is None
+
+
+# ---------------------------------------------------------------- 돌출 핀형 팁
+
+PIN = {"tip.pin_diameter_mm": 4.0, "tip.pin_length_mm": 8.0, "tip.cap_radius_mm": 2.5}
+
+
+def test_pin_fields_round_trip(drafts):
+    _app, comp, _bend = drafts
+    vals = cm.to_values(comp)
+    assert cm.tip_shape(vals) == cm.CYLINDER and [vals[k] for k in cm.PIN_KEYS] == [0.0, 0.0]
+    out = cm.apply_values(comp, {**vals, **PIN})
+    assert (out.chit.tip.pin_diameter_mm, out.chit.tip.pin_length_mm, out.chit.tip.cap_radius_mm) == (4.0, 8.0, 2.5)
+    again = cm.to_values(out)
+    assert cm.tip_shape(again) == cm.PIN and cm.check_values(again) == []
+    assert cm.apply_values(out, {**again, **{k: vals[k] for k in PIN}}) == comp          # 되돌리면 처음과 같다
+
+
+@pytest.mark.parametrize(("change", "key"), [
+    ({"tip.pin_length_mm": 0.0}, "tip.pin_length_mm"), ({"tip.pin_diameter_mm": 25.0}, "tip.pin_diameter_mm"),
+    ({"tip.pin_length_mm": 60.0}, "tip.pin_length_mm"), ({"tip.cap_radius_mm": 1.0}, "tip.cap_radius_mm")])
+def test_pin_values_are_checked_while_typing(drafts, change, key):
+    _app, comp, _bend = drafts
+    vals = {**cm.to_values(comp), **PIN, **change}
+    assert key in [k for k, _m in cm.check_values(vals)]
+    assert cm.tip_mesh_summary(vals) == "-"
+
+
+@pytest.mark.parametrize("body,length", [(6.0, 40.0), (20.0, 60.0), (20.0, 12.0), (40.0, 30.0)])
+def test_first_pin_values_fit_the_body(body, length):
+    """핀형으로 바꿀 때 채우는 값은 어떤 몸통에서도 그대로 통과하고 메쉬가 지나치게 커지지 않는다."""
+    v = {"tip.diameter_mm": body, "tip.length_mm": length, "tip.material": "aluminum", "mesh.tip_axial_size_mm": 2.0,
+         "mesh.tip_quadrant_divisions": 4, "mesh.tip_radial_divisions": 3}
+    v |= cm.shape_values(v, cm.PIN)
+    assert cm.tip_shape(v) == cm.PIN and cm._pin_problems(v) == []  # noqa: SLF001
+    text = cm.tip_mesh_summary(v)
+    count = int(text.split("팁 요소 ")[1].split(" ")[0].replace(",", ""))
+    assert "핀 원주" in text and "Δt" in text and count < 80_000
+    back = v | cm.shape_values(v, cm.CYLINDER)
+    assert cm.tip_shape(back) == cm.CYLINDER and back["tip.cap_radius_mm"] >= body / 2
+
+
+def test_pin_volume_is_pin_plus_body():
+    import math
+    v = {"tip.diameter_mm": 16.0, "tip.length_mm": 40.0, "tip.material": "steel", **PIN, "tip.cap_radius_mm": 2.0}
+    want = math.pi * 4.0 * 6.0 + 2.0 / 3.0 * math.pi * 8.0 + math.pi * 64.0 * 32.0         # 핀 기둥 + 반구 + 몸통
+    assert cm.tip_volume_of(v) == pytest.approx(want)
+    assert cm.tip_mass_g(v) == pytest.approx(want * 7.85e-3)
+
+
+def test_recipe_mass_counts_the_pin(drafts):
+    _app, comp, _bend = drafts
+    vals = {**cm.to_values(comp), **PIN}
+    assert cm.recipe_tip_mass_g(cm.apply_values(comp, vals).chit) == pytest.approx(cm.tip_mass_g(vals))

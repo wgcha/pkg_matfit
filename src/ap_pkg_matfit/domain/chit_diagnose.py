@@ -57,6 +57,7 @@ def _field_label(key: str) -> str:
     g, _, f = key.partition(".")
     name = {"offset_a_mm": "오프셋 a", "offset_b_mm": "오프셋 b", "thickness_mm": "두께", "size_a_mm": "크기 a",
             "size_b_mm": "크기 b", "initial_gap_mm": "초기 간격", "diameter_mm": "지름",
+            "pin_diameter_mm": "돌출 지름", "pin_length_mm": "돌출 길이",
             "pocket_clearance_mm": "창 여유", "groove_width_mm": "홈 폭", "groove_offset_mm": "음각 오프셋",
             "span_mm": "간격"}.get(f, f)
     return f"{_GROUP_LABEL.get(g, g)} {name}"
@@ -225,7 +226,13 @@ def diagnose(checks: Sequence[CheckResult], asm: ChitAssembly, mesh: MeshResult,
         boards = P.by_role("board") + P.by_role("fixture")
         pk = P.by_role("layer")
         sel = tuple(boards + pk)
-        if sel:
+        if sel and asm.direct:
+            lo = np.min([P.box[p][0] for p in sel], axis=0)
+            hi = np.max([P.box[p][1] for p in sel], axis=0)
+            out.append(CheckIssue("tie_gap", "패키지 ↔ 시험기 충격면", None, _v3(lo), _v3(hi), sel, (asm.mount_pid,), (),
+                                  "패키지가 시험기 충격면에서 떨어져 있거나 겹칩니다. 가져온 패키지면 시편 설계 탭의 '장착면'을, "
+                                  "시험기는 '시험기' 탭의 장착 파트를 확인하세요."))
+        elif sel:
             lo = np.min([P.box[p][0] for p in sel], axis=0)
             hi = np.max([P.box[p][1] for p in sel], axis=0)
             out.append(CheckIssue("tie_gap", "장착면 · 지그 · PCB · 패키지 접합면", None, _v3(lo), _v3(hi), sel, (),
@@ -257,11 +264,16 @@ def diagnose(checks: Sequence[CheckResult], asm: ChitAssembly, mesh: MeshResult,
             key = {"impactor": "mesh.tip_axial_size_mm", "layer": "mesh.pkg_max_size_n_mm",
                    "board": "mesh.pcb_size_mm", "fixture": "mesh.fixture_size_mm"}
             fields = tuple(key[r] for r in sorted(roles) if r in key)
+            pin = ""
+            if "impactor" in roles and asm.tip.pin_diameter > 0:
+                fields = ("tip.pin_length_mm", "tip.cap_radius_mm", "mesh.tip_cap_angle_deg", *fields)
+                pin = (" 돌출 핀은 끝이 반구에 가깝고 둥근 부분을 뺀 길이가 짧으면 요소가 납작해집니다: '충격체 팁 돌출 길이'나 끝 곡률 R을 "
+                       "키우거나 '팁 곡면 각도'를 키우세요.")
             out.append(CheckIssue("scaled_jacobian" if "scaled_jacobian" in failed else "aspect_ratio",
                                   "요소 품질 불량: " + ", ".join(P.name(p) for p in pids), float(len(bad)),
                                   _v3(pts.min(axis=0)), _v3(pts.max(axis=0)), pids, (), fields,
                                   f"품질이 나쁜 요소 {len(bad)}개. 얇은 방향(층 두께 등)에 비해 요소가 크면 종횡비가 "
-                                  "커집니다. 해당 파트의 메쉬 크기를 줄이세요(팁은 사분면·반경 분할도 확인)."))
+                                  "커집니다. 해당 파트의 메쉬 크기를 줄이세요(팁은 사분면·반경 분할도 확인)." + pin))
 
     if "tied_interface" in failed:        # 블록 PKG만(계약 stage16b §5)
         c = next(c for c in checks if c.name == "tied_interface")

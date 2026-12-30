@@ -150,13 +150,18 @@ def _default_types() -> list[dict]:
 
 @dataclass
 class Run:
-    """시험 하나. `curves` = (키, 종류, 채널 → SI 값). 처음 것이 목록의 `channels`·`row_count`에 보인다."""
+    """시험 하나. `curves` = (키, 종류, 채널 → SI 값). 처음 것이 목록의 `channels`·`row_count`에 보인다(`site.run_curves`면 모든
+    곡선이 `curves`에도)."""
     code: str
     kind: str
     curves: list[tuple[str, str, dict[str, list[float | None]]]]
     material: str = "시험용 EMC A"
     conditions: dict = field(default_factory=lambda: {"temperature": 298.15, "test_speed": 1e-4})
     extra: dict = field(default_factory=dict)         # 목록·상세의 칸을 덮어쓴다(`hold_reason`, `curve_origin` 등)
+
+    def curve_rows(self) -> list[dict]:
+        return [{"key": key, "label": None, "kind": kind, "row_count": len(next(iter(ch.values()))), "channels": list(ch)}
+                for key, kind, ch in self.curves]
 
     def row(self, types: list[dict]) -> dict:
         first = self.curves[0][2] if self.curves else {}
@@ -197,6 +202,7 @@ class MatNexusSite:
     types: list[dict] = field(default_factory=_default_types)
     runs: list[Run] = field(default_factory=_default_runs)
     points_cap: int = 5000                            # `/curve`의 max_points 상한(넘게 물으면 422)
+    run_curves: bool = False                          # 시험 목록에도 `curves`를 준다(MatNexus 1.361.0부터)
     total: int | None = None                          # 재료 수(None = 찾은 수 그대로)
     requests: list[tuple[str, str, dict, object]] = field(default_factory=list)      # (방식, 경로, 질의, 본문)
     cut: int = 0                                      # 답 본문의 끝에서 이만큼을 보내지 않고 끊는다
@@ -227,7 +233,8 @@ def _answer(site: MatNexusSite, path: str, query: dict, body: object) -> tuple[i
     if path == "/api/test-types":
         return 200, json.dumps([t for t in site.types if t["is_active"] or query.get("include_inactive")]).encode(), {}
     if path == "/api/test-runs":
-        found = [r.row(site.types) for r in site.runs if r.kind == query.get("test_type_key", r.kind)]
+        found = [{**r.row(site.types), **({"curves": r.curve_rows()} if site.run_curves else {})}
+                 for r in site.runs if r.kind == query.get("test_type_key", r.kind)]
         found = [r for r in found if all(w in f"{r['record_name']} {r['code']}" for w in query.get("q", "").split())]
         page = found[:int(query["limit"])]
         return 200, json.dumps({"items": page, "total": site.total or len(found), "limit": 200, "offset": 0}).encode(), {}
@@ -250,16 +257,14 @@ def _run_answer(site: MatNexusSite, parts: list[str], query: dict) -> tuple[int,
     if run is None:
         return _error(404, "시험을 찾을 수 없습니다")
     if len(parts) == 1:
-        curves = [{"key": key, "label": None, "kind": kind, "row_count": len(next(iter(ch.values()))), "channels": list(ch)}
-                  for key, kind, ch in run.curves]
-        return 200, json.dumps({**run.row(site.types), "curves": curves}).encode(), {}
+        return 200, json.dumps({**run.row(site.types), "curves": run.curve_rows()}).encode(), {}
     cap = int(query["max_points"])
     if cap > site.points_cap:
         return 422, b'{"detail":[{"msg":"Input should be less than or equal"}]}', {}
     channels = next(ch for key, _kind, ch in run.curves if key == query["curve"])
     points = [(x, y) for x, y in zip(channels[query["x"]], channels[query["y"]], strict=True) if x is not None and y is not None]
     step = max(1, -(-len(points) // cap))
-    return 200, json.dumps({"x": query["x"], "y": query["y"], "row_count": len(channels["force"]), "returned": len(points[::step]),
+    return 200, json.dumps({"x": query["x"], "y": query["y"], "row_count": len(channels[query["x"]]), "returned": len(points[::step]),
                             "points": points[::step]}).encode(), {}
 
 

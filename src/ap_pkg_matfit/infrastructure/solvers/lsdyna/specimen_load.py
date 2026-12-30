@@ -57,7 +57,7 @@ def _on_rig(rig: RigConfig, contacts: tuple[ContactLoad, ...], note: str) -> Loa
 def _chit(recipe: Any) -> LoadPlan:
     comp, sign = _along(recipe.rig)
     tip = recipe.ids.contact + chit_deck.K_TIP
-    if recipe.chit.side == "front":
+    if recipe.chit.side == "front" or recipe.chit.load_type == "direct":      # 직접 부착은 보드가 없어 뒤집어 놓아도 팁이 패키지를 친다
         return _on_rig(recipe.rig, (ContactLoad(SPECIMEN, "소재 하중(팁이 패키지에 준 힘)", tip, comp, sign),),
                        "소재 하중은 팁과 패키지가 맞닿은 면의 힘입니다.")
     out = [ContactLoad(SPECIMEN, "소재 하중(팁이 보드에 준 힘)", tip, comp, sign)]

@@ -8,9 +8,11 @@ import io
 import numpy as np
 import pytest
 from chit_block_helpers import deep, mid_map, standin_bundle
+from chit_q2_helpers import package
 from test_overmold import om
 
 from ap_pkg_matfit.application.specimen_loads import CSV_HEADER, drawn, specimen_load_csv
+from ap_pkg_matfit.domain.chit_spec import ContactOptions
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.results import SimulationResult
@@ -117,6 +119,18 @@ def test_chit_contacts_of_block_and_overmold_packages(make, side):
     ids = titles(chit_deck.model_text(b.recipe, b.mesh, mid_map(b.recipe.ids.mid)))
     want = {SPECIMEN: ids["matfit_tip_target"]} | ({BACKING: ids["matfit_package_groove"]} if side == "rear" else {})
     assert {c.key: c.contact_id for c in load_plan("rig", b.recipe).contacts} == want
+
+
+@pytest.mark.parametrize("pkg", [package, deep, om], ids=["layers", "blocks", "overmold"])
+@pytest.mark.parametrize("contact", ["tied", "automatic"])
+@pytest.mark.parametrize("side", ["front", "rear"])
+def test_directly_mounted_package_is_hit_by_the_tip_on_either_side(side, contact, pkg):
+    """직접 부착(단계 35)은 보드가 없다: 뒤집어 놓아도 팁의 힘이 곧 패키지에 준 힘이고, 받침판 홈도 없다."""
+    b = standin_bundle(pkg(), "direct", side, direct_contact=contact, contacts=ContactOptions(friction=0.2))
+    ids = titles(chit_deck.model_text(b.recipe, b.mesh, mid_map(b.recipe.ids.mid)))
+    plan = load_plan("rig", b.recipe)
+    assert [(c.key, c.contact_id) for c in plan.contacts] == [(SPECIMEN, ids["matfit_tip_target"])]
+    assert "패키지에 준 힘" in plan.contacts[0].label and "보드" not in plan.note and plan.with_sensor
 
 
 @pytest.mark.parametrize(("link", "cases"), [("tape_impact", dupont_cases), ("tape_shear", shear_cases)])

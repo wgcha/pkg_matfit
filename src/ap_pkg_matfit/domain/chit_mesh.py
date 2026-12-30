@@ -17,8 +17,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import rig_blocks
-from .chit_geometry import apex_terms, contact_block, tip_sag
-from .chit_spec import BoxPart, ChitAssembly, ChitBlock, ChitMeshSpec, ChitSpec, IdPlan
+from .chit_geometry import apex_terms, contact_block, tip_rise
+from .chit_spec import BoxPart, ChitAssembly, ChitBlock, ChitMeshSpec, ChitSpec, IdPlan, TipPart
 from .errors import ErrorCode, Issue, MatfitError
 from .geometry import BlockGeom, PackageSpec, is_imported
 from .mesh import (
@@ -37,6 +37,7 @@ from .mesh import (
 )
 from .overmold import Solid, coincident_nodes, molded_mesh
 from .rig import IdUse, RigMesh, RigPart, to_global
+from .tip_pin import pin_block, pin_mesh_plan
 from .rig_blocks import (  # noqa: F401 - 옮긴 이름을 예전 경로(chit_mesh.<이름>)로도 쓴다
     DEFAULT_ID_BASE,
     ID_KINDS,
@@ -83,13 +84,14 @@ def id_counts(asm: ChitAssembly, n_nodes: int, n_elements: int,
     n_parts = len(asm.boxes) + 1
     n_nonlayer = sum(1 for b in asm.boxes if b.role != "layer") + 1
     g = 1 if has_groove(asm) else 0      # 홈: 층 part list 1개 + 패키지↔받침판 접촉 1개
+    layer_set = bool(g) or asm.direct    # 직접 부착: 층 part list 1개(패키지↔충격면 접촉은 고정 번호 k0·k2를 쓴다)
     return {"node": n_nodes, "element": n_elements, "part": n_parts,
             "mid": MID_FIXTURE_OFFSET + n_nonlayer, "secid": 1,
-            "set": SET_PART_LIST_OFFSET + max(n_parts, GROOVE_PSET + 1 if g else 0),
+            "set": SET_PART_LIST_OFFSET + max(n_parts, GROOVE_PSET + 1 if layer_set else 0),
             "contact": N_FIXED_CONTACTS + n_unbonded + g + sum(b.mold < 0 for b in asm.blocks[1:])}
 
 
-GROOVE_PSET = 4                         # 홈 접촉용 층 part list = set + 100 + 4
+GROOVE_PSET = 4                         # 홈·직접 부착 접촉용 층 part list = set + 100 + 4
 GROOVE_CONTACT_IMPORTED = 100           # 가져온 패키지: 원본 접촉 하위 대역(100개) 바로 뒤
 
 
@@ -157,20 +159,24 @@ def _layer_groups(asm: ChitAssembly) -> list[range]:
     return [range(b.first_layer, b.first_layer + len(b.layer_n) - 1) for b in asm.blocks]
 
 
+def _pin(tip: TipPart) -> tuple[float, float]:
+    return tip.pin_diameter, tip.pin_length
+
+
 def _tip_in_disk(asm: ChitAssembly, b: ChitBlock) -> bool:
     return any(k == b.index for k, _, _ in apex_terms((b,), asm.tip.center_a, asm.tip.center_b, asm.tip.diameter,
-                                                      asm.tip.cap_radius))
+                                                      asm.tip.cap_radius, _pin(asm.tip)))
 
 
 def _block_axes(asm: ChitAssembly, spec: ChitMeshSpec) -> list[tuple[np.ndarray, np.ndarray]]:
     """블록별 a·b 격자(계약 stage16b §3, PR A `_block_axis`): 후보 = 부모·자식 블록 엣지(조각 규칙 0.5 × target),
-    필수 = 전면에서 팁 원판에 드는 블록의 팁 축 선(블록마다 팁 축 최근접점이 절점 → tip_gap 정확)과, 몰딩이면 안쪽 블록의
-    엣지(계약 stage34 §3)."""
-    front = asm.layer_n[1] > asm.layer_n[0]
+    필수 = 팁이 패키지를 칠 때(전면·직접 부착) 팁 원판에 드는 블록의 팁 축 선(블록마다 팁 축 최근접점이 절점 → tip_gap 정확)과,
+    몰딩이면 안쪽 블록의 엣지(계약 stage34 §3)."""
+    hits = asm.target == "package"
     out = []
     for b in asm.blocks:
         nbrs = [c for c in asm.blocks if c.on_block == b.index or c.index == b.on_block]
-        must = front and _tip_in_disk(asm, b)
+        must = hits and _tip_in_disk(asm, b)
         inner = [c for c in asm.blocks if c.mold == b.index]
         as_ = _block_axis(b.a0, b.a1, ([asm.tip.center_a] if must else []) + [e for c in inner for e in (c.a0, c.a1)],
                           [e for c in nbrs for e in (c.a0, c.a1)], spec.pkg_size_mm)
@@ -257,8 +263,8 @@ def _block_tied_sets(asm: ChitAssembly, canon: np.ndarray, eidx: np.ndarray, pid
 
 
 def _tip_block(asm: ChitAssembly, spec: ChitMeshSpec) -> tuple[np.ndarray, np.ndarray, int, np.ndarray]:
-    """조립 형상의 팁(`rig_blocks._tip_block`)."""
-    return rig_blocks._tip_block(asm.tip, spec)
+    """조립 형상의 팁: 원통형은 `rig_blocks._tip_block`, 돌출 핀형은 `tip_pin.pin_block`."""
+    return pin_block(asm.tip, spec) if asm.tip.pin_diameter > 0 else rig_blocks._tip_block(asm.tip, spec)
 
 
 # ---------------------------------------------------------------- 메쉬
@@ -297,8 +303,10 @@ def element_estimate(asm: ChitAssembly, spec: ChitMeshSpec) -> dict[str, float]:
             layers = cells(n, size, spec.pcb_min_layers if board else 1)
         out[key] += layers * cells(a, size) * cells(w, size)
     tip = asm.tip
-    q, m, _h, _capped = _tip_divisions(tip.diameter, tip.cap_radius, spec)
+    q, m, _h, _capped = _tip_divisions(tip.pin_diameter or tip.diameter, tip.cap_radius, spec)
     out["tip_axial_size_mm"] = float(q * q + 4 * q * m) * cells(tip.length, spec.tip_axial_size_mm)
+    if tip.pin_diameter > 0 and out["tip_axial_size_mm"] <= MAX_ELEMENTS:     # 핀형: 몸통 고리·종횡비로 줄인 층까지 센 계획
+        out["tip_axial_size_mm"] = float(pin_mesh_plan(tip, spec).elements)
     return out
 
 
@@ -398,11 +406,12 @@ def mesh_chit(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: Seque
     eidx = np.concatenate(elem_blocks)
     pidx = np.concatenate(part_index)
 
-    # 패키지 바닥(PCB 쪽) 면: layers[0]에서 n = layer_n[0] 평면의 면, 바깥 법선이 PCB 쪽
-    n_pcb_side = float(asm.layer_n[0])
+    # 패키지 바닥(PCB 쪽) 면: layers[0]에서 n = layer_n[0] 평면의 면, 바깥 법선이 PCB 쪽. 직접 부착은 충격면(n = 0)에 닿는
+    # 면이다: 후면은 뒤집혀 있어 맨 위 층(블록 PKG는 가장 높은 블록)의 윗면이 된다
+    n_pcb_side = 0.0 if asm.direct else float(asm.layer_n[0])
     front_side = asm.layer_n[1] > asm.layer_n[0]
-    l0 = eidx[pidx == layer_first]
-    face = l0[:, list(_FACE_LOW_N if front_side else _FACE_HIGH_N)]
+    l0 = eidx[(pidx >= layer_first) & (pidx < layer_first + len(layer_boxes))] if asm.direct else eidx[pidx == layer_first]
+    face = l0[:, list(_FACE_LOW_N if front_side or asm.direct else _FACE_HIGH_N)]
     on = np.all(np.abs(canon[face, 0] - n_pcb_side) <= _PLANE_TOL, axis=1)
     pkg_bottom = face[on]
     tip_front_faces = tip_front + tip_off
@@ -543,7 +552,9 @@ def _mesh_imported(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: 
     n_imp_e = len(imp_e)
 
     plan = resolve_ids(ids, imported_id_counts(len(canon), len(eidx), len(part_rows), has_groove(asm)), rig_use)
-    segs, _ = mount_segments(mesh0, imp.mount, imp.mount_tol_mm)
+    flipped = asm.direct and chit.side == "rear"             # 직접 부착 후면: 장착면 반대쪽(윗면)이 충격면에 닿는다
+    on_face = ("+" if imp.mount[0] == "-" else "-") + imp.mount[1] if flipped else imp.mount
+    segs, _ = mount_segments(mesh0, on_face, imp.mount_tol_mm)
     seg_new = np.searchsorted(ranks.node_ids, segs) + plan.node
     nodes = to_global(asm.axis, asm.origin, canon)
     gen = np.arange(len(eidx)) >= n_imp_e
@@ -572,10 +583,11 @@ def _mesh_imported(asm: ChitAssembly, spec: ChitMeshSpec, ids: IdPlan, rig_use: 
                        f"bad_elements={n_bad} (가져온 요소, 퇴화 포함)"))
     tol = max(float(spec.gap_tolerance_mm), float(imp.mount_tol_mm) or auto_tol(mesh0))
     seg_rows = np.searchsorted(ranks.node_ids, segs)
-    dn = np.abs(canon[seg_rows, 0] - float(asm.layer_n[0])) if len(segs) else np.zeros(0)
+    n_face = 0.0 if asm.direct else float(asm.layer_n[0])
+    dn = np.abs(canon[seg_rows, 0] - n_face) if len(segs) else np.zeros(0)
     worst = float(dn.max()) if len(dn) else math.inf
     checks.append(_res("mount_segments", len(segs) > 0 and worst <= tol, worst, f"세그먼트 ≥ 1, |Δn| <= {tol}",
-                       f"segments={len(segs)} face={imp.mount}"))
+                       f"segments={len(segs)} face={on_face}"))
     return dataclasses.replace(draft, checks=tuple(checks)), plan
 
 
@@ -632,14 +644,19 @@ def _box_depth(l1: np.ndarray, h1: np.ndarray, l2: np.ndarray, h2: np.ndarray) -
 
 def _cyl_depth(asm: ChitAssembly, lo: np.ndarray, hi: np.ndarray, curved: bool = False) -> float:
     """팁 원기둥 ↔ 상자 겹침 깊이. curved면 상자 최근접점(축 거리 d ≤ r)의 팁 곡면 높이 apex + sag(d)를 팁 앞면으로
-    본다(블록 PKG 층 상자, 계약 stage16b §5). 평팁이면 같은 값."""
+    본다(블록 PKG 층 상자, 계약 stage16b §5). 평팁이면 같은 값. 돌출 핀형은 핀과 몸통 두 원기둥 중 깊은 쪽이다."""
     tp = asm.tip
+    if tp.pin_diameter > 0:
+        body = dataclasses.replace(tp, apex_n=tp.apex_n + tp.pin_length, length=tp.length - tp.pin_length, cap_radius=None,
+                                   pin_diameter=0.0, pin_length=0.0)
+        pin = dataclasses.replace(tp, diameter=tp.pin_diameter, length=tp.pin_length, pin_diameter=0.0, pin_length=0.0)
+        return max(_cyl_depth(dataclasses.replace(asm, tip=t), lo, hi, curved) for t in (pin, body))
     r = tp.diameter / 2.0
     da = max(lo[1] - tp.center_a, 0.0, tp.center_a - hi[1])
     db = max(lo[2] - tp.center_b, 0.0, tp.center_b - hi[2])
     front = tp.apex_n
     if curved and math.hypot(da, db) <= r:
-        front = tp.apex_n + tip_sag(math.hypot(da, db), tp.cap_radius)
+        front = tp.apex_n + tip_rise(math.hypot(da, db), tp.cap_radius)
     dn = min(hi[0], tp.apex_n + tp.length) - max(lo[0], front)
     if da == 0.0 and db == 0.0:
         lat = r + min(tp.center_a - lo[1], hi[1] - tp.center_a, tp.center_b - lo[2], hi[2] - tp.center_b)
@@ -705,7 +722,9 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
     if pcb_k is not None:
         gaps.append(("pcb–고정구", pcb_lo - fix_top))
     # 패키지 전체(층 합집합)의 PCB 쪽 면. 적층은 layers[0]이 PCB 쪽이라 값이 같다(단계 9에서 일반화).
-    if front_side:
+    if asm.direct:                          # 앞뒤 어느 쪽이든 가장 낮은 면이 충격면에 닿는다
+        gaps.append(("패키지–시험기 충격면", min(float(ranges[k][0][0]) for k in layers) - pcb_hi))
+    elif front_side:
         gaps.append(("패키지 바닥–pcb", min(float(ranges[k][0][0]) for k in layers) - pcb_hi))
     else:
         gaps.append(("패키지 바닥–pcb", pcb_lo - max(float(ranges[k][1][0]) for k in layers)))
@@ -777,8 +796,9 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
                     f"겹침 깊이 <= {tol}(장착면 면 접촉 허용)", detail))
 
     # rear_clearance
-    if front_side:
-        out.append(_res("rear_clearance", True, None, f">= {tol}", "front: 해당 없음"))
+    if front_side or asm.direct:
+        out.append(_res("rear_clearance", True, None, f">= {tol}",
+                        "직접 부착: 해당 없음(지그·PCB 없음)" if asm.direct else "front: 해당 없음"))
     else:
         plo = np.array([min(b.lo[0] for b in boxes if b.role == "layer"),
                         *[min(b.lo[i] for b in boxes if b.role == "layer") for i in (1, 2)]])
@@ -847,18 +867,20 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
 
 
 def _block_tip_gap(c: _Ctx, apex: float, layers: Sequence[int]) -> tuple[float, float]:
-    """블록 PKG 전면 tip_gap(계약 stage16b §5): 층 절점 중 팁 축 거리 ρ ≤ r + 1e-9인 절점의 apex_mesh + sag(ρ) − n
+    """블록 PKG 전면 tip_gap(계약 stage16b §5): 층 절점 중 팁 축 거리 ρ ≤ r + 1e-9인 절점의 apex_mesh + rise(ρ) − n
     최솟값(메쉬)과 설계 gap(꼭짓점 − apex 최대 항)."""
     tp = c.asm.tip
     pts = c.canon[np.unique(c.eidx[np.isin(c.pidx, list(layers))])]
     rho = np.hypot(pts[:, 1] - tp.center_a, pts[:, 2] - tp.center_b)
     near = rho <= tp.diameter / 2.0 + 1e-9
     if tp.cap_radius is None:
-        sag = np.zeros(len(rho))
+        rise = np.zeros(len(rho))
     else:
         R = float(tp.cap_radius)
-        sag = R - np.sqrt(np.maximum(R * R - rho * rho, 0.0))
-    g_mesh = float((apex + sag[near] - pts[near, 0]).min()) if near.any() else math.inf
-    best = contact_block(c.asm.blocks, tp.center_a, tp.center_b, tp.diameter, tp.cap_radius)
+        rise = R - np.sqrt(np.maximum(R * R - rho * rho, 0.0))
+    if tp.pin_diameter > 0:
+        rise = np.where(rho > tp.pin_diameter / 2.0 + 1e-9, tp.pin_length, rise)
+    g_mesh = float((apex + rise[near] - pts[near, 0]).min()) if near.any() else math.inf
+    best = contact_block(c.asm.blocks, tp.center_a, tp.center_b, tp.diameter, tp.cap_radius, _pin(tp))
     g_design = tp.apex_n - best[1] if best is not None else math.inf
     return g_mesh, g_design

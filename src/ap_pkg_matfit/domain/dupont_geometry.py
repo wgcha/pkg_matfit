@@ -117,6 +117,8 @@ def _value_issues(spec: DupontSpec, support_sizes: Sequence[tuple[str, str]] = _
         if _number(t.cap_radius_mm) and _number(t.diameter_mm) and 0 < t.cap_radius_mm < t.diameter_mm / 2.0:
             out.bad("tip.cap_radius_mm", f"팁 끝 R {t.cap_radius_mm:.6g} mm가 팁 반지름 {t.diameter_mm / 2.0:.6g} mm보다 "
                                          "작습니다 — R을 키우거나 0(평평)으로 하세요")
+    if t.pin_diameter_mm or t.pin_length_mm:
+        out.bad("tip.pin_diameter_mm", "테이프 시험의 팁은 원통형만 씁니다 — 돌출 핀 지름과 길이를 0으로 하세요")
     _tip_material(out, t.material)
     c = spec.contacts
     out.items += friction_issues(c.friction, c.friction_dynamic, c.friction_decay, "spec.contacts.friction")

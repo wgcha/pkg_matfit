@@ -653,7 +653,7 @@ def test_tip_material_first_and_mass_updates(panel, chit_app, pump):
     assert panel.new_method(), panel.message.text()
     form = panel.groups["tip"].layout()
     assert isinstance(form, QFormLayout)
-    assert form.itemAt(0, QFormLayout.FieldRole).widget() is panel.tip_mat_combo
+    assert [form.itemAt(k, QFormLayout.FieldRole).widget() for k in (0, 1)] == [panel.tip_shape_combo, panel.tip_mat_combo]
     before = panel.tip_mass_label.text()
     assert before.endswith("mm³)")
     panel.spins["tip.length_mm"].setValue(panel.spins["tip.length_mm"].value() * 2)
@@ -674,6 +674,64 @@ def test_new_method_tip_mesh_is_smooth_and_summary(panel, chit_app, pump):
     panel.set_value("mesh.tip_cap_size_mm", 0.0)
     panel.set_value("mesh.tip_cap_angle_deg", 0.0)
     assert "원주 16" in panel.tip_mesh_label.text()
+
+
+def test_tip_shape_switches_fields_and_keeps_each_shapes_values(panel, chit_app, pump):
+    """형상을 돌출 핀형으로 바꾸면 핀 칸이 나타나고 바로 쓸 수 있는 값이 들어간다. 원통형으로 되돌리면 그 전 값이 돌아온다."""
+    panel.show_tab("jig")
+    panel.set_load("compression", "front")
+    assert panel.new_method(), panel.message.text()
+    form = panel.groups["tip"].layout()
+    pins = [panel.spins[k] for k in ("tip.pin_diameter_mm", "tip.pin_length_mm")]
+
+    def names():
+        return [form.labelForField(panel.spins[k]).text() for k in ("tip.diameter_mm", "tip.length_mm")]
+    assert panel.tip_shape_combo.currentText() == "원통형" and names() == ["지름", "길이"]
+    assert not any(form.isRowVisible(w) for w in pins)
+    panel.set_value("tip.cap_radius_mm", 80.0)
+    before, saved = panel.values(), panel.method()
+    mass = panel.tip_mass_label.text()
+    panel.set_tip_shape("pin")
+    assert names() == ["몸통 지름", "전체 길이"] and all(form.isRowVisible(w) for w in pins)
+    v = panel.values()
+    assert 0 < v["tip.pin_diameter_mm"] < v["tip.diameter_mm"] and 0 < v["tip.pin_length_mm"] < v["tip.length_mm"]
+    assert v["tip.pin_diameter_mm"] / 2 <= v["tip.cap_radius_mm"] < 80.0 and panel._form_problems() == []  # noqa: SLF001
+    assert panel.tip_mass_label.text() != mass and "핀 원주" in panel.tip_mesh_label.text()
+    assert panel.method() == saved                                            # 저장 전에는 파일이 그대로
+    panel.set_value("tip.pin_length_mm", 8.0)
+    panel.set_tip_shape("cylinder")
+    assert panel.values() == before and panel.tip_mass_label.text() == mass
+    panel.set_tip_shape("pin")
+    assert panel.values()["tip.pin_length_mm"] == 8.0                         # 핀 값도 기억한다
+    # 미리보기가 저장하고 메쉬를 만든다. 다시 열면 핀형으로 보인다
+    assert panel.generate()
+    _idle(panel, pump)
+    ct = panel.check_table
+    assert all(ct.item(r, 1).text() == "통과" for r in range(ct.rowCount())), panel.message.text()
+    assert panel.method().chit.tip.pin_length_mm == 8.0
+    panel.set_values(before)
+    assert panel.tip_shape_combo.currentData() == "cylinder" and not form.isRowVisible(pins[0])
+    panel._load_form(panel.method())  # noqa: SLF001
+    assert panel.tip_shape_combo.currentData() == "pin" and form.isRowVisible(pins[0])
+
+
+def test_pin_shape_without_sizes_is_not_saved_as_a_cylinder(panel, chit_app, pump):
+    """핀형을 골라 놓고 핀 칸을 0으로 두면 원통형으로 저장되지 않고 넣을 칸을 알린다."""
+    panel.show_tab("jig")
+    panel.set_load("compression", "front")
+    assert panel.new_method(), panel.message.text()
+    saved = panel.method()
+    panel.set_tip_shape("pin")
+    panel.set_value("tip.pin_length_mm", 0.0)
+    assert "모두 넣고" in panel.message.text()
+    panel.set_value("tip.pin_diameter_mm", 0.0)
+    assert panel.tip_shape_combo.currentData() == "pin" and "돌출 지름과 돌출 길이를 넣어야" in panel.message.text()
+    assert not panel.generate()
+    assert "돌출 지름과 돌출 길이를 넣어야" in panel.message.text() and panel.method() == saved
+    panel.set_value("tip.pin_diameter_mm", 5.0)
+    panel.set_value("tip.pin_length_mm", 4.0)
+    panel.set_value("tip.cap_radius_mm", 2.0)
+    assert "핀 반지름 2.5 mm 이상" in panel.message.text()
 
 
 def test_rear_compression_groove_generates_and_diagram(panel, chit_app, pump):
@@ -750,3 +808,56 @@ def test_chit_tabs_fit_1280x720(make_window, tmp_path, pump):
             key, [(type(a).__name__, a.horizontalScrollBar().maximum()) for a in areas])
     row = ch.delete_btn
     assert row.mapTo(win, row.rect().topRight()).x() <= win.width()
+
+
+# ---------------------------------------------------------------- 직접 부착(단계 35)
+
+def test_direct_mount_from_new_recipe_to_confirmed_model(qapp, tmp_path, pump):
+    """하중 조건 '직접 부착' → 지그·PCB 칸이 사라지고 충격면 연결 칸이 보인다 → 접촉만으로 바꿔 확정하면 덱에 TIED가 없다."""
+    app, p = _combo_panel(tmp_path)
+    svc = app.recipe_links.service("rig")
+    try:
+        p.show_tab("conditions")
+        assert p.contact_combo.isHidden()                                # 다른 하중 조건에는 없는 칸
+        _combo_to(p.load_combo, "direct")
+        _combo_to(p.side_combo, "front")
+        assert not p.contact_combo.isHidden() and "PCB" not in p.side_combo.itemText(1)
+        _press(p.new_btn)
+        assert p.method_id == "direct_front" and "충격면" in p.message.text(), p.message.text()
+        assert svc.method("direct_front").chit.direct_contact == "tied" and not p.unsaved
+        assert all(p.groups[g].isHidden() for g in ("supports", "plate", "pcb")) and not p.groups["tip"].isHidden()
+        assert p.spins["mesh.pcb_size_mm"].isHidden() and not p.spins["mesh.pkg_size_mm"].isHidden()
+        assert "'충격면 연결'" in p.rig_board_note.text() and not p.rig_board_note.isHidden()
+        _combo_to(p.contact_combo, "automatic")
+        assert p.unsaved and p.diagram.value_text("direct_contact") == "접촉만(닿아 있음)"
+        tip0 = cm.tip_absolute(p.values())
+        _spin(p.point_a, "1")
+        _press(p.point_apply_btn)
+        assert cm.tip_absolute(p.values()) == pytest.approx(tip0) and "패키지를 옮겼" in p.message.text()
+        assert "PCB" not in p.message.text()
+        p.friction.fs_spin.setValue(0.2)
+        assert p.confirm()
+        _idle(p, pump)
+        m = svc.method("direct_front")
+        assert (m.chit.load_type, m.chit.direct_contact, m.chit.contacts.friction) == ("direct", "automatic", 0.2)
+        deck, = (app.project_root / "test_recipes" / "direct_front--pkg_a").glob("*/model.k")
+        text = deck.read_text(encoding="utf-8")
+        assert "matfit_package_mount" in text and "*CONTACT_TIED" not in text
+        _combo_to(p.recipe_combo, CHIT_METHOD_ID)                         # 다른 레시피로 가면 칸이 돌아온다
+        assert p.contact_combo.isHidden() and not p.groups["pcb"].isHidden() and p.rig_board_note.isHidden()
+        assert p.side_combo.itemText(1) == cm.SIDE_LABELS["rear"]
+    finally:
+        p.wait()
+        p.close()
+
+
+def test_direct_mount_with_the_rig_pcb_left_tells_what_to_do(panel, chit_app, pump):
+    panel.import_rig(str(FULL_RIG), FULL_RIG_ID)
+    _idle(panel, pump)
+    rec = chit_app.rigs.get(FULL_RIG_ID)
+    pcb = next(p.pid for p in rec.model.parts if p.name.upper().startswith("PCB"))
+    assert panel.set_role(pcb, "fixed")
+    panel.set_load("direct", "front")
+    assert str(pcb) in panel.rig_board_note.text() and "'빼기'" in panel.rig_board_note.text()
+    assert panel.set_role(pcb, "drop")
+    assert "빼기" not in panel.rig_board_note.text() and not panel.rig_board_note.isHidden()

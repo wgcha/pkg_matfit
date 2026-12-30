@@ -419,7 +419,7 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
                       key=lambda b: float(b["lo"][1]) + float(b["hi"][1]))
     rig_board = asm.get("rig_board")
     if rig_board is not None and not boards and not fixtures:
-        boards = [rig_board]            # 시험기 PCB·지그 사용: 받침은 강체로 본다
+        boards = [rig_board]            # 시험기 PCB·지그 사용이나 직접 부착: 받침은 강체로 본다
     elif not layers or len(boards) != 1 or not fixtures:
         raise MatfitError(ErrorCode.INVALID_INPUT, "chit 조립에 층·PCB·고정구 상자가 모두 있어야 한다")
     if not layers:
@@ -456,6 +456,8 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
         return float(f["e"]), float(f.get("pr", 0.3))
 
     load_type, side = spec["load_type"], spec["side"]
+    direct = load_type == "direct"      # 직접 부착: PCB가 없고 앞뒤 어느 쪽이든 팁이 패키지를 친다(붙임·접촉만은 구별하지 않는다)
+    on_pkg = side == "front" or direct
     pcb_box = boards[0]
     e_pcb, nu_pcb = float(spec["pcb"]["material"]["e_mpa"]), float(spec["pcb"]["material"]["nu"])
     t_pcb = _span(pcb_box, 0)
@@ -463,9 +465,17 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
     blocks = _chit_blocks(asm)          # 다단 블록(단계 16 PR B). 없으면 아래 식 그대로
     path: list[int] = []                # 전면 하중 경로: 접촉 블록 c → on_block → … → 0(몰딩 안 블록이면 몰딩부터)
     molds = {b.mold for b in blocks if b.mold >= 0}
-    if blocks and side == "front":
+    if blocks and direct and side == "rear":     # 뒤집어 놓음: 블록 0 밑면 → … → 충격면에 닿는 가장 높은 블록
+        k = min(range(len(blocks)), key=lambda i: min(blocks[i].layer_n))
+        if blocks[k].mold >= 0:
+            k = blocks[k].mold
+        while k >= 0:
+            path.append(k)
+            k = blocks[k].on_block
+    elif blocks and side == "front":
         best = contact_block(blocks, float(tip["center_a"]), float(tip["center_b"]), float(tip["diameter"]),
-                             None if tip["cap_radius"] is None else float(tip["cap_radius"]))
+                             None if tip["cap_radius"] is None else float(tip["cap_radius"]),
+                             (float(tip.get("pin_diameter", 0.0)), float(tip.get("pin_length", 0.0))))
         touch = k = best[0] if best is not None else 0
         if blocks[k].mold >= 0:
             k = blocks[k].mold
@@ -473,7 +483,9 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
             path.append(k)
             k = blocks[k].on_block
     # 접촉 강성: 대상면 재료와 팁의 유효 탄성률
-    if side == "front" and blocks:
+    if direct and side == "rear":
+        e_s, nu_s = layer_mat(max(layers, key=lambda b: float(b["hi"][0])))   # 뒤집힌 밑면 층(팁 쪽)
+    elif side == "front" and blocks:
         c = blocks[touch]
         e_s, nu_s = layer_mat(layers[c.first_layer + len(c.layer_n) - 2])       # 접촉 블록의 끝 층(팁 쪽)
     elif side == "front":
@@ -484,17 +496,17 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
     tip_el = _tip_elastic(spec["tip"]["material"])
     if tip_el is not None:
         inv_e += (1.0 - tip_el[1] ** 2) / tip_el[0]
-    r_tip = float(tip["diameter"]) / 2.0
+    r_tip = float(tip.get("pin_diameter") or tip["diameter"]) / 2.0     # 돌출 핀형은 핀 끝이 닿는다
     a_c = r_tip if tip["cap_radius"] is None else min(r_tip, math.sqrt(float(tip["cap_radius"]) * 0.01))
     k_c = 2.0 * a_c / inv_e
     # 보드 강성
     h = float(d["geometry"]["layer_z"][-1])     # 파손 변위 높이(블록 PKG는 블록 0 높이 → 아래 분기에서 §6 규칙)
     strains = [f["mxeps"] for f in fields.values() if f.get("mxeps", 0) > 0]
     if load_type == "compression" or not fixtures:
-        comp = t_pcb / e_pcb
+        comp = 0.0 if direct else t_pcb / e_pcb
         if fixtures:
             comp += _span(fixtures[0], 0) / float(spec["plate"]["material"]["e_mpa"])
-        if side == "front" and blocks:  # PCB·고정구 항(블록 0 면적) + 경로 블록 층들의 직렬 t/(E·A_b)
+        if on_pkg and blocks:           # PCB·고정구 항(블록 0 면적) + 경로 블록 층들의 직렬 t/(E·A_b)
             a0 = (blocks[0].a1 - blocks[0].a0) * (blocks[0].b1 - blocks[0].b0)
             flex = comp / a0
             for k in path:
@@ -507,7 +519,7 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
                             for i in range(b.first_layer, b.first_layer + len(b.layer_n) - 1))
             k_b = 1.0 / flex
         else:
-            if side == "front":
+            if on_pkg:
                 area = _span(layers[0], 1) * _span(layers[0], 2)
                 comp += sum(_span(b, 0) / layer_mat(b)[0] for b in layers)
             else:

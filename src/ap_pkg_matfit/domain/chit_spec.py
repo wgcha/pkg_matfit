@@ -17,7 +17,8 @@ from .specimens import ImpactorSpec
 from .tape_coupon import COUPON_SIZES
 from .tape_frame import FRAME_SIZES
 
-LoadType = Literal["compression", "bending"]
+# "direct" = 직접 부착(단계 35): 지그·PCB 없이 패키지를 시험기 충격면(장착 파트의 앞면)에 바로 놓는다
+LoadType = Literal["compression", "bending", "direct"]
 Side = Literal["front", "rear"]
 
 
@@ -74,13 +75,18 @@ class PlacementSpec:
 
 @dataclass(frozen=True, slots=True)
 class TipSpec:
-    diameter_mm: float
-    length_mm: float
+    """충격체 팁. 형상 유형은 둘이다: 원통형(`pin_diameter_mm` = 0)과 돌출 핀형(몸통 원통의 충격면 가운데에 가는 원기둥이
+    튀어나옴). `length_mm`은 두 유형 모두 앞 꼭짓점에서 뒷면까지이고, `cap_radius_mm`은 때리는 끝(핀이 있으면 핀 끝)의 R이다."""
+    diameter_mm: float                  # 몸통 지름
+    length_mm: float                    # 전체 길이(핀 포함)
     cap_radius_mm: float | None         # None = 평팁
     material: ImpactorSpec
     offset_a_mm: float = 0.0
     offset_b_mm: float = 0.0
     initial_gap_mm: float = 0.01
+    # 돌출 핀: 지름(0 = 돌출 없음)과 몸통 앞면에서 앞 꼭짓점까지 길이(둥근 끝 포함). 0이면 저장·해시에서 빠진다
+    pin_diameter_mm: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
+    pin_length_mm: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +148,9 @@ class ChitSpec:
     output_dt_s: float | None = None
     # > 0: 시험기의 이 고정 PCB 파트를 그대로 쓴다(지그·PCB를 만들지 않고 패키지를 그 면에 TIED). 0 = 지그·PCB 생성
     rig_board_pid: int = 0
+    # 직접 부착(load_type "direct")에서 패키지 ↔ 시험기 충격면: tied = 붙임, automatic = 닿아 있기만 하는 일반 접촉.
+    # 다른 하중 조건에서는 쓰지 않는다. 기본값이면 저장·해시에서 빠진다(예전 레시피 해시 불변)
+    direct_contact: Literal["tied", "automatic"] = field(default="tied", metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +217,8 @@ class TipPart:
     diameter: float
     length: float
     cap_radius: float | None
+    pin_diameter: float = field(default=0.0, metadata={OMIT_DEFAULT: True})     # 돌출 핀(`TipSpec`). 0 = 원통형
+    pin_length: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,9 +245,12 @@ class ChitAssembly:
     layer_n: tuple[float, ...]              # 블록 PKG는 블록 0의 경계
     target: Literal["package", "pcb"]
     mount_pid: int
-    rig_board: BoxPart | None = None        # 시험기 PCB를 쓸 때 그 정준 bbox(메쉬하지 않음, role "board")
+    # 패키지가 놓이는 시험기 파트의 정준 bbox(메쉬하지 않음, role "board"): 시험기 PCB, 또는 직접 부착의 장착 파트
+    rig_board: BoxPart | None = None
     # 다단 블록 PKG(단계 16 PR B). 블록이 없으면 ()이고 저장·해시에서 빠진다
     blocks: tuple[ChitBlock, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    # 직접 부착(단계 35): 패키지가 장착면(n = 0) 바로 위에 놓인다. 후면이면 뒤집혀 layer_n이 위에서 아래로 줄어든다
+    direct: bool = field(default=False, metadata={OMIT_DEFAULT: True})
 
 
 # ---------------------------------------------------------------- 해시 (계약 §1.3)
