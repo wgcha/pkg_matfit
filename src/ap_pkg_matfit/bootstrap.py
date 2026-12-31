@@ -371,6 +371,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     publisher.attach_plausibility(knowledge.report)
     strength = BendStrengthService(files, store, registry, catalog, knowledge)
     publisher.attach_strength(strength.read)
+    goals = GoalAdvisor(files, registry, store, catalog, projects)
+    reader.attach_goals(goals.after, strength.read)
 
     def after_run(run_id: str) -> None:
         """종료 실행: 사전 승인 정책 평가(레시피 옵션) → 검토/부분 리포트(승인 시 카드) 발행."""
@@ -409,7 +411,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                agent_journal=AgentJournal(files, lines, clock), project_lock=lock, project_files=files,
                knowledge=knowledge, recipe_library=recipe_library, version_guard=version_guard, example_loads=examples,
                matnexus_cards=MatNexusImport(material_cards, *matnexus_server), matnexus_curves=MatNexusCurves(*matnexus_server),
-               goal_advisor=GoalAdvisor(files, registry, store, catalog, projects), bend_strength=strength)
+               goal_advisor=goals, bend_strength=strength)
 
 
 def backup_settings_on_update() -> Path | None:
