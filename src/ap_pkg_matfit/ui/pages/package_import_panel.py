@@ -34,7 +34,8 @@ class PackageImportPanel(QWidget):
         super().__init__(parent)
         self._app = app
         self.package_id: str | None = None
-        self.on_changed = None                 # 가져오기·적용 뒤 부를 함수(시험기 탭 패키지 목록 갱신 등)
+        self.on_changed = None                 # 가져오기 뒤 부를 함수(시험기 탭 패키지 목록 갱신 등)
+        self.on_shown = None                   # 저장된 PKG를 화면에 보인 뒤(고르기·가져오기·자동 저장) 부를 함수
         self.id_edit = QLineEdit("pkg_imported")
         self.id_edit.setMinimumWidth(130)
         self.id_edit.setMaximumWidth(180)
@@ -184,6 +185,8 @@ class PackageImportPanel(QWidget):
             self._show_package(package_id)
         finally:
             self._filling = False
+        if self.on_shown is not None:
+            self.on_shown()
 
     def _show_package(self, package_id: str | None) -> None:
         svc = getattr(self._app, "packages", None)

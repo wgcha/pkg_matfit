@@ -23,3 +23,4 @@ class AppLike(Protocol):
     example_loads: Any          # ExampleLoadService(예제 하중·예제 시험 데이터), 없을 수 있음(None)
     matnexus_curves: Any        # 단계 32: MatNexusCurves(MatNexus의 시험 곡선 받기), 없을 수 있음(None)
     goal_advisor: Any           # 단계 38: GoalAdvisor(굽힘 '맞출 목표' 제안, 실행 전·후), 없을 수 있음(None)
+    specimen_library: Any       # 단계 39: SpecimenLibraryService(시편 라이브러리), 없을 수 있음(None)

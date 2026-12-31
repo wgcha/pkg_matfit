@@ -1,4 +1,5 @@
-"""시험 레시피 전역 라이브러리의 저장소(단계 25, 계약 stage25-recipe-library.md §2·§5).
+"""시험 레시피 전역 라이브러리의 저장소(단계 25, 계약 stage25-recipe-library.md §2·§5). 시편 라이브러리(단계 39)도 폴더와 부르는
+말(`LibrarySpace`)만 바꿔 같이 쓴다. 아래 글은 시험 레시피의 이름으로 적었다.
 
 배치(시험기·지그·재료카드 라이브러리와 같은 루트 `rig_library.default_library_root`):
 - `test_recipes/index.json` — `{"schema": 1, "recipes": [ID…]}`(정렬).
@@ -16,6 +17,9 @@
 같은 ID 폴더에 `base: "builtin"`으로 v2부터 쓴다. 같은 ID를 사용자가 먼저 만들었으면(`base: "user"`) 사용자 것이 이긴다.
 삭제는 없다(숨기기만).
 
+버전 내용에 담을 수 없는 원본 파일(가져온 PKG의 .k)은 `<id>/files/<sha256>.<확장자>`에 버전 파일보다 먼저 쓴다. 이름이 곧
+내용이라 여러 버전이 같은 원본을 함께 쓴다.
+
 이 모듈은 시험 종류도 `body`의 뜻도 모른다(뜻 없는 JSON). 방법 DTO로 바꾸는 일은 종류별 어댑터가 한다.
 """
 from __future__ import annotations
@@ -23,7 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
@@ -50,6 +54,7 @@ _log = logging.getLogger(__name__)
 Base = Literal["builtin", "user"]
 _KIND_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+_BLOB_RE = re.compile(r"^([0-9a-f]{64})\.[a-z0-9]{1,8}$")
 _ABS_PATH_RE = re.compile(r"(?<![\w.])(?:/(?=\S)|[A-Za-z]:[\\/]|\\\\)")      # 글 속의 절대 경로(/a, C:\a, \\서버)
 
 
@@ -62,20 +67,46 @@ def check_recipe_id(recipe_id: str) -> None:
         raise _error(ErrorCode.INVALID_INPUT, f"라이브러리 시험 레시피 ID로 쓸 수 없습니다({why}). 다른 이름을 쓰세요")
 
 
-def _is_recipe_id(recipe_id: object) -> bool:
-    try:
-        check_recipe_id(recipe_id)  # type: ignore[arg-type]
-    except MatfitError:
-        return False
-    return True
+@dataclass(frozen=True, slots=True)
+class LibrarySpace:
+    """전역 라이브러리 하나의 폴더·파일 이름과 부르는 말."""
+    folder: str                              # 라이브러리 루트 아래 폴더
+    meta_file: str
+    list_key: str                            # 색인의 목록 칸 이름
+    id_key: str                              # 항목·버전 파일의 ID 칸 이름
+    file_kind: str                           # 파일 쓰기 기록에 남는 종류 이름의 앞부분
+    what: str                                # 오류 글에서 부르는 말
+    short: str
+    check_id: Callable[[str], None]          # 쓸 수 없는 ID면 INVALID_INPUT
+
+    @property
+    def index_file(self) -> str:
+        return f"{self.folder}/index.json"
+
+    @property
+    def lock_rel(self) -> str:
+        return f"{self.folder}/.lock"
+
+    def meta_rel(self, recipe_id: str) -> str:
+        return f"{self.folder}/{recipe_id}/{self.meta_file}"
+
+    def version_rel(self, recipe_id: str, rev: int) -> str:
+        return f"{self.folder}/{recipe_id}/v{rev:04d}.json"
+
+    def blob_rel(self, recipe_id: str, name: str) -> str:
+        return f"{self.folder}/{recipe_id}/files/{name}"
+
+    def is_id(self, recipe_id: object) -> bool:
+        try:
+            self.check_id(recipe_id)  # type: ignore[arg-type]
+        except MatfitError:
+            return False
+        return True
 
 
-def meta_rel(recipe_id: str) -> str:
-    return f"{RECIPES_DIR}/{recipe_id}/{META_FILE}"
-
-
-def version_rel(recipe_id: str, rev: int) -> str:
-    return f"{RECIPES_DIR}/{recipe_id}/v{rev:04d}.json"
+RECIPE_SPACE = LibrarySpace(RECIPES_DIR, META_FILE, "recipes", "recipe_id", "test_recipe", "시험 레시피", "레시피",
+                            check_recipe_id)
+meta_rel, version_rel = RECIPE_SPACE.meta_rel, RECIPE_SPACE.version_rel
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,12 +148,12 @@ class _Builtin:
     version: LibraryVersion
 
     @classmethod
-    def of(cls, row: Mapping) -> "_Builtin":
+    def of(cls, row: Mapping, space: LibrarySpace) -> "_Builtin":
         rid, kind = row.get("recipe_id"), row.get("kind")
         shape = next((n for n in ("template", "body") if n in row), "")
-        if not _is_recipe_id(rid) or not _is_kind(kind) or set(row) != {"recipe_id", "kind", shape} \
+        if not space.is_id(rid) or not _is_kind(kind) or set(row) != {"recipe_id", "kind", shape} \
                 or not isinstance(row[shape], Mapping):
-            raise MatfitError(ErrorCode.INVALID_INPUT, internal_error(f"기본 시험 레시피 형식 오류: {rid!r} — recipe_id·kind와 "
+            raise MatfitError(ErrorCode.INVALID_INPUT, internal_error(f"기본 {space.what} 형식 오류: {rid!r} — recipe_id·kind와 "
                               "template·body 중 하나(객체)만 쓴다"))
         value = to_jsonable(dict(row[shape]))
         sha = content_hash({"kind": kind, shape: value})
@@ -139,21 +170,21 @@ class _Meta:
     hidden: bool
     versions: tuple[LibraryVersion, ...]
 
-    def as_json(self) -> dict[str, object]:
-        return {"schema": SCHEMA, "recipe_id": self.recipe_id, "kind": self.kind, "base": self.base,
+    def as_json(self, space: LibrarySpace) -> dict[str, object]:
+        return {"schema": SCHEMA, space.id_key: self.recipe_id, "kind": self.kind, "base": self.base,
                 "hidden": self.hidden,
                 "versions": [{"rev": v.rev, "sha256": v.sha256, "registered_utc": v.registered_utc, "note": v.note}
                              for v in self.versions]}
 
     @classmethod
-    def from_json(cls, data: object, recipe_id: str) -> "_Meta":
+    def from_json(cls, data: object, recipe_id: str, space: LibrarySpace) -> "_Meta":
         """형식이 틀리면 ValueError(부르는 쪽이 손상 오류로 바꾼다)."""
         if not isinstance(data, Mapping):
             raise ValueError("내용 형식이 다릅니다")
         if data.get("schema") != SCHEMA:
             raise ValueError(f"파일 형식 버전 {data.get('schema')!r}(이 프로그램은 {SCHEMA}만 읽습니다)")
-        if data.get("recipe_id") != recipe_id:
-            raise ValueError(f"시험 레시피 ID {data.get('recipe_id')!r}가 폴더 이름과 다릅니다")
+        if data.get(space.id_key) != recipe_id:
+            raise ValueError(f"{space.what} ID {data.get(space.id_key)!r}가 폴더 이름과 다릅니다")
         kind, base, hidden, rows = (data.get(k) for k in ("kind", "base", "hidden", "versions"))
         if not _is_kind(kind):
             raise ValueError(f"시험 종류 값 오류: {kind!r}")
@@ -209,25 +240,19 @@ def safe_error_text(e: BaseException, root: Path | None = None) -> str:
     return f"{text}({rel})" if rel != "." else text
 
 
-def _damaged(recipe_id: str, why: str) -> MatfitError:
-    return _error(ErrorCode.INVALID_STATE, f"라이브러리의 시험 레시피 {recipe_id} 파일이 손상됐습니다: {why}")
-
-
-def _not_found(recipe_id: object) -> MatfitError:
-    return _error(ErrorCode.NOT_FOUND, f"라이브러리에 없는 시험 레시피입니다: {recipe_id}")
-
-
 class RecipeLibraryStore:
-    """시험 레시피 라이브러리 폴더 읽기·쓰기. `files`는 라이브러리 루트 기준 ProjectFiles, `lock`은 `LOCK_REL` 잠금."""
+    """시험 레시피 라이브러리 폴더 읽기·쓰기. `files`는 라이브러리 루트 기준 ProjectFiles, `lock`은 `space.lock_rel` 잠금."""
 
-    def __init__(self, files: ProjectFiles, lock: ProjectLock, clock: Clock, builtins: Sequence[Mapping]) -> None:
+    def __init__(self, files: ProjectFiles, lock: ProjectLock, clock: Clock, builtins: Sequence[Mapping],
+                 space: LibrarySpace = RECIPE_SPACE) -> None:
+        self._space = space
         self._files = files
         self._lock = lock
         self._clock = clock
-        rows = [_Builtin.of(b) for b in builtins]
+        rows = [_Builtin.of(b, space) for b in builtins]
         self._builtins = {b.recipe_id: b for b in rows}      # 리소스 순서
         if len(self._builtins) != len(rows):
-            raise MatfitError(ErrorCode.INVALID_INPUT, internal_error("기본 시험 레시피의 recipe_id가 겹침"))
+            raise MatfitError(ErrorCode.INVALID_INPUT, internal_error(f"기본 {space.what}의 recipe_id가 겹침"))
 
     @property
     def root(self) -> Path | None:
@@ -263,37 +288,50 @@ class RecipeLibraryStore:
         없으면 NOT_FOUND, 버전 파일의 sha256이 `recipe.json` 기록과 다르면 HASH_MISMATCH."""
         v = self._load(recipe_id)[1].version(rev)
         if v is None:
-            raise _error(ErrorCode.NOT_FOUND, f"라이브러리의 시험 레시피 {recipe_id}에 없는 버전입니다: v{rev}")
+            raise _error(ErrorCode.NOT_FOUND, f"라이브러리의 {self._space.what} {recipe_id}에 없는 버전입니다: v{rev}")
         if v.builtin:
             return to_jsonable(self._builtins[recipe_id].content)  # type: ignore[return-value]
-        rel = version_rel(recipe_id, rev)
+        rel = self._space.version_rel(recipe_id, rev)
         if not self._files.exists(rel):
-            raise _error(ErrorCode.NOT_FOUND, f"라이브러리의 시험 레시피 {recipe_id} v{rev} 파일이 없습니다: {rel}")
+            raise _error(ErrorCode.NOT_FOUND, f"라이브러리의 {self._space.what} {recipe_id} v{rev} 파일이 없습니다: {rel}")
         data = self._files.read_bytes(rel)
         if sha256_bytes(data) != v.sha256:
-            raise _error(ErrorCode.HASH_MISMATCH, f"라이브러리의 시험 레시피 {recipe_id} v{rev} 파일이 등록 때와 "
+            raise _error(ErrorCode.HASH_MISMATCH, f"라이브러리의 {self._space.what} {recipe_id} v{rev} 파일이 등록 때와 "
                          "다릅니다", (("path", rel), ("expected", v.sha256)))
         try:
             obj = json.loads(data)
             body, context = obj["body"], obj["context"]
         except (ValueError, KeyError, TypeError) as e:
-            raise _damaged(recipe_id, f"v{rev} 형식 오류: {e!r}") from e
+            raise self._damaged(recipe_id, f"v{rev} 형식 오류: {e!r}") from e
         if not isinstance(body, Mapping) or not isinstance(context, Mapping):
-            raise _damaged(recipe_id, f"v{rev} 형식 오류: body·context가 객체가 아니다")
+            raise self._damaged(recipe_id, f"v{rev} 형식 오류: body·context가 객체가 아니다")
         return {"body": body, "context": context}
+
+    def blob(self, recipe_id: str, name: str) -> bytes:
+        """함께 둔 원본 파일. 없으면 NOT_FOUND, 내용이 이름과 다르면 HASH_MISMATCH."""
+        m, rel = _BLOB_RE.fullmatch(name), self._space.blob_rel(recipe_id, name)
+        if m is None or not self._space.is_id(recipe_id) or not self._files.exists(rel):
+            raise _error(ErrorCode.NOT_FOUND, f"라이브러리의 {self._space.what} {recipe_id}의 원본 파일이 없습니다: {rel}")
+        data = self._files.read_bytes(rel)
+        if sha256_bytes(data) != m[1]:
+            raise _error(ErrorCode.HASH_MISMATCH, f"라이브러리의 {self._space.what} {recipe_id}의 원본 파일이 등록 때와 다릅니다",
+                         (("path", rel), ("expected", m[1])))
+        return data
 
     # -------------------------------------------------------------- 쓰기
 
     def add_version(self, recipe_id: str, kind: str, body: Mapping, context: Mapping[str, str], note: str,
-                    base_rev: int | None) -> LibraryVersion:
+                    base_rev: int | None, blobs: Mapping[str, bytes] | None = None) -> LibraryVersion:
         """새 버전을 등록한다. `base_rev` None = 새 레시피(목록에 이미 있는 ID면 숨긴 것이어도 INVALID_INPUT), 정수 = 그
         버전을 보고 갱신(없는 ID면 NOT_FOUND, 최신 버전이 그것이 아니면 CONFLICT). 종류가 다르면 INVALID_INPUT.
-        갱신하면 숨김을 푼다. 손상된 항목에는 쓰지 않는다(INVALID_STATE)."""
-        check_recipe_id(recipe_id)
+        갱신하면 숨김을 푼다. 손상된 항목에는 쓰지 않는다(INVALID_STATE). `blobs` = 함께 둘 원본 파일
+        (`<sha256>.<확장자>` → 바이트)."""
+        sp = self._space
+        sp.check_id(recipe_id)
         if not _is_kind(kind):
-            raise _error(ErrorCode.INVALID_INPUT, internal_error(f"시험 레시피 종류 형식 오류: {kind!r}"))
+            raise _error(ErrorCode.INVALID_INPUT, internal_error(f"{sp.what} 종류 형식 오류: {kind!r}"))
         if not isinstance(body, Mapping) or not isinstance(context, Mapping):
-            raise _error(ErrorCode.INVALID_INPUT, internal_error("시험 레시피 내용(body·context)이 객체가 아님"))
+            raise _error(ErrorCode.INVALID_INPUT, internal_error(f"{sp.what} 내용(body·context)이 객체가 아님"))
         if not isinstance(note, str) or len(note) > NOTE_MAX:
             raise _error(ErrorCode.INVALID_INPUT, f"메모는 {NOTE_MAX}자 이하여야 합니다")
         with self._lock.hold(LOCK_TIMEOUT_S):
@@ -302,10 +340,10 @@ class RecipeLibraryStore:
             if base_rev is None:
                 # 색인에 없는 recipe.json(끊긴 등록)은 목록에 없던 것이라 새 레시피로 받아 이어 쓴다
                 if cur is not None and (recipe_id in self._builtins or recipe_id in self._index_ids()):
-                    raise _error(ErrorCode.INVALID_INPUT, f"라이브러리에 이미 있는 시험 레시피 ID입니다: {recipe_id}"
-                                 f"{'(숨긴 레시피)' if cur.hidden else ''}")
+                    raise _error(ErrorCode.INVALID_INPUT, f"라이브러리에 이미 있는 {sp.what} ID입니다: {recipe_id}"
+                                 f"{f'(숨긴 {sp.short})' if cur.hidden else ''}")
             elif cur is None:
-                raise _not_found(recipe_id)
+                raise self._not_found(recipe_id)
             if cur is not None and cur.kind != kind:
                 raise _error(ErrorCode.INVALID_INPUT,
                              f"시험 종류가 다릅니다: 라이브러리의 {recipe_id}는 {cur.kind}, 등록하려는 것은 {kind}")
@@ -315,11 +353,13 @@ class RecipeLibraryStore:
                              f"라이브러리의 {recipe_id} 최신 버전은 v{last}입니다(기준 v{base_rev})",
                              (("reason", "newer_version"), ("latest_rev", str(last)), ("base_rev", str(base_rev))))
             rev = last + 1
-            while self._files.exists(version_rel(recipe_id, rev)):      # 끊긴 등록이 남긴 파일: 덮지 않고 건너뛴다
+            while self._files.exists(sp.version_rel(recipe_id, rev)):      # 끊긴 등록이 남긴 파일: 덮지 않고 건너뛴다
                 rev += 1
+            for name, data in (blobs or {}).items():
+                self._put_blob(recipe_id, name, data)
             ref = self._files.write_json_atomic(
-                version_rel(recipe_id, rev), {"schema": SCHEMA, "recipe_id": recipe_id, "kind": kind, "rev": rev,
-                                              "body": body, "context": context}, kind="test_recipe_version")
+                sp.version_rel(recipe_id, rev), {"schema": SCHEMA, sp.id_key: recipe_id, "kind": kind, "rev": rev,
+                                                 "body": body, "context": context}, kind=f"{sp.file_kind}_version")
             added = LibraryVersion(rev, ref.sha256, self._clock.now_utc(), note, False)
             old = meta.versions if meta is not None and cur is not None else ()
             self._save(_Meta(recipe_id, kind, cur.base if cur is not None else "user", False, (*old, added)))
@@ -336,21 +376,35 @@ class RecipeLibraryStore:
 
     # -------------------------------------------------------------- 내부
 
+    def _damaged(self, recipe_id: str, why: str) -> MatfitError:
+        return _error(ErrorCode.INVALID_STATE, f"라이브러리의 {self._space.what} {recipe_id} 파일이 손상됐습니다: {why}")
+
+    def _not_found(self, recipe_id: object) -> MatfitError:
+        return _error(ErrorCode.NOT_FOUND, f"라이브러리에 없는 {self._space.what}입니다: {recipe_id}")
+
+    def _put_blob(self, recipe_id: str, name: str, data: bytes) -> None:
+        """원본 파일 쓰기(잠금 안). 같은 내용이 이미 있으면 그대로 두고, 깨진 것은 다시 쓴다."""
+        m, rel = _BLOB_RE.fullmatch(name), self._space.blob_rel(recipe_id, name)
+        if m is None or sha256_bytes(data) != m[1]:
+            raise _error(ErrorCode.INVALID_INPUT, internal_error(f"원본 파일 이름이 내용의 sha256과 다름: {name!r}"))
+        if not (self._files.exists(rel) and sha256_bytes(self._files.read_bytes(rel)) == m[1]):
+            self._files.write_bytes_atomic(rel, data, kind=f"{self._space.file_kind}_file")
+
     def _meta(self, recipe_id: str) -> _Meta | None:
         """`recipe.json`(없으면 None). 읽을 수 없거나 형식이 틀리면 INVALID_STATE."""
-        rel = meta_rel(recipe_id)
+        rel = self._space.meta_rel(recipe_id)
         try:
             if not self._files.exists(rel):
                 return None
-            meta = _Meta.from_json(json.loads(self._files.read_bytes(rel)), recipe_id)
+            meta = _Meta.from_json(json.loads(self._files.read_bytes(rel)), recipe_id, self._space)
         except OSError as e:
-            _log.warning("라이브러리의 시험 레시피 %s 읽기 실패: %s", recipe_id, e)
-            raise _damaged(recipe_id, f"{META_FILE} {safe_error_text(e)}") from e
+            _log.warning("라이브러리의 %s %s 읽기 실패: %s", self._space.what, recipe_id, e)
+            raise self._damaged(recipe_id, f"{self._space.meta_file} {safe_error_text(e)}") from e
         except (MatfitError, ValueError) as e:      # JSONDecodeError·UnicodeDecodeError는 ValueError
-            raise _damaged(recipe_id, f"{META_FILE} {e.message if isinstance(e, MatfitError) else e}") from e
+            raise self._damaged(recipe_id, f"{self._space.meta_file} {e.message if isinstance(e, MatfitError) else e}") from e
         b = self._builtins.get(recipe_id)
         if b is not None and meta.base == "builtin" and b.kind != meta.kind:
-            raise _damaged(recipe_id, f"{META_FILE} 종류 {meta.kind}가 기본 레시피({b.kind})와 다르다")
+            raise self._damaged(recipe_id, f"{self._space.meta_file} 종류 {meta.kind}가 기본 {self._space.short}({b.kind})와 다르다")
         return meta
 
     def _entry(self, recipe_id: str, meta: _Meta | None, listed: bool = False) -> LibraryEntry | None:
@@ -360,7 +414,7 @@ class RecipeLibraryStore:
             if b is not None:
                 return LibraryEntry(recipe_id, b.kind, "builtin", False, (b.version,))
             if listed:
-                raise _damaged(recipe_id, f"목록에 있는데 {META_FILE}이 없다")
+                raise self._damaged(recipe_id, f"목록에 있는데 {self._space.meta_file}이 없다")
             return None
         v1 = (b.version,) if b is not None and meta.base == "builtin" else ()
         if not v1 and not meta.versions:      # 프로그램에서 사라진 기본 레시피를 숨긴 기록만 남았다
@@ -369,22 +423,22 @@ class RecipeLibraryStore:
 
     def _load(self, recipe_id: str) -> tuple[_Meta | None, LibraryEntry]:
         """목록에 있는 항목과 그 `recipe.json`. 없으면 NOT_FOUND, 손상됐으면 INVALID_STATE."""
-        if not _is_recipe_id(recipe_id) or not (recipe_id in self._builtins or recipe_id in self._index_ids()):
-            raise _not_found(recipe_id)
+        if not self._space.is_id(recipe_id) or not (recipe_id in self._builtins or recipe_id in self._index_ids()):
+            raise self._not_found(recipe_id)
         meta = self._meta(recipe_id)
         e = self._entry(recipe_id, meta, listed=True)
         if e is None:
-            raise _not_found(recipe_id)
+            raise self._not_found(recipe_id)
         return meta, e
 
     def _save(self, meta: _Meta) -> None:
         """`recipe.json` → 색인(그 ID가 없거나 색인이 없거나 깨졌을 때만 다시 쓴다). 잠금 안에서만 부른다."""
-        self._files.write_json_atomic(meta_rel(meta.recipe_id), meta.as_json(), kind="test_recipe")
+        self._files.write_json_atomic(self._space.meta_rel(meta.recipe_id), meta.as_json(self._space), kind=self._space.file_kind)
         ids = self._read_index()
         if ids is None or meta.recipe_id not in ids:
             ids = self._scan_ids() if ids is None else ids
-            self._files.write_json_atomic(INDEX_FILE, {"schema": SCHEMA, "recipes": sorted({*ids, meta.recipe_id})},
-                                          kind="test_recipe_index")
+            self._files.write_json_atomic(self._space.index_file, {"schema": SCHEMA, self._space.list_key: sorted({*ids, meta.recipe_id})},
+                                          kind=f"{self._space.file_kind}_index")
 
     def _index_ids(self) -> set[str]:
         """목록에 있는 ID. 색인이 없거나 깨졌으면 폴더를 훑어 만든다 — 사용자 레시피가 목록에서 사라지거나, 다음 등록이
@@ -394,20 +448,20 @@ class RecipeLibraryStore:
 
     def _read_index(self) -> set[str] | None:
         """색인의 ID(형식이 맞는 것만). 파일이 없거나 깨졌으면 None."""
-        if not self._files.exists(INDEX_FILE):
+        if not self._files.exists(self._space.index_file):
             return None
         try:
-            data = json.loads(self._files.read_bytes(INDEX_FILE))
+            data = json.loads(self._files.read_bytes(self._space.index_file))
         except (MatfitError, OSError, ValueError):
             data = None
-        rows = data.get("recipes") if isinstance(data, Mapping) else None
-        return {r for r in rows if _is_recipe_id(r)} if isinstance(rows, list) else None
+        rows = data.get(self._space.list_key) if isinstance(data, Mapping) else None
+        return {r for r in rows if self._space.is_id(r)} if isinstance(rows, list) else None
 
     def _scan_ids(self) -> set[str]:
-        base = self.root / RECIPES_DIR if self.root is not None else None
+        base = self.root / self._space.folder if self.root is not None else None
         if base is None or not base.is_dir():
             return set()
-        return {d.name for d in base.iterdir() if _is_recipe_id(d.name) and (d / META_FILE).is_file()}
+        return {d.name for d in base.iterdir() if self._space.is_id(d.name) and (d / self._space.meta_file).is_file()}
 
 
 def _ga(n: int) -> str:
@@ -415,6 +469,6 @@ def _ga(n: int) -> str:
     return "가" if n % 10 in (2, 4, 5, 9) else "이"
 
 
-__all__ = ["RECIPES_DIR", "INDEX_FILE", "META_FILE", "LOCK_REL", "LOCK_TIMEOUT_S", "BUILTIN_REV", "Base",
-           "LibraryVersion", "LibraryEntry", "RecipeLibraryStore", "check_recipe_id", "meta_rel", "safe_error_text",
-           "version_rel"]
+__all__ = ["RECIPE_SPACE", "LibrarySpace", "RECIPES_DIR", "INDEX_FILE", "META_FILE", "LOCK_REL", "LOCK_TIMEOUT_S",
+           "BUILTIN_REV", "Base", "LibraryVersion", "LibraryEntry", "RecipeLibraryStore", "check_recipe_id", "meta_rel",
+           "safe_error_text", "version_rel"]

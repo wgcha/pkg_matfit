@@ -49,6 +49,8 @@ from ap_pkg_matfit.application.rig_recipes import RIG_LINK, RigRecipeService
 from ap_pkg_matfit.application.rig_library import FixtureLibrary, ProjectRigs, default_library_root
 from ap_pkg_matfit.application.run_reader import RunReader
 from ap_pkg_matfit.application.run_service import RunService
+from ap_pkg_matfit.application.specimen_library import SPECIMEN_SPACE, SpecimenLibraryService
+from ap_pkg_matfit.application.specimen_library_builtin import builtin_specimens
 from ap_pkg_matfit.application.tape_impact_recipes import TAPE_IMPACT_LINK, TapeImpactRecipeService
 from ap_pkg_matfit.application.tape_recipes import TAPE_LINK, TapeRecipeService
 from ap_pkg_matfit.application.tape_shear_recipes import TAPE_SHEAR_LINK, TapeShearRecipeService
@@ -174,6 +176,7 @@ class App:
     project_files: ProjectFiles | None = None   # 단계 20 A2: 프로젝트 파일 접근(에이전트 실행 출처 runs/<id>/agent.json 등)
     knowledge: KnowledgeService | None = None   # 단계 22 K1: 재료 계열 카탈로그·물리 타당성 판정
     recipe_library: RecipeLibraryService | None = None  # 단계 25: 시험 레시피 전역 라이브러리(같은 루트의 test_recipes/)
+    specimen_library: SpecimenLibraryService | None = None  # 단계 39: 시편 전역 라이브러리(같은 루트의 specimens/)
     version_guard: ProjectVersionGuard | None = None   # 버전 기록·백업·더 새 버전 프로젝트 저장 막기
     example_loads: ExampleLoadService | None = None    # 기능을 시험해 볼 예제 하중·예제 시험 데이터(가상 곡선)
     matnexus_cards: MatNexusImport | None = None       # 단계 31: MatNexus 서버에서 해석 카드를 받아 재료카드 라이브러리에 등록
@@ -275,6 +278,12 @@ def _recipe_library_store(files: LocalProjectFiles, label: str, clock: Clock) ->
     except MatfitError as e:
         _log.warning("기본 시험 레시피를 쓸 수 없다(등록한 레시피만 보인다): %s", e.message)
         return RecipeLibraryStore(files, lock, clock, ())
+
+
+def _specimen_library_store(files: LocalProjectFiles, label: str, clock: Clock) -> RecipeLibraryStore:
+    """시편 전역 라이브러리 저장소(단계 39). 만들 때 폴더를 읽거나 쓰지 않는다."""
+    return RecipeLibraryStore(files, OsProjectLock(files.root, label, SPECIMEN_SPACE.lock_rel), clock, builtin_specimens(),
+                              SPECIMEN_SPACE)
 
 
 def build_app(project_root: Path, profile: str | None = None, overrides: AppOverrides | None = None) -> App:
@@ -397,6 +406,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     studies = VirtualTestService(registry, projects.load, library, catalog, files, HtmlReportRenderer(files),
                                  clock, sleep, links=links, package_mesh=package_mesh_loader(files), slots=slots)
     packages = PackageImportService(files, rig_io, projects)
+    specimen_library = SpecimenLibraryService(_specimen_library_store(library_files, ov.lock_label, clock), projects, packages,
+                                              material_cards, links)
     lines = LocalLineAppender(root)
     matnexus_server = UrllibMatNexusTransport(), MatNexusAccountFile(default_account_path())
     return App(root, registry, projects, runs, worker, approval_service=approvals, publish_service=publisher,
@@ -409,7 +420,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                                     renderer=HtmlReportRenderer(files)),
                run_reader=reader, line_appender=lines, clock=clock,
                agent_journal=AgentJournal(files, lines, clock), project_lock=lock, project_files=files,
-               knowledge=knowledge, recipe_library=recipe_library, version_guard=version_guard, example_loads=examples,
+               knowledge=knowledge, recipe_library=recipe_library, specimen_library=specimen_library,
+               version_guard=version_guard, example_loads=examples,
                matnexus_cards=MatNexusImport(material_cards, *matnexus_server), matnexus_curves=MatNexusCurves(*matnexus_server),
                goal_advisor=goals, bend_strength=strength)
 
