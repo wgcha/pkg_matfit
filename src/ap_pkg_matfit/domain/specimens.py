@@ -6,6 +6,7 @@ from typing import Literal
 
 from .curves import CurveBand, CurveSeries, InstrumentQC
 from .hashing import OMIT_DEFAULT
+from .pkg_mesh import DEFAULT_PKG_MESH, PkgMesh
 
 # 3점굽힘 안착 조건. 굽힘선(지지·가압 롤러 축)이 PKG 폭(W) 방향과 평행(기본, span은 길이 방향)인지
 # 길이(L) 방향과 평행(span은 폭 방향)인지.
@@ -70,6 +71,8 @@ class CaseSpec:
     friction_static: float = field(default=0.0, metadata=_OMIT)
     friction_dynamic: float | None = field(default=None, metadata=_OMIT)
     friction_decay: float = field(default=0.0, metadata=_OMIT)
+    # 패키지 메쉬 크기(굽힘 3점·4점만): 시험 레시피 값의 사본. 계획의 메쉬 설정에 얹는다. 비면 저장·해시에서 빠진다
+    pkg_mesh: PkgMesh = field(default=DEFAULT_PKG_MESH, metadata=_OMIT)
 
 
 @dataclass(frozen=True, slots=True)

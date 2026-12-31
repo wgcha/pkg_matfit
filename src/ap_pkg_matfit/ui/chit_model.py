@@ -19,7 +19,9 @@ from ap_pkg_matfit.domain.chit_spec import (ChitMeshSpec, ChitSpec, ElasticSpec,
                                             RigRecipeDraft, SupportSpec, TipPart, TipSpec)
 from ap_pkg_matfit.domain.friction import normalize_friction
 from ap_pkg_matfit.domain.labels import DIRECT_NAME
+from ap_pkg_matfit.domain.pkg_mesh import PKG_MESH_LIMITS
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
+from ap_pkg_matfit.ui.pkg_mesh_note import mesh_note
 from ap_pkg_matfit.ui.view_models import quality_text
 
 RIG_LINK_KIND = "rig"      # 이 패널이 다루는 시험 레시피 연결 종류(TestKind.recipe_link)
@@ -253,7 +255,9 @@ GROUPS: tuple[tuple[str, str, tuple[Field, ...]], ...] = (
         _f("tip.offset_a_mm", "오프셋 a"), _f("tip.offset_b_mm", "오프셋 b"))),
     ("mesh", "메쉬 크기 [mm]", (
         _f("mesh.fixture_size_mm", "지그"), _f("mesh.pcb_size_mm", "PCB"), _f("mesh.pkg_size_mm", "패키지"),
-        _f("mesh.pkg_max_size_n_mm", "패키지 n 최대"), _f("mesh.tip_axial_size_mm", "팁 축 방향"),
+        _f("mesh.pkg_max_size_n_mm", "패키지 n 최대"), _f("mesh.min_elements_per_layer", "패키지 층당 최소", 0, True),
+        Field("mesh.max_aspect_ratio", "종횡비 한도", *PKG_MESH_LIMITS["max_aspect_ratio"], 1),   # 도구는 읽기만 하는 검사 기준
+        _f("mesh.tip_axial_size_mm", "팁 축 방향"),
         _f("mesh.tip_quadrant_divisions", "팁 사분면 분할", 0, True),
         _f("mesh.tip_radial_divisions", "팁 반경 분할", 0, True),
         _f("mesh.tip_cap_size_mm", "팁 곡면 요소 (0=끔)"), _f("mesh.tip_cap_angle_deg", "팁 곡면 각도 [°] (0=끔)", 2),
@@ -311,8 +315,9 @@ def to_values(draft: RigRecipeDraft) -> dict[str, Any]:
     v["tip.cap_radius_mm"] = float(c.tip.cap_radius_mm or 0.0)
     m = c.mesh
     for k in ("fixture_size_mm", "pcb_size_mm", "pkg_size_mm", "pkg_max_size_n_mm", "tip_axial_size_mm",
-              "tip_cap_size_mm", "tip_cap_angle_deg", "tip_front_size_mm"):
+              "tip_cap_size_mm", "tip_cap_angle_deg", "tip_front_size_mm", "max_aspect_ratio"):
         v[f"mesh.{k}"] = float(getattr(m, k))
+    v["mesh.min_elements_per_layer"] = int(m.min_elements_per_layer)
     v["mesh.tip_quadrant_divisions"] = int(m.tip_quadrant_divisions)
     v["mesh.tip_radial_divisions"] = int(m.tip_radial_divisions)
     co = c.contacts
@@ -320,6 +325,15 @@ def to_values(draft: RigRecipeDraft) -> dict[str, Any]:
     v["contacts.friction_dynamic"] = None if co.friction_dynamic is None else float(co.friction_dynamic)
     v["contacts.friction_decay"] = float(co.friction_decay)
     return v
+
+
+def pkg_mesh_text(values: Mapping[str, Any], packages: Sequence[Any]) -> tuple[str, bool]:
+    """폼 값 → (대상 PKG의 요소 수 어림·경고 글, 경고가 있는가). 굽힘강성 경고는 굽힘 하중일 때만."""
+    size, n, least = (values[f"mesh.{k}"] for k in ("pkg_size_mm", "pkg_max_size_n_mm", "min_elements_per_layer"))
+    first = ChitMeshSpec()
+    return mesh_note(packages, (size, size, n, least),
+                     (first.pkg_size_mm, first.pkg_size_mm, first.pkg_max_size_n_mm, first.min_elements_per_layer),
+                     float(values["mesh.max_aspect_ratio"]), bending=values.get("load_type") == "bending")
 
 
 def _close(a: Any, b: Any, decimals: int) -> bool:
@@ -377,7 +391,8 @@ def apply_values(draft: RigRecipeDraft, values: Mapping[str, Any]) -> RigRecipeD
     mesh = replace(c.mesh, **pk(c.mesh, "mesh", ("fixture_size_mm", "pcb_size_mm", "pkg_size_mm",
                                                 "pkg_max_size_n_mm", "tip_axial_size_mm",
                                                 "tip_quadrant_divisions", "tip_radial_divisions",
-                                                "tip_cap_size_mm", "tip_cap_angle_deg", "tip_front_size_mm")))
+                                                "tip_cap_size_mm", "tip_cap_angle_deg", "tip_front_size_mm",
+                                                "min_elements_per_layer", "max_aspect_ratio")))
     co = c.contacts
     fd = co.friction_dynamic
     if "contacts.friction_dynamic" in values:       # None = μs(비움)

@@ -25,6 +25,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.opening import OFFSET_RANGE_MM, OPENING_SIZES, SIZE_RANGE_MM
+from ap_pkg_matfit.domain.pkg_mesh import PKG_MESH_LABELS, PKG_MESH_LIMITS
 from ap_pkg_matfit.domain.recipe_library import ValueChange, diff_values
 from ap_pkg_matfit.domain.tape_static import ARM_ELEMENTS_RANGE
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -110,6 +111,7 @@ def _bend_rules() -> MethodRules:
     own = {"jig_profile_id": "기본 지그", "support_material": "받침 재질", "punch_material": "압자 재질", **_FRICTION}
     labels = {"note": "메모", "mesh_id": "메쉬 설정", **own,
               **{f"jig_overrides.{k}": f"{v}(비우면 기본 지그 값)" for k, v in jig.items()},
+              **{f"pkg_mesh.{k}": f"패키지 메쉬 {v}(비우면 메쉬 설정 값)" for k, v in PKG_MESH_LABELS.items()},
               "conditions.*.orientation": "조건 {} 방향", "conditions.*.bend_line": "조건 {} 굽힘선",
               "conditions.*.span_offset_mm": "조건 {} 스팬 이동",
               **{f"conditions.*.{k}": f"조건 {{}} {v.partition('(')[0]}(비우면 시험 레시피 값)" for k, v in own.items()},
@@ -117,7 +119,9 @@ def _bend_rules() -> MethodRules:
     follow = "이 조건은 시험 레시피 값을 따릅니다. 모든 조건에 쓰는 {}을(를) 고치세요"
     return MethodRules(
         BEND_LINK.kind, bend_method_path, labels, _COMMON_LOCKED,
-        limits={"jig_overrides.*": JIG_LIMITS, "conditions.*.jig_overrides.*": JIG_LIMITS,
+        read_only={"pkg_mesh.max_aspect_ratio": _CRITERIA},
+        limits={**{f"pkg_mesh.{k}": v for k, v in PKG_MESH_LIMITS.items() if k != "max_aspect_ratio"},
+                "jig_overrides.*": JIG_LIMITS, "conditions.*.jig_overrides.*": JIG_LIMITS,
                 "conditions.*.span_offset_mm": SPAN_OFFSET_LIMITS, **FRICTION_LIMITS,
                 **{f"conditions.*.{k}": v for k, v in FRICTION_LIMITS.items()}},
         if_set={f"conditions.*.{k}": follow.format(k) for k in (*own, "jig_overrides")},
@@ -187,7 +191,8 @@ def _rig_limits() -> dict[str, tuple[float, float]]:
     out |= {f"chit.mesh.{k}": mesh for k in ("fixture_size_mm", "pcb_size_mm", "pkg_size_mm", "tip_axial_size_mm",
                                              "tip_cap_size_mm", "tip_front_size_mm")}
     out |= {"chit.mesh.pkg_max_size_n_mm": (0.0, 10.0), "chit.mesh.tip_cap_angle_deg": _TIP_ANGLE_LIMITS,
-            "chit.mesh.tip_quadrant_divisions": _TIP_DIVISION_LIMITS, "chit.mesh.tip_radial_divisions": _TIP_DIVISION_LIMITS}
+            "chit.mesh.tip_quadrant_divisions": _TIP_DIVISION_LIMITS, "chit.mesh.tip_radial_divisions": _TIP_DIVISION_LIMITS,
+            "chit.mesh.min_elements_per_layer": PKG_MESH_LIMITS["min_elements_per_layer"]}
     return out | {"chit.contacts.friction": FRICTION_LIMITS["friction_static"],
                   **{f"chit.contacts.{k}": FRICTION_LIMITS[k] for k in ("friction_dynamic", "friction_decay")}}
 

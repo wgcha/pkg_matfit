@@ -16,6 +16,7 @@ from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.labels import MESH_CHECK_KO, label
 from ap_pkg_matfit.domain.materials import MaterialState
 from ap_pkg_matfit.domain.mesh import MeshResult, MeshSpec, mesh_hexa
+from ap_pkg_matfit.domain.pkg_mesh import resolve_mesh
 from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult
 from ap_pkg_matfit.domain.rig import RigMesh
@@ -109,12 +110,13 @@ class ModelBuilder:
         link = link_for(case)
         if link is not None and link.builds_model:
             return link.build_model(self, case, setup, profile)
+        spec = resolve_mesh(self._spec, case.pkg_mesh)          # 시험 레시피에서 고친 패키지 메쉬 크기
         key = content_hash({"setup": dataclasses.replace(setup, case_id=""),
-                            "package": self._package, "mesh_spec": self._spec})
+                            "package": self._package, "mesh_spec": spec})
 
         def make() -> tuple[Geometry, MeshResult, str]:
             geo = build_geometry(self._package, setup)
-            mesh = mesh_hexa(geo, self._spec)
+            mesh = mesh_hexa(geo, spec)
             if not mesh.ok:
                 raise mesh_invalid(mesh)
             return geo, mesh, content_hash({"key": key, "mesh": _cached_mesh_fingerprint(mesh)})

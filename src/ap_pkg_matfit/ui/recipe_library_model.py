@@ -20,6 +20,7 @@ from ap_pkg_matfit.application.dupont_layout import NORMAL, SHEAR, DupontLayout
 from ap_pkg_matfit.application.tape_recipes import TapeMethod
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.labels import DIRECT_CONTACT_KO
+from ap_pkg_matfit.domain.pkg_mesh import PKG_MESH_LABELS
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import chit_model
 from ap_pkg_matfit.ui.view_models import describe_error
@@ -226,6 +227,8 @@ def _bend_labels() -> dict[str, ValueLabel]:
            "support_material": ValueLabel("받침 재질", choices=JIG_MATERIALS),
            "punch_material": ValueLabel("압자 재질", choices=JIG_MATERIALS)}
     out |= {f"jig_overrides.{k}": ValueLabel(lab, none="기본 지그 값") for k, lab in jig.items()}
+    out |= {f"pkg_mesh.{k}": ValueLabel(f"패키지 메쉬 {lab}" + (" [mm]" if k.endswith("_mm") else ""), none="메쉬 설정 값")
+            for k, lab in PKG_MESH_LABELS.items()}
     out |= {f"friction_{k}": ValueLabel(lab, none=none) for k, lab, none in _FRICTION}
     out |= {"conditions.*.orientation": ValueLabel("조건 {} 방향", choices=_SIDES, none="조건 없음"),
             "conditions.*.bend_line": ValueLabel("조건 {} 굽힘선", choices=_LINES, none="조건 없음"),
