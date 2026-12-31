@@ -577,9 +577,9 @@ def test_deck_tied_after_jig_contacts_and_mapping_unchanged(tmp_path, test):
     d0, t0 = _deck(tmp_path, _sim_case(flat, s), "flat")
     d1, t1 = _deck(tmp_path, _sim_case(pkg3(), s), "blocks")
     lines = t1.splitlines()
-    auto = [i for i, ln in enumerate(lines) if ln == "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE"]
+    auto = [i for i, ln in enumerate(lines) if ln == "*CONTACT_AUTOMATIC_ONE_WAY_SURFACE_TO_SURFACE"]
     tied = [i for i, ln in enumerate(lines) if ln == "*CONTACT_TIED_SURFACE_TO_SURFACE"]
-    assert len(auto) == t0.count("*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE") and len(tied) == 3
+    assert len(auto) == t0.count("*CONTACT_AUTOMATIC_ONE_WAY_SURFACE_TO_SURFACE") and len(tied) == 3
     assert max(auto) < min(tied)
     # 지그 접촉 순번(주석)·카드가 같은 순서
     assert [lines[i + 1] for i in auto] == [ln for ln in t0.splitlines() if ln.startswith("$# contact ")]

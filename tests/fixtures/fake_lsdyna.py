@@ -29,7 +29,7 @@ def _deck(main: Path) -> dict:
     for ln in data:
         if ln.startswith("*"):
             kw = ln.strip()
-            if kw == "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE":
+            if kw in ("*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE", "*CONTACT_AUTOMATIC_ONE_WAY_SURFACE_TO_SURFACE"):
                 contacts += 1
             continue
         if ln.startswith("$"):

@@ -25,7 +25,9 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues, normalize_friction
 from ap_pkg_matfit.domain.geometry import package_test_issue, setup_warnings, validate_setup
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash
-from ap_pkg_matfit.domain.pkg_mesh import DEFAULT_PKG_MESH, PkgMesh, own_values, pkg_mesh_issues, resolve_mesh
+from ap_pkg_matfit.domain.pkg_mesh import (
+    DEFAULT_PKG_ELEMENT, DEFAULT_PKG_MESH, PkgElement, PkgMesh, own_values, pkg_mesh_issues, resolve_mesh,
+)
 from ap_pkg_matfit.domain.pkg_mesh_estimate import check_bend_size
 from ap_pkg_matfit.domain.specimens import BendLine, CaseSpec, JigMaterial
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -128,6 +130,8 @@ class BendMethod:
     friction_decay: float = field(default=0.0, metadata=_OMIT)
     # 패키지 메쉬 크기: 메쉬 설정(mesh_id)에서 바꾼 칸만. 모든 조건에 같이 쓴다(계약 pkg-mesh-size)
     pkg_mesh: PkgMesh = field(default=DEFAULT_PKG_MESH, metadata=_OMIT)
+    # 패키지 요소 계산 방식(ELFORM·아워글래스 제어). 시험 설정에 들어가 바꾸면 재확정 대상이 된다(계약 bend-deck-elements)
+    pkg_element: PkgElement = field(default=DEFAULT_PKG_ELEMENT, metadata=_OMIT)
     note: str = field(default="", metadata=_OMIT)
     # 시험 레시피 라이브러리 버전 참조 `<recipe_id>@<rev>:<sha 앞 12자>`(단계 25). 확정 해시·조합 상태에 들어가지 않는다
     library_ref: str = field(default="", metadata=_OMIT)
@@ -264,7 +268,7 @@ def _own_friction(cond: BendMethodCondition) -> bool:
 
 
 def case_from_condition(method: BendMethod, key: str, base: CaseSpec) -> CaseSpec:
-    """방법 조건의 사본 칸(시험·지그 프로필·덮어쓰기·방향·굽힘선·스팬 이동·지그 재질·마찰·패키지 메쉬 크기)과 condition_id를 쓴 케이스.
+    """방법 조건의 사본 칸(시험·지그 프로필·덮어쓰기·방향·굽힘선·스팬 이동·지그 재질·마찰·패키지 메쉬 크기·요소 계산 방식)과 condition_id를 쓴 케이스.
     나머지(케이스 ID·시편·데이터·역할·하중·연결·종료 시간)는 base 그대로. 덮어쓰기는 키 정렬·float, 스팬 이동 -0.0 → 0.0."""
     cond = method_condition(method, key)
     overrides = cond.jig_overrides if cond.jig_overrides is not None else method.jig_overrides
@@ -275,7 +279,7 @@ def case_from_condition(method: BendMethod, key: str, base: CaseSpec) -> CaseSpe
         bend_line=cond.bend_line, span_offset_mm=float(cond.span_offset_mm) + 0.0,
         support_material=cond.support_material or method.support_material,
         punch_material=cond.punch_material or method.punch_material,
-        friction_static=fs, friction_dynamic=fd, friction_decay=dc, pkg_mesh=method.pkg_mesh,
+        friction_static=fs, friction_dynamic=fd, friction_decay=dc, pkg_mesh=method.pkg_mesh, pkg_element=method.pkg_element,
         condition_id=f"{method.method_id}{CONDITION_SEP}{cond.key}")
 
 
@@ -308,7 +312,7 @@ def mismatch(registry: Registry, recipe: BendRecipe, case: CaseSpec, package: "P
     except MatfitError as e:
         return e.message
     if not same:
-        return "지그·위치 조건이 확정 때와 다르다"
+        return "요소 계산 방식이나 지그·위치 조건이 확정 때와 다르다"
     return None
 
 

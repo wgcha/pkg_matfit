@@ -112,6 +112,7 @@ def _bend_rules() -> MethodRules:
     labels = {"note": "메모", "mesh_id": "메쉬 설정", **own,
               **{f"jig_overrides.{k}": f"{v}(비우면 기본 지그 값)" for k, v in jig.items()},
               **{f"pkg_mesh.{k}": f"패키지 메쉬 {v}(비우면 메쉬 설정 값)" for k, v in PKG_MESH_LABELS.items()},
+              "pkg_element": "요소 계산 방식",
               "conditions.*.orientation": "조건 {} 방향", "conditions.*.bend_line": "조건 {} 굽힘선",
               "conditions.*.span_offset_mm": "조건 {} 스팬 이동",
               **{f"conditions.*.{k}": f"조건 {{}} {v.partition('(')[0]}(비우면 시험 레시피 값)" for k, v in own.items()},
