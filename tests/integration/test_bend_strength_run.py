@@ -19,6 +19,7 @@ from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.first_failure import first_failure
 from ap_pkg_matfit.domain.materials import ParameterSet
+from tests.fixtures.broken_bend import broken_project
 from tests.fixtures.make_project import ProjectFixture, make_project, submit_and_run
 from tests.fixtures.strength_project import BREAKS, ramp, strength_project
 
@@ -223,6 +224,21 @@ def test_report_marks_where_the_comparison_stopped(finished):
     assert until and until == pytest.approx([first_failure(app.project_service.observation(FRONT).target).x] * len(until))
     page = (fx.root / "runs" / run / "publish" / "report.html").read_text(encoding="utf-8")
     assert page.count("여기까지 맞춤</text>") == 2
+
+
+def test_a_repicked_run_has_strength_too(tmp_path):
+    """'파손까지'로 끝난 실행에서 다시 고르면(새 해석 없음) 새 실행에 강도와 겹쳐 보기가 나온다. 이전 실행에는 없다."""
+    fx = broken_project(tmp_path)
+    app = fx.app()
+    parent = submit_and_run(app, fx.recipe_path)
+    assert app.bend_strength.read(parent) == ()
+    child = app.run_service.repick_run(parent, STAGE)
+    assert app.worker.run_once() == child
+    (case,) = _cases(app, child).values()
+    best = dict(json.loads(_result(fx, child, "stage_result.json").read_text("utf-8"))["best_parameters"]["values"])
+    assert case.layers[0].stresses == pytest.approx([_by_hand(ld.force_n, 1.3e5, best["emc.static_e"])[0] for ld in case.loads])
+    page, rows = _publish(app, fx, child)
+    assert len(rows) == 3 and page.count("여기까지 맞춤</text>") == 1 and "해석(최적 후보)" in page
 
 
 # ---------------------------------------------------------------- 앞 단계의 확정값
