@@ -33,6 +33,7 @@ from .mesh import (
     _check_tied,
     _overlaps as _face_overlaps,
     aspect_ratios,
+    molded_close_edges,
     scaled_jacobians,
 )
 from .overmold import Solid, coincident_nodes, molded_mesh
@@ -62,7 +63,7 @@ MID_FIXTURE_OFFSET = 100           # 고정구·PCB·팁 MID = mid + 100 + k
 SET_PACKAGE_BOTTOM, SET_TIP_FRONT, SET_TIP_HISTORY, SET_PCB_BOTTOM = 0, 1, 2, 3
 SET_PART_LIST_OFFSET = 100         # Q4: 생성 *SET_PART_LIST는 set + 100부터
 N_FIXED_CONTACTS = 4               # Q4: k0..k3, 비접합 층 경계마다 1개 더
-# 다단 블록 TIED 세그먼트 세트(단계 16 PR B): 블록 k(≥1) slave = set + 10 + 2(k − 1), master = +1 (k ≤ 3 → +10..+15)
+# 다단 블록 TIED 세그먼트 세트(단계 16 PR B): 블록 k(≥1) slave = set + 10 + 2(k − 1), master = +1 (k ≤ 4 → +10..+17)
 SET_BLOCK_TIED_OFFSET = 10
 CHIT_INPLANE_HINT = "블록 엣지와 팁 축 선이 가까워 얇은 요소 — 타점 또는 블록 dx·dy 조정"
 
@@ -218,6 +219,11 @@ def _solid(b: ChitBlock, rng: range) -> Solid:
     up = b.layer_n[-1] > b.layer_n[0]
     return Solid(b.a0, b.a1, b.b0, b.b1, tuple(b.layer_n if up else reversed(b.layer_n)),
                  tuple(rng if up else reversed(rng)))
+
+
+def _close_edges(asm: ChitAssembly, spec: ChitMeshSpec, max_aspect: float) -> str:
+    rows = [(b.name, b.index, b.mold, _solid(b, rng)) for b, rng in zip(asm.blocks, _layer_groups(asm))]
+    return molded_close_edges(rows, (spec.pkg_size_mm, spec.pkg_size_mm), max_aspect, ("a", "b"))
 
 
 def _bodies(asm: ChitAssembly) -> list[int]:
@@ -681,8 +687,9 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
     out.append(_res("scaled_jacobian", n_bad == 0 and bool(np.all(sj > 0)), min_sj,
                     f">= {spec.min_scaled_jacobian}", f"bad_elements={n_bad}"))
     max_ar = float(ar.max()) if len(ar) else math.nan
-    out.append(_res("aspect_ratio", math.isfinite(max_ar) and max_ar <= spec.max_aspect_ratio * (1 + _AR_REL_TOL),
-                    max_ar, f"<= {spec.max_aspect_ratio}"))
+    ar_ok = math.isfinite(max_ar) and max_ar <= spec.max_aspect_ratio * (1 + _AR_REL_TOL)
+    out.append(_res("aspect_ratio", ar_ok, max_ar, f"<= {spec.max_aspect_ratio}",
+                    "" if ar_ok else _close_edges(asm, spec, spec.max_aspect_ratio)))
 
     # ID 범위: 한도 안, rig ID와 겹치지 않음
     plan, counts = c.plan, c.counts
@@ -862,7 +869,7 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
         sets = {s.name: s for s in abn.segment_sets}
         out.append(_check_tied(abn, None, idx, sets, blocks=_block_geoms(asm, c.plan.part + l0), rear=False))
         out.append(_check_inplane(abn, None, None, idx, targets=(spec.pkg_size_mm, spec.pkg_size_mm),
-                                  hint=CHIT_INPLANE_HINT))
+                                  hint=_close_edges(asm, spec, math.inf) or CHIT_INPLANE_HINT))
     return tuple(out)
 
 

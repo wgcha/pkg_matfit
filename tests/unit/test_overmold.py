@@ -12,6 +12,7 @@ from test_chit_blocks_deck import _contacts, _set_ids
 from test_pkg_blocks import SPEC, _deck, _section_ei, _sim_case, setup
 
 from ap_pkg_matfit.application._codec import decode
+from ap_pkg_matfit.domain.chit_diagnose import diagnose
 from ap_pkg_matfit.domain.chit_geometry import contact_block
 from ap_pkg_matfit.domain.chit_spec import package_geometry_hash
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -28,7 +29,7 @@ from ap_pkg_matfit.domain.geometry import (
 from ap_pkg_matfit.domain.hashing import canonical_json
 from ap_pkg_matfit.domain.knowledge.stack import center_stack, stack_roles
 from ap_pkg_matfit.domain.mesh import MeshSpec, mesh_hexa
-from ap_pkg_matfit.domain.overmold import Solid, coincident_nodes, molded_mesh, thickness_lines
+from ap_pkg_matfit.domain.overmold import Solid, close_edges, coincident_nodes, molded_mesh, thickness_lines
 from ap_pkg_matfit.infrastructure.solvers.lsdyna import chit_deck
 
 FINE = MeshSpec(target_size_x_mm=0.5, target_size_y_mm=0.5, max_size_z_mm=0.1)     # 얇은 접착층의 종횡비 한도 안
@@ -65,7 +66,25 @@ def two_dies() -> PackageSpec:
                 Block("right", 4.0, 5.0, 0, 3.0)))
 
 
-ALL = {"om": om, "full": full, "exposed": lambda: om(DIE), "multi": multi, "two_dies": two_dies}
+def on_balls(stacked: bool, h2: float = 0.25) -> PackageSpec:
+    """블록 5개: 솔더 볼층 위 기판, 그 위 다이 둘(쌓음 또는 앞뒤로 나란히)을 감싸는 몰딩."""
+    second = Block("d2", 4.0, 5.0, 2, 0.5, -0.25) if stacked else Block("d2", 5.0, 4.0, 1, 0.0, 3.0)
+    first = Block("d1", 6.0, 6.0, 1, 0.5) if stacked else Block("d1", 5.0, 4.0, 1, 0.0, -3.0)
+    return PackageSpec("pkg_pop", 14.0, 14.0, (
+        Layer("ball", 0.2, "emc"), Layer("sub", 0.2, "die", block=1), Layer("d1", 0.15, "die", block=2),
+        Layer("d2", 0.1 if stacked else h2, "die", block=3), Layer("mold", 0.45, "emc", block=4)),
+        blocks=(Block("ball", 14.0, 14.0), Block("sub", 14.0, 14.0, 0), first, second,
+                Block("mold", 14.0, 14.0, 1, overmold=True)))
+
+
+ALL = {"om": om, "full": full, "exposed": lambda: om(DIE), "multi": multi, "two_dies": two_dies,
+       "balls_stack": lambda: on_balls(True), "balls_side": lambda: on_balls(False)}
+
+
+def tied_names(pkg: PackageSpec) -> list[str]:
+    """TIED 세트 이름: 몰딩 안 블록에는 없다."""
+    inside = mold_indices(pkg)
+    return [f"tied_{b.name}_{s}" for k, b in enumerate(pkg.blocks) if k and inside[k] < 0 for s in ("slave", "master")]
 
 
 def swap(pkg: PackageSpec, k: int, **changes) -> PackageSpec:
@@ -111,6 +130,7 @@ def test_mold_indices_follow_plane_and_stack():
     assert mold_indices(om()) == (-1, 2, -1)
     assert mold_indices(multi()) == (-1, 3, 3, -1)              # 다이 위에 쌓은 다이도 몰딩 안
     assert mold_indices(two_dies()) == (-1, -1, 1, 1)
+    assert mold_indices(on_balls(True)) == mold_indices(on_balls(False)) == (-1, -1, 4, 4, -1)     # 볼층·기판은 밖
     beside = PackageSpec("p", 14.0, 14.0, (*om().layers, Layer("chip", 0.1, "die", block=3)),
                          blocks=(*swap(om(), 2, length_mm=8.0).blocks, Block("chip", 1.0, 1.0, 0, 6.0)))
     assert validate_package(beside) == ()
@@ -262,10 +282,10 @@ def test_bending_mesh_volumes_checks_and_tied(name, ori):
     assert m.ok, [c for c in m.checks if not c.passed]
     assert _part_volumes(m) == pytest.approx(_want_volumes(pkg), rel=1e-9)
     mold = next(b for b in pkg.blocks if b.overmold)
-    tied = [s for s in m.segment_sets if s.name.startswith("tied_")]
-    assert [s.name for s in tied] == [f"tied_{mold.name}_slave", f"tied_{mold.name}_master"]      # 다이 TIED는 없다
+    tied = {s.name: s for s in m.segment_sets if s.name.startswith("tied_")}
+    assert list(tied) == tied_names(pkg)                         # 다이 TIED는 없다
     row = {int(n): i for i, n in enumerate(m.node_ids.tolist())}
-    p = m.nodes[np.vectorize(row.get)(tied[0].segments)]
+    p = m.nodes[np.vectorize(row.get)(tied[f"tied_{mold.name}_slave"].segments)]
     area = np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 3] - p[:, 0]), axis=1).sum()
     assert area == pytest.approx(mold.length_mm * mold.width_mm)      # 묶음 밑면 전체(다이 자리 포함)
 
@@ -318,6 +338,57 @@ def test_bending_deck_has_one_tied_card(tmp_path):
     assert all(len(ln) <= 80 for ln in text.splitlines())
 
 
+def test_deck_of_five_blocks_ties_substrate_and_mold_only(tmp_path):
+    _d, text = _deck(tmp_path, _sim_case(on_balls(True), setup()), "balls")
+    assert text.count("*CONTACT_TIED_SURFACE_TO_SURFACE") == 2
+    assert [n for n in ("sub", "d1", "d2", "mold") if f"$# tied {n}" in text] == ["sub", "mold"]
+
+
+# ---------------------------------------------------------------- §4 엣지·층 경계가 아주 가까운 두 블록
+
+def _failed(mesh) -> dict[str, str]:
+    return {c.name: c.detail for c in mesh.checks if not c.passed}
+
+
+def test_dies_with_almost_equal_heights_say_what_to_fix():
+    p = on_balls(False, h2=0.16)                                 # 0.15와 0.16: 0.01 mm 요소 줄
+    bend = _failed(mesh_hexa(build_geometry(p, setup()), SPEC))
+    assert list(bend) == ["aspect_ratio"]
+    assert "블록 d1 · d2의 두께 방향 층 경계가 0.01 mm만 달라" in bend["aspect_ratio"]
+    size = float(bend["aspect_ratio"].split("평면 크기를 ")[1].split(" mm")[0])
+    fine = dataclasses.replace(SPEC, target_size_x_mm=size, target_size_y_mm=size)      # 안내한 크기로 줄이면 통과한다
+    assert mesh_hexa(build_geometry(p, setup()), fine).ok
+    mesh, _plan, asm, spec = mesh_for(p, "bending", "front")
+    assert list(_failed(mesh)) == ["aspect_ratio"] and "d1 · d2" in _failed(mesh)["aspect_ratio"]
+    issue = next(i for i in diagnose(mesh.checks, asm, mesh, (), None, "bending", 1e-4, spec.mesh.min_scaled_jacobian,
+                                     spec.mesh.max_aspect_ratio) if i.check == "aspect_ratio")
+    assert "블록 d1 · d2의 두께 방향 층 경계가 0.01 mm만 달라" in issue.guide
+
+
+def test_dies_with_almost_aligned_edges_say_what_to_fix():
+    p = swap(two_dies(), 3, width_mm=4.98)                       # 폭 5와 4.98: y 엣지 0.01 mm 차이
+    bend = _failed(mesh_hexa(build_geometry(p, setup()), SPEC))
+    assert "블록 left · right의 y 방향 엣지가 0.01 mm만 달라" in bend["min_inplane_size"] \
+        or "블록 right · left의 y 방향 엣지가 0.01 mm만 달라" in bend["min_inplane_size"]
+    mesh, _plan, asm, spec = mesh_for(p, "bending", "front")
+    assert "b 방향 엣지가 0.01 mm만 달라" in _failed(mesh)["min_inplane_size"]
+    issue = next(i for i in diagnose(mesh.checks, asm, mesh, (), None, "bending", 1e-4, spec.mesh.min_scaled_jacobian,
+                                     spec.mesh.max_aspect_ratio) if i.check == "min_inplane_size")
+    assert "b 방향 엣지가 0.01 mm만 달라" in issue.guide and "팁 축" not in issue.guide
+
+
+def test_close_edges_ignore_thin_layers_and_equal_marks():
+    a = ("a", Solid(0, 4, 0, 4, (0.0, 0.01, 0.2), (1, 2)))       # 0.01 mm는 a의 층(다이 접착 필름) 두께다
+    b = ("b", Solid(5, 9, 0, 4, (0.0, 0.2), (3,)))
+    lim = (0.05, 0.05, 0.025)
+    assert close_edges([a, b], lim, ("x", "y"), 20.0) == ""
+    near = ("c", Solid(5, 9, 0, 4, (0.0, 0.215), (3,)))
+    assert close_edges([a, near], lim, ("x", "y"), 20.0).startswith("블록 a · c의 두께 방향 층 경계가 0.015 mm만 달라")
+    assert "0.3 mm 이하" in close_edges([a, near], lim, ("x", "y"), 20.0)
+    odd = ("c", Solid(5, 9, 0, 4, (0.0, 0.21273), (3,)))        # 0.01273 × 20 = 0.2546: 올리지 않고 내린다
+    assert "0.254 mm 이하" in close_edges([a, odd], lim, ("x", "y"), 20.0)
+
+
 # ---------------------------------------------------------------- §3·§4 소형충격
 
 @pytest.mark.parametrize("load, side", COMBOS)
@@ -328,9 +399,9 @@ def test_chit_mesh_checks_and_volumes(name, load, side):
     assert mesh.ok, [c for c in mesh.checks if not c.passed]
     assert _part_volumes(mesh) == pytest.approx(_want_volumes(pkg), rel=1e-6)
     assert tuple(b.mold for b in asm.blocks) == mold_indices(pkg)
-    mold = next(b.name for b in pkg.blocks if b.overmold)
-    assert [s.name for s in mesh.segment_sets if s.name.startswith("tied_")] == \
-        [f"tied_{mold}_slave", f"tied_{mold}_master"]
+    assert [s.name for s in mesh.segment_sets if s.name.startswith("tied_")] == tied_names(pkg)
+    ids = [s.set_id for s in mesh.segment_sets]
+    assert len(ids) == len(set(ids))
 
 
 def test_chit_contact_block_is_exposed_die():
@@ -366,6 +437,11 @@ def test_mock_bending_ei_counts_die_volume_once():
     got = _bending_ei(_deck_payload(_sim_case(full(), setup())))
     # 가압선 단면: 기판 14 폭, 다이 5 폭, 몰딩은 다이 옆 9 폭 + 다이 위 14 폭
     want = _section_ei([(e_die, 14.0, 0.0, 0.2), (e_die, 5.0, 0.2, 0.4), (e_emc, 9.0, 0.2, 0.4), (e_emc, 14.0, 0.4, 0.65)])
+    assert got == pytest.approx(want, rel=1e-9)
+    # 볼층 위 기판, 가압선이 지나는 다이 둘(앞뒤로 나란히, 높이 다름)
+    got = _bending_ei(_deck_payload(_sim_case(on_balls(False), setup())))
+    want = _section_ei([(e_emc, 14.0, 0.0, 0.2), (e_die, 14.0, 0.2, 0.4), (e_die, 4.0, 0.4, 0.55), (e_die, 4.0, 0.4, 0.65),
+                        (e_emc, 6.0, 0.4, 0.55), (e_emc, 10.0, 0.55, 0.65), (e_emc, 14.0, 0.65, 0.85)])
     assert got == pytest.approx(want, rel=1e-9)
     # 다이와 몰딩이 같은 재료면 한 덩어리 적층과 같다
     same = dataclasses.replace(full(), layers=(full().layers[0], dataclasses.replace(full().layers[1], material="emc"),

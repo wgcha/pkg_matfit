@@ -202,7 +202,7 @@ class ModelPage(QWidget):
         self._has = {side: False for side in SIDES}    # 저장된 PKG·테이프 시편·압축 시편이 있는가(프로젝트가 없어도 쪽마다 칸)
         self._no_project = NO_PROJECT          # 프로젝트를 아직 한 번도 읽지 못한 까닭(읽었으면 "")
         self.package_editor = PackageEditor()
-        self.pkg_preview = PkgPreview()        # 파라미터 적층(블록 수 1~4)에서 보이는 오른쪽 미리보기·배치 검사
+        self.pkg_preview = PkgPreview()        # 파라미터 적층(블록 수 1~5)에서 보이는 오른쪽 미리보기·배치 검사
         self.pkg_preview.setVisible(False)
         self._pkg_dirty = False                # PKG 칸 편집이 아직 [PKG 저장]되지 않음
         self._read_changed = False             # 미저장이 사람 편집이 아니라 읽을 때 바뀐 것이다(`PackageEditor.load_changed`)
