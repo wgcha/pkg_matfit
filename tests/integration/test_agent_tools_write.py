@@ -29,6 +29,7 @@ from ap_pkg_matfit.domain.specimens import CaseSpec
 from tests.fixtures.agent_host import make_host
 from tests.fixtures.combo_project import make_combo_project
 from tests.fixtures.make_project import make_project
+from tests.fixtures.toe_table import toe_csv
 
 
 REG = build_toolset()
@@ -468,6 +469,22 @@ def test_data_preview_import_summary_scatter(world, tmp_path):
     few = _err(ctx, "scatter_make_cases", {"case_id": "bend_new", "quantiles": [0.25], "exclude": ["r01", "r02"],
                                            "expected_manifest_hash": h3})
     assert few["code"] == "INVALID_INPUT" and _hash(app) == h3
+
+
+def test_data_toe_is_reported_and_removed_only_when_asked(world):
+    """굽힘 데이터의 처음 휜 구간: 미리보기가 찾은 폭을 알리고, `remove_toe`를 준 등록만 없앤다."""
+    hf, fx, app = world
+    ctx = hf.ctx(app, Mode.ASSIST)
+    src = toe_csv(fx.root / "toe.csv")
+    assert _ok(ctx, "data_preview_table", {"path": str(src)})["toe"] is None        # 케이스를 모르면 시험도 모른다
+    toe = _ok(ctx, "data_preview_table", {"path": str(src), "case_id": "bend_a_front"})["toe"]
+    assert toe["status"] == "found" and toe["shift_mm"] == pytest.approx(0.06, abs=0.003) and 0.08 < toe["line_from_mm"] < 0.16
+    trims = []
+    for cid, extra in (("bend_new", {}), ("bend_new2", {"remove_toe": True})):
+        _add_case(app, cid)
+        trims += _ok(ctx, "data_import", {"case_id": cid, "paths": [str(src)], "expected_manifest_hash": _hash(app), **extra})["trims"]
+    assert "toe" not in trims[0] and (trims[1]["toe"], trims[1]["toe_mm"]) == ("found", toe["shift_mm"])
+    assert app.project_service.toe_shifts("bend_new") == () and len(app.project_service.toe_shifts("bend_new2")) == 1
 
 
 def test_scatter_failure_restores_project(world, monkeypatch):

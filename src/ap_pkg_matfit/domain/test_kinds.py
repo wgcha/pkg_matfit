@@ -71,6 +71,7 @@ class TestKind:
     rate_by_stage: bool = False                       # 앞 단계 확정값이 없는 피팅 단계는 "static"으로 푼다(stage_rate)
     impact_record: bool = False                       # 데이터를 등록할 때 충격 기록으로 정리하고 검사한다(`domain/impact_record`), 점은 줄이지 않는다
     lowpass_hz: float = 0.0                           # 목적함수가 데이터를 거르는 주파수(0 = 거르지 않음). 충격 기록을 검사할 때 쓴다
+    toe: bool = False                                 # 데이터를 등록할 때 처음 휜 구간을 찾아 없앨 수 있다(`domain/toe`)
     unseen_keys: tuple[str, ...] = ()                 # 이 시험의 곡선에 나타나지 않아 찾을 수 없는 재료 값(후보로 고르면 컴파일 오류)
     unseen_reason: str = ""                           # 그 까닭과 고치는 방법(사용자 글)
     rate_params: tuple[str, ...] = ()                 # rate_by_stage: 속도에 따른 변화를 적는 재료 값. 한 속도 카드는 이 값을 쓰지 않는다
@@ -214,7 +215,7 @@ THREE_POINT = TestKind(
     jig_title="3점 굽힘 지그",
     jig_fields=(("support_span_mm", "지지 스팬 [mm]"), ("support_radius_mm", "지지 R [mm]"),
                 ("punch_radius_mm", "가압 R [mm]"), ("jig_length_mm", "지그 길이 [mm]")),
-    placement=True, elastic_jig=True, recipe_link="bend", mass_scaling=True, first_recipe="bend3_std", goals=BEND_GOALS,
+    placement=True, elastic_jig=True, recipe_link="bend", mass_scaling=True, first_recipe="bend3_std", goals=BEND_GOALS, toe=True,
 )
 
 FOUR_POINT = TestKind(
@@ -226,7 +227,7 @@ FOUR_POINT = TestKind(
     jig_fields=(("support_span_mm", "지지 스팬 [mm]"), ("load_span_mm", "가압 스팬 [mm]"),
                 ("support_radius_mm", "지지 R [mm]"), ("punch_radius_mm", "가압 R [mm]"),
                 ("jig_length_mm", "지그 길이 [mm]")),
-    recipe_link="bend", mass_scaling=True, goals=BEND_GOALS,
+    recipe_link="bend", mass_scaling=True, goals=BEND_GOALS, toe=True,
 )
 
 COMPACT_IMPACT = TestKind(

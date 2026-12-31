@@ -316,6 +316,10 @@
       "maxItems": 20,
       "type": "array"
      },
+     "remove_toe": {
+      "default": false,
+      "type": "boolean"
+     },
      "sign_x": {
       "default": 1,
       "type": "number"
@@ -1967,5 +1971,5 @@
    "tier": "R2"
   }
  },
- "toolset_version": "0.18.0"
+ "toolset_version": "0.19.0"
 }

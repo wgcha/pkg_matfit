@@ -51,6 +51,7 @@
 | 38 | [stage38-bend-goals.md](stage38-bend-goals.md) | 3점·4점굽힘 '맞출 목표'(기울기만·기울기와 강도·파손까지): 첫 파손 전까지만 견주기, 실행 전·후 제안, 이미 푼 후보로 다시 고르기(새 해석 0회), 층별 강도 단면 계산, 에이전트 `goal`(TOOLSET 0.17.0) |
 | 39 | [stage39-brittle-material.md](stage39-brittle-material.md) | 취성 재료 모델 '탄성+파단(취성)'(`brittle`): 소성 없이 인장 파단응력에서 요소 삭제, 모드가 쓰는 파라미터 규칙 한곳, 굽힘 단계에서 강도 찾기 |
 | — | [pkg-mesh-size.md](pkg-mesh-size.md) | 패키지 메쉬 크기 조절: 굽힘 시험 레시피의 크기 칸(바꾼 값만 저장), 확정 해시·실행까지 잇는 길, 요소 수 어림과 경고 |
+| — | [toe-compensation.md](toe-compensation.md) | 굽힘 시험 곡선의 처음 휜 구간(toe) 보정: 곡선마다 곧은 구간을 찾아 0점을 옮기는 계산, 등록·표시·저장 규칙 |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
 
 ## 1. 레이어 위치와 import 규칙

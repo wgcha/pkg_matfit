@@ -236,6 +236,33 @@ def _test_kind(test_id: str) -> TestKind:
     return k
 
 
+TOE_UNCLEAR = ("곧게 오르는 구간이 뚜렷하지 않아 처음 휜 구간을 보정하지 않고 그대로 등록했습니다 — 끝점이 파손보다 너무 앞에 있거나, "
+               "끝까지 휘는 곡선이거나, 잡음이 큰지 확인하세요")
+TOE_MIXED = ("먼저 등록한 곡선과 새 곡선 가운데 한쪽만 처음 휜 구간을 보정했습니다. 0점이 서로 달라 평균이 어긋나니, [교체...]로 모든 "
+             "파일을 같은 설정으로 다시 등록하세요")
+
+
+def _toe_rows(info: object) -> list[tuple[str, float]]:
+    """등록 기록(`meta.json`의 `import`)에 남은 곡선마다의 (휜 구간을 찾은 결과, 옮긴 폭 mm). 덧붙이기 전 기록까지 따라간다."""
+    out: list[tuple[str, float]] = []
+    while isinstance(info, Mapping):
+        out += [(str(t.get("toe", "")), float(t.get("toe_mm", 0.0))) for t in info.get("trim") or ()]
+        info = info.get("previous_import")
+    return out
+
+
+def _toe_mixed(before: object, new: Sequence[curve_table.TrimInfo]) -> bool:
+    """덧붙이는 등록에서 한쪽에는 휜 구간을 없앤 곡선이, 다른 쪽에는 찾아 보지 않은 곡선이 있는가. `before` = 앞선 등록의 기록."""
+    old, now = _toe_rows(before), [(t.toe, t.toe_mm) for t in new]
+
+    def cut(rows: list[tuple[str, float]]) -> bool:
+        return any(status == "found" for status, _ in rows)
+
+    def unseen(rows: list[tuple[str, float]]) -> bool:
+        return not rows or any(status == "" for status, _ in rows)
+    return cut(old) and unseen(now) or cut(now) and unseen(old)
+
+
 def _impact_record(case: CaseSpec) -> bool:
     """데이터를 충격 기록으로 정리하고 검사하는 시험인가(`domain/impact_record`)."""
     kind = TEST_KINDS.get(case.test_id)
@@ -747,6 +774,16 @@ class ProjectService:
         if case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
             raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 시험 데이터 없음")
         return load_replicates(self._files, dataset_meta_path(case.dataset_id))
+
+    def toe_shifts(self, case_id: str) -> tuple[float, ...]:
+        """등록할 때 처음 휜 구간을 없앤 곡선마다 0점을 옮긴 폭 [mm]. 없으면 빈 튜플."""
+        import json
+
+        case = self.load().case(case_id)
+        if case is None or case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
+            return ()
+        meta = json.loads(self._files.read_bytes(dataset_meta_path(case.dataset_id)))
+        return tuple(mm for status, mm in _toe_rows(meta.get("import")) if status == "found")
 
     def dataset_shared_from(self, case_id: str) -> str | None:
         """케이스 데이터셋이 다른 케이스에 등록된 것(케이스 복제로 공유)이면 그 케이스 ID, 아니면 None."""
@@ -1587,14 +1624,16 @@ class ProjectService:
 
     def import_table(self, sources: Sequence[Path], mapping: curve_table.TableMapping, case_id: str,
                      end_indices: Sequence[int | None] = (), band: BandSpec = BandSpec(),
-                     update_end_time: bool = True, append: bool = False) -> ObservationSet:
+                     update_end_time: bool = True, append: bool = False, toe: bool = False) -> ObservationSet:
         """시험 표 파일을 케이스 데이터셋으로 등록한다. append=True면 기존 반복 곡선 뒤에 덧붙인 새 데이터셋을,
         False면 새 파일만으로 된 데이터셋을 만들어 케이스에 연결한다(이전 데이터셋 파일은 지우지 않는다).
         복제로 다른 케이스의 데이터셋을 공유 중인 케이스와 예제 데이터(`example_loads`)가 든 케이스는 append여도 새 파일만으로 된
         데이터셋을 만든다.
         등록한 뒤 하중(종료 시간·속도)을 데이터에 맞추지 못하면 등록은 그대로 끝내고 이유를 `last_load_gap`에 남긴다.
         충격 기록(`TestKind.impact_record`)에서 사용자가 고쳐야 할 것과, 추측해서 읽었거나 x가 뒤로 간 구간을 뺀 파일은
-        `last_data_notes`에 남긴다. 여러 파일은 같은 매핑으로 읽으므로, 하중 부호가 첫 파일과 반대인 파일이 있으면 아무것도 등록하지 않는다."""
+        `last_data_notes`에 남긴다. 여러 파일은 같은 매핑으로 읽으므로, 하중 부호가 첫 파일과 반대인 파일이 있으면 아무것도 등록하지 않는다.
+        `toe` = 굽힘(`TestKind.toe`) 곡선마다 처음 휜 구간을 찾아 없앤다(`domain/toe`). 찾지 못한 파일은 그대로 등록하고 알린다. 원본
+        파일은 어느 쪽이든 그대로 보관한다."""
         self.last_load_gap, self.last_data_notes = "", ()
         case = self.load().case(case_id)
         if case is None:
@@ -1608,6 +1647,7 @@ class ProjectService:
         encodings: list[str] = []
         delimiters: list[str] = []
         impact = _impact_record(case)
+        toe = toe and _test_kind(case.test_id).toe
         datas: list[bytes] = []
         signs: list[int] = []
         for i, src in enumerate(sources):                   # 모두 읽을 수 있을 때만 프로젝트에 쓴다
@@ -1618,7 +1658,8 @@ class ProjectService:
                 sniff = curve_table.sniff_table(data)
                 axis = curve_table.read_axis(sniff, mapping)
                 # 이름(r01…)은 append면 아래서 다시 붙인다
-                curve, trim = curve_table.build_curve(data, mapping, end, sha256_bytes(data), f"r{i + 1:02d}", sniff, impact, axis)
+                curve, trim = curve_table.build_curve(data, mapping, end, sha256_bytes(data), f"r{i + 1:02d}", sniff, impact, axis,
+                                                      toe)
             except MatfitError as e:
                 raise MatfitError(e.code, name + e.message, retryable=e.retryable, detail=e.detail, issues=e.issues) from e
             sign = curve_table.load_sign(curve.y, mapping.x_kind)
@@ -1627,6 +1668,8 @@ class ProjectService:
                 raise _invalid(f"{name}하중 부호가 첫 파일({Path(sources[0]).name})과 반대입니다. 부호가 같은 파일끼리 나누어 "
                                "등록하세요", "sources")
             self.last_data_notes += tuple(name + n for n in (*sniff.notes, *curve_table.axis_notes(axis, mapping.x_kind)))
+            if trim.toe == "unclear":
+                self.last_data_notes += (name + TOE_UNCLEAR,)
             if impact and curve.x_kind == AxisKind.TIME:
                 self._note_record(curve, Path(src), len(sources), case, axis.rows)
             datas.append(data)
@@ -1644,6 +1687,8 @@ class ProjectService:
         }
         if append and self.dataset_shared_from(case_id) is None:
             curves, raw_refs, info = self._appended(case_id, curves, raw_refs, info)
+            if "previous_import" in info and _toe_mixed(info["previous_import"], trims):
+                self.last_data_notes += (TOE_MIXED,)
         # 복제 케이스가 원본 데이터셋을 공유 중이면 덧붙이지 않고 이 케이스용 새 데이터셋을 만든다(원본과 분리)
         obs = self._register_dataset(case_id, curves, band, tuple(raw_refs), None, import_meta=info)
         if update_end_time:
