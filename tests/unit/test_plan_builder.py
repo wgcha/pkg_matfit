@@ -10,8 +10,10 @@ import pytest
 import yaml
 
 from ap_pkg_matfit.application import plan_builder as PB
+from ap_pkg_matfit.application import plan_draft as PD
 from ap_pkg_matfit.application.project_templates import _recipe as template_recipe
 from ap_pkg_matfit.domain.errors import MatfitError
+from ap_pkg_matfit.domain.fit_goals import FULL, SLOPE, STRENGTH
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.infrastructure.files.recipe_io import load_recipe_text
 from ap_pkg_matfit.ui import stage_model as UI
@@ -109,10 +111,13 @@ def test_draft_uses_test_kind_defaults_stop_manual_publish_and_created_by():
     assert recipe["publish"] == PB.default_publish()
     assert "validation" not in recipe
     for st in recipe["stages"]:
-        kind = TEST_KINDS.get(st["test"])
-        assert st["objective"] == kind.objective
-        assert st["gate"] == {"policy": "stop", "profile": kind.gate_profile}
+        objective, gate = PB.stage_defaults(st["test"], st["material_keys"])
+        assert st["objective"] == objective
+        assert st["gate"] == {"policy": "stop", "profile": gate}
     s0, s1 = recipe["stages"]
+    assert s0["objective"] == SLOPE.objective                               # 굽힘에서 탄성계수만 찾으면 '기울기만'
+    kind = TEST_KINDS.get(s1["test"])
+    assert (s1["objective"], s1["gate"]["profile"]) == (kind.objective, kind.gate_profile)
     assert s0["cases"] == ["bend_a_front", "bend_a_rear"]                   # fit 케이스 전부(시험 순서)
     assert s0["optimizer"] == {"id": PB.ADAPTIVE_OPTIMIZER, "max_evaluations": 20}   # 2키 × 10
     assert s0["outputs"] == {"lock": "static_properties"}
@@ -255,3 +260,67 @@ def test_new_plan_path_never_names_an_existing_file():
     assert PB.new_plan_path(["recipes/a.yaml"], "recipes\\b.yaml") == "recipes/b.yaml"
     assert PB.new_plan_path(["recipes/a.yaml"], "recipes/A.yaml") == "recipes/plan.yaml"
     assert PB.new_plan_path([], "other/a.yaml") == "recipes/plan.yaml"
+
+
+# ---------------------------------------------------------------- 맞출 목표(3점·4점굽힘)
+
+BEND, E, E2, SY = "bending.3point@1", "die.static_e", "emc.static_e", "emc.sigma_y"
+
+
+def _pair(goal):
+    return goal.objective, goal.gate
+
+
+def test_default_goal_of_a_new_stage():
+    assert PB.stage_defaults(BEND) == PB.stage_defaults(BEND, (E, SY)) == _pair(FULL)
+    assert PB.stage_defaults(BEND, (E, E2)) == PB.stage_defaults("bending.4point@1", (E,)) == _pair(SLOPE)
+    for test in ("impact.compact@1", "impact.chit@1"):                      # 다른 시험은 변수와 무관하게 그대로
+        k = TEST_KINDS.get(test)
+        assert PB.stage_defaults(test, (E,)) == PB.stage_defaults(test) == (k.objective, k.gate_profile)
+        assert PB.goals_of(test) == ()
+    assert PB.goals_of("no.such@1") == ()
+
+
+def _row(keys, goal):
+    return PB.StageRow(stage_id="s", test=BEND, material_keys=keys, objective=goal.objective, gate_profile=goal.gate)
+
+
+def test_goal_follows_the_keys_until_a_person_chooses():
+    r = _row((), FULL)                                      # 새 행: 아직 변수가 없다
+    r.set_keys([E])
+    assert r.goal is SLOPE and r.material_keys == (E,)
+    r.set_keys((E, SY))
+    assert r.goal is FULL
+    r.set_keys((E,))
+    r.set_goal("slope_strength")                            # 사람이 고른 목표는 변수를 바꿔도 남는다
+    r.set_keys((E, SY))
+    assert r.goal is STRENGTH
+    old = _row((E,), FULL)                                  # 저장된 계획(예전 기본): 변수를 더해도 그대로
+    old.set_keys((E, E2))
+    assert old.goal is FULL
+
+
+def test_goal_when_the_test_changes_and_edited_pairs():
+    r = _row((E,), SLOPE)
+    r.set_test("impact.compact@1")
+    k = TEST_KINDS.get("impact.compact@1")
+    assert (r.objective, r.gate_profile, r.goal) == (k.objective, k.gate_profile, None)
+    r.set_test(BEND)
+    assert r.goal is SLOPE
+    edited = PB.StageRow(test=BEND, material_keys=(E,), objective="my_v1", gate_profile=SLOPE.gate)
+    edited.set_keys((E, SY))
+    assert edited.goal is None and edited.objective == "my_v1"
+    with pytest.raises(MatfitError):
+        edited.set_goal("nope")
+
+
+def test_plan_draft_uses_the_goal_of_the_keys():
+    """4번 탭 [+ 단계 추가]: 행을 만든 쪽이 변수를 보지 않고 기본값을 채웠어도 변수에 맞는 목표가 된다. 앞 단계가 찾는 값을 뺀 뒤에도
+    따라간다."""
+    work = PD._Work(None, lambda test, cases, role: PB.StageRow(test=test, cases=cases, material_keys=(E, SY)), None, [])
+    assert work.add(BEND, ("a",), keep=False) and work.rows[0].goal is FULL
+    work = PD._Work(None, lambda test, cases, role: PB.StageRow(test=test, cases=cases, material_keys=(E,)), None, [])
+    assert work.add(BEND, ("a",), keep=False) and work.rows[0].goal is SLOPE
+    work = PD._Work(None, lambda test, cases, role: PB.StageRow(test=test, cases=cases, material_keys=(E, SY)), None,
+                    [PB.StageRow(stage_id="s1", material_keys=(SY,))])
+    assert work.add(BEND, ("a",), keep=False) and (work.rows[1].material_keys, work.rows[1].goal) == ((E,), SLOPE)
