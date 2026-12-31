@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from .ball_layer import BALL_LAYER, ETA, FILL
 from .cohesive import COHESIVE, uses_param
 
 BRITTLE = "brittle"
@@ -16,14 +17,16 @@ ELASTIC_PARAMS = ("rho", "nu", "static_e", "dynamic_e")
 BRITTLE_PARAMS = (*ELASTIC_PARAMS, STRENGTH, "comp_pressure")
 FAILURE_PARAMS = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")   # 파손(침식) 값
 MODE_KO = {"auto": "자동", "elastic": "탄성", BRITTLE: "탄성+파단(취성)", "plastic": "탄소성",
-           "plastic_erosion": "탄소성+파단(요소 삭제)", COHESIVE: "점착 요소"}      # 사용자 글의 재료 모델 이름
+           "plastic_erosion": "탄소성+파단(요소 삭제)", BALL_LAYER: "볼층 등가(방향별)", COHESIVE: "점착 요소"}      # 사용자 글의 재료 모델 이름
 BRITTLE_UNUSED = f"{MODE_KO[BRITTLE]} 재료는 이 값을 쓰지 않음(인장 파단응력에 닿으면 깨지는 모델)"
 BRITTLE_NEEDS = f"재료 모델 '{MODE_KO[BRITTLE]}'에는 인장 파단응력({STRENGTH})이 필요하다"
+BALL_NEEDS = f"재료 모델 '{MODE_KO[BALL_LAYER]}'에는 채움 비율({FILL})이 필요하다"
+BALL_FIXED_E = f"{MODE_KO[BALL_LAYER]} 재료의 E는 솔더 본래 값이라 찾지 않음(두께 방향 강성은 {ETA}로 찾음)"
 
 
 def mode_uses(mode: str, name: str) -> bool:
     """이 재료 모드가 카드에 쓰는 파라미터인가: 탄성 = ρ·ν·E·동적 E, 취성 = 그것과 인장 파단응력·압축 파단압력, 탄소성 = 파손 값을 뺀 것,
-    점착 요소 = `coh_*`와 기본 물성, 나머지(자동·탄소성+파단) = `coh_*`를 뺀 모두."""
+    점착 요소 = `coh_*`와 기본 물성, 볼층 등가 = ρ·ν·E와 `ball_*`, 나머지(자동·탄소성+파단) = `coh_*`·`ball_*`를 뺀 모두."""
     if mode == "elastic":
         return name in ELASTIC_PARAMS
     if mode == BRITTLE:
@@ -31,6 +34,11 @@ def mode_uses(mode: str, name: str) -> bool:
     if mode == "plastic" and name in FAILURE_PARAMS:
         return False
     return uses_param(mode, name)
+
+
+def unsearchable(mode: str, name: str) -> str:
+    """그 모드가 쓰지만 찾을 수는 없는 값이면 이유, 아니면 "". 볼층 등가의 E는 채움 비율·두께 방향 효율과 곱으로만 들어간다."""
+    return BALL_FIXED_E if mode == BALL_LAYER and name == "static_e" else ""
 
 
 def failure_keys(keys: Iterable[str]) -> tuple[str, ...]:
@@ -45,4 +53,4 @@ def is_static_strength(mode: str, name: str, test_family: str = "") -> bool:
 
 
 __all__ = ["BRITTLE", "STRENGTH", "ELASTIC_PARAMS", "BRITTLE_PARAMS", "FAILURE_PARAMS", "MODE_KO", "BRITTLE_UNUSED",
-           "BRITTLE_NEEDS", "mode_uses", "failure_keys", "is_static_strength"]
+           "BRITTLE_NEEDS", "BALL_NEEDS", "BALL_FIXED_E", "mode_uses", "unsearchable", "failure_keys", "is_static_strength"]

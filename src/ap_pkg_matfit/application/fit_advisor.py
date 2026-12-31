@@ -22,6 +22,7 @@ from typing import Any, Collection, Iterable, Mapping, Sequence
 
 import numpy as np
 
+from ap_pkg_matfit.domain.ball_layer import BALL_LAYER, plane_modulus
 from ap_pkg_matfit.domain.curves import (
     AxisKind, CurveSeries, FailureRule, FlexureGeometry, cov_percent, feature_value, impact_features, load_span,
     metric_summary, span_slope,
@@ -392,8 +393,11 @@ class FitAdvisor:
                     return float(v)
         return None
 
-    def _modulus(self, manifest: ProjectManifest | None, material: str) -> float | None:
-        """적층 탄성계수 E: 기준값 static_e → 카탈로그 typical."""
+    def _modulus(self, manifest: ProjectManifest | None, material: str, balls: bool = False) -> float | None:
+        """적층 탄성계수 E: 기준값 static_e → 카탈로그 typical. `balls`(볼층 등가 층)면 굽힘을 받는 옆 방향 등가 E."""
+        if balls:
+            return plane_modulus({n: v for k, v in (manifest.baseline.values if manifest is not None else ())
+                                  for owner, _, n in (k.partition("."),) if owner == material})
         key = f"{material}.static_e"
         base = manifest.baseline.as_dict() if manifest is not None else {}
         v = base.get(key)
@@ -448,8 +452,9 @@ class FitAdvisor:
                 flags.add("BLOCK_PKG_APPROX")
             moduli: dict[str, float] = {}
             missing = []
+            balls = {la.material for la in pk.layers if la.material_model == BALL_LAYER}
             for mat in dict.fromkeys(s.material for s in stack):
-                e = self._modulus(manifest, mat)
+                e = self._modulus(manifest, mat, mat in balls)
                 if e is None:
                     missing.append(mat)
                 else:

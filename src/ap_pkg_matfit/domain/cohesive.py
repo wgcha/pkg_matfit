@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .ball_layer import BALL_LAYER, BALL_ONLY, BALL_PARAMS
 from .errors import ErrorCode, MatfitError
 
 COHESIVE = "cohesive"              # 재료 모드 이름
@@ -26,10 +27,13 @@ COH_REQUIRED = ("coh_t0", "coh_s0", "coh_g1c", "coh_g2c")
 
 
 def uses_param(mode: str, name: str) -> bool:
-    """이 재료 모드가 쓰는 파라미터인가: cohesive는 `COH_BASE`·`COH_PARAMS`만, 그 밖의 모드는 `COH_PARAMS`만 뺀 나머지."""
+    """이 재료 모드가 쓰는 파라미터인가: cohesive는 `COH_BASE`·`COH_PARAMS`만, 볼층 등가는 `BALL_PARAMS`만, 그 밖의 모드는 두 모드 전용
+    값(`COH_PARAMS`·`BALL_ONLY`)을 뺀 나머지."""
     if mode == COHESIVE:
         return name in COH_BASE or name in COH_PARAMS
-    return name not in COH_PARAMS
+    if mode == BALL_LAYER:
+        return name in BALL_PARAMS
+    return name not in COH_PARAMS and name not in BALL_ONLY
 
 
 @dataclass(frozen=True, slots=True)

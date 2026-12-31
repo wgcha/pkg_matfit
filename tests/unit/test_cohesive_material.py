@@ -7,6 +7,7 @@ import dataclasses
 import pytest
 
 from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain.ball_layer import BALL_ONLY
 from ap_pkg_matfit.domain.cohesive import COH_BASE, COH_PARAMS, COH_REQUIRED, uses_param
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import LAYER_MATERIAL_MODES
@@ -50,8 +51,8 @@ def _paths(*a, **k) -> set[str]:
 # ---------------------------------------------------------------- 파라미터
 
 def test_parameter_table():
-    # 점착 요소 키 뒤에는 속도 항 두 키(cs_c·cs_p, 계약 stage29 §17)만 온다
-    assert tuple(SPECS)[-len(COH_PARAMS) - 2:] == (*COH_PARAMS, "cs_c", "cs_p")
+    # 점착 요소 키 뒤에는 속도 항 두 키(cs_c·cs_p, 계약 stage29 §17)와 볼층 등가 두 키(계약 ball-layer)만 온다
+    assert tuple(SPECS)[-len(COH_PARAMS) - 4:] == (*COH_PARAMS, "cs_c", "cs_p", *BALL_ONLY)
     assert all(SPECS[n].optional for n in COH_PARAMS)
     assert {n for n in COH_PARAMS if SPECS[n].role == "static"} == set(COH_REQUIRED)
     assert {n for n in COH_PARAMS if SPECS[n].role == "dynamic"} == {"coh_t1", "coh_s1", "coh_g1c_inf", "coh_g2c_inf"}
@@ -75,7 +76,7 @@ def test_new_units_convert():
 def test_uses_param():
     assert {n for n in SPECS if uses_param("cohesive", n)} == {*COH_BASE, *COH_PARAMS}
     for mode in ("auto", "elastic", "plastic", "plastic_erosion", "card"):
-        assert {n for n in SPECS if uses_param(mode, n)} == set(SPECS) - set(COH_PARAMS)
+        assert {n for n in SPECS if uses_param(mode, n)} == set(SPECS) - {*COH_PARAMS, *BALL_ONLY}
 
 
 def test_package_layers_do_not_take_the_mode_yet():

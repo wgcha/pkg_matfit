@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QHBoxLayout, QLabel, QLi
 from ap_pkg_matfit.application.first_specimens import NEW_PACKAGE, add_test, free_id
 from ap_pkg_matfit.application.project_service import material_modes_in_use
 from ap_pkg_matfit.application.test_setup import add_first_recipe, recipes_of, remove_test
+from ap_pkg_matfit.domain.ball_layer import BALL_LAYER, FILL
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import (COMPRESSION_TESTS, TAPE_TESTS, is_compression, is_imported, is_layered,
@@ -40,6 +41,7 @@ from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import specimen_library_model as sm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
+from ap_pkg_matfit.ui.pages.ball_layer_dialog import BallLayerDialog
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
 from ap_pkg_matfit.ui.pages.compression_editor import CompressionEditor, CompressionPreview
 from ap_pkg_matfit.ui.pages.compression_panel import CompressionPanel
@@ -320,6 +322,8 @@ class ModelPage(SpecimenLibraryActions, QWidget):
         self.run_pick: Callable[[Any], Any] = lambda dlg: dlg.exec()
         # [재료 추천](단계 22 K2): 재료 제안 창. `run_propose`는 시험에서 바꿔 끼운다(창 띄우기)
         self.material_table.propose_clicked.connect(self.open_proposals)
+        self.material_table.ball_clicked.connect(self.open_ball_layer)      # [볼 치수로 계산], 창은 같은 `run_propose`
+        self._ball_sizes: dict[str, dict[str, float]] = {}                  # 재료 → 마지막에 넣은 볼 지름·간격(프로그램을 켜 둔 동안)
         # 에이전트 재료 제안 띠의 [보기](단계 22 K5 §9.4): 같은 창(에이전트 행만), 같은 `run_propose`
         self.material_table.agent_proposals_clicked.connect(self.open_agent_proposals)
         self.run_propose: Callable[[Any], Any] = lambda dlg: dlg.exec()
@@ -1419,6 +1423,20 @@ class ModelPage(SpecimenLibraryActions, QWidget):
             msg = f"재료 참고값표를 읽지 못했습니다 — 재료 종류·물리 타당성 표시 없음: {describe_error(e)}"
             self.material_table.set_knowledge((), status=(msg, ""))      # 표 아래 줄에 이유를 남긴다
             say(self.pkg_message, msg, "danger")
+
+    def open_ball_layer(self, material: str) -> Any:
+        """볼 치수 창을 열고 계산한 채움 비율을 재료 표에 넣는다(저장은 [PKG 저장])."""
+        mt = self.material_table
+        if material not in mt.ball_materials():
+            return None
+        height = next(la.thickness_mm for la in self.package_editor.layers()
+                      if la.material == material and la.material_model == BALL_LAYER)
+        dlg = BallLayerDialog(material, mt.row_values(material),
+                              {**self._ball_sizes.get(material, {}), "height": height}, self)
+        if self.run_propose(dlg) and dlg.fill is not None:
+            self._ball_sizes[material] = {k: v for k, v in dlg.sizes().items() if k != "height"}
+            mt.apply_estimate({f"{material}.{FILL}": dlg.fill}, self.material_table.ball_btn.text())
+        return dlg
 
     def refresh_materials(self) -> None:
         """재료 물성 표 행: 적층 = 층 표 재료 키·모델, 가져온 모델 = 연결한 재료 키(모델 자동), 시편 = 편집기가 정한 줄."""

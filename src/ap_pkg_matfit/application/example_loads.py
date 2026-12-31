@@ -18,6 +18,7 @@ from typing import Any, Literal
 import numpy as np
 
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
+from ap_pkg_matfit.domain.ball_layer import BALL_LAYER, FILL
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import PackageSpec, is_compression, is_tape
 from ap_pkg_matfit.domain.lowpass import window_s
@@ -158,11 +159,12 @@ _MOLD = {"rho": 2.0e-9, "nu": 0.3, "static_e": 2.0e4, "tens_strain": 0.03}
 _PLASTIC = {"sigma_y": 80.0, "etan": 2.0e3}
 _TAPE = {"rho": 1.2e-9, "nu": 0.4, "static_e": 200.0, "coh_e": 200.0, "coh_g": 80.0, "coh_t0": 2.5, "coh_g1c": 0.12,
          "coh_s0": 4.5, "coh_g2c": 0.4}
+_BALLS = {"rho": 7.4e-9, "nu": 0.35, "static_e": 5.0e4, FILL: 0.3}
 _CYLINDER = {**_METAL, "sigma_y": 200.0, "etan": 1.0e3}
 _PAIRS = {"coh_t0": "coh_s0", "coh_s0": "coh_t0", "coh_g1c": "coh_g2c", "coh_g2c": "coh_g1c"}
 _NEEDED = ("rho", "nu", "static_e")
 _NEEDED_BY_MODE = {"cohesive": ("coh_t0", "coh_s0", "coh_g1c", "coh_g2c"), "plastic": ("sigma_y",),
-                   "plastic_erosion": ("sigma_y",), BRITTLE: (STRENGTH,)}
+                   "plastic_erosion": ("sigma_y",), BRITTLE: (STRENGTH,), BALL_LAYER: (FILL,)}
 _BREAKS = ("tens_strain", "tens_stress")            # 이 가운데 하나가 있으면 인장으로 깨진다
 _BREAK_MODES = ("auto", ELASTIC_EROSION_MODE, "plastic_erosion")
 
@@ -287,6 +289,8 @@ def _start_of(package: PackageSpec, material: str, mode: str) -> dict[str, float
         return dict(_TAPE if mode == "cohesive" else _METAL)
     if is_compression(package):
         return dict(_CYLINDER)
+    if mode == BALL_LAYER:
+        return dict(_BALLS)
     die = material.startswith(("die", "si"))
     base = _DIE if die else _MOLD
     if mode == BRITTLE:                             # 파단변형률은 쓰지 않는다
@@ -319,11 +323,11 @@ def missing_values(m: ProjectManifest, package: PackageSpec, breaks: bool = Fals
 
 
 def _movable(m: ProjectManifest, package: PackageSpec, values: Values) -> list[tuple[str, dict[str, float]]]:
-    """정답을 가질 수 있는 (재료, 그 재료 모델이 쓰는 값), 두꺼운 것부터. 찾을 수 없는 원본 카드·탄성 모드는 뺀다."""
+    """정답을 가질 수 있는 (재료, 그 재료 모델이 쓰는 값), 두꺼운 것부터. 찾을 수 없는 원본 카드·탄성·볼층 등가 모드는 뺀다."""
     modes = dict(effective_material_modes(package, m.material_cards))
     amounts = sorted(_amounts(package).items(), key=lambda a: -a[1])
     return [(mat, {n: v for n, v in _own(values, mat).items() if mode_uses(mode, n)}) for mat, _amount in amounts
-            if (mode := modes.get(mat, "auto")) not in ("elastic", CARD_MODE)]
+            if (mode := modes.get(mat, "auto")) not in ("elastic", BALL_LAYER, CARD_MODE)]
 
 
 def _answer_values(m: ProjectManifest, package: PackageSpec, move: Callable[[Values], dict[str, float]] | None,

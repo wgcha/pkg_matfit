@@ -141,13 +141,14 @@ stages:
     return text
 
 
-def truth_curve(app: App, package: PackageSpec, case: CaseSpec, params: ParameterSet) -> CurveSeries:
+def truth_curve(app: App, package: PackageSpec, case: CaseSpec, params: ParameterSet,
+                modes: tuple[tuple[str, str], ...] = ()) -> CurveSeries:
     mesh_spec = FileProfileCatalog(app.project_root).mesh("aligned_hexa_v1")
     built = ModelBuilder(app.registry, package, mesh_spec).build(case)
     model = app.registry.get("material", "plastic_erosion@1")
     mats = sorted({la.material for la in package.layers})
     ctx = CardContext("mock@1", U.REQUIRED_UNIT_SYSTEM, tuple((m, i + 1) for i, m in enumerate(mats)))
-    sc = SimulationCase("truth", case, built.setup, built.geometry, built.mesh, model.resolve(params), ctx)
+    sc = SimulationCase("truth", case, built.setup, built.geometry, built.mesh, model.resolve(params, modes), ctx)
     return payload_curves(mock_response(sc), synthetic=True)[built.profile.curve]
 
 
