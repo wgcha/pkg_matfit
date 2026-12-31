@@ -1,16 +1,20 @@
-"""반복 시험 산포 분석 패널(3번 시험 데이터 탭 안): 선택 케이스의 반복 곡선으로 분포 맞춤·분위 대표 커브 미리보기,
-[대표 케이스 만들기]로 저장·`<케이스>_pNN` 케이스 생성(계약 stage10-scatter.md).
+"""반복 시험 산포 분석 패널(3번 시험 데이터 탭 안): 선택 케이스의 반복 곡선으로 분포 맞춤·±kσ 대표 커브 미리보기,
+[대표 케이스 만들기]로 저장·`<케이스>_lo3s·_p50·_hi3s` 케이스 생성(계약 stage10-scatter.md).
 
 미리보기는 domain `analyze_scatter`를 직접 불러 디스크에 쓰지 않는다. 저장은 버튼을 누를 때만 `ScatterService`가 한다.
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSplitter,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QSplitter,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ap_pkg_matfit.domain.scatter import FEATURES, ScatterResult, ScatterSpec, analyze_scatter, quantile_tag
+from ap_pkg_matfit.domain.scatter import (
+    FEATURES, SIGMA_DEFAULT, SIGMA_RANGE, ScatterResult, ScatterSpec, analyze_scatter,
+)
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.view_models import describe_error
@@ -24,20 +28,26 @@ CLOUD_COLOR = "#CBD5E1"
 MAX_CLOUD = 300                                       # 곡선 무리 표시 상한(200회 시험 전부 그림)
 
 
-def parse_quantiles(text: str) -> tuple[float, ...]:
-    """'5, 50, 95' (백분율) → (0.05, 0.5, 0.95). 1 미만 값은 분위 그대로로 본다."""
-    out = []
-    for tok in text.replace(";", ",").split(","):
-        tok = tok.strip().lstrip("Pp")
-        if not tok:
-            continue
-        v = float(tok)
-        out.append(v / 100.0 if v >= 1.0 else v)
-    return tuple(sorted(out))
+class SigmaSpin(QDoubleSpinBox):
+    """하한·상한 대표 커브의 시그마 칸. "±3 σ"처럼 뒤의 0 없이 보인다."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setRange(*SIGMA_RANGE)
+        self.setDecimals(3)
+        self.setSingleStep(0.5)
+        self.setPrefix("±")
+        self.setSuffix(" σ")
+        self.setKeyboardTracking(False)
+        self.setValue(SIGMA_DEFAULT)
+        self.setMinimumWidth(self.fontMetrics().horizontalAdvance("±1.645 σ") + 44)       # 소수 셋째 자리까지 보이게
+
+    def textFromValue(self, v: float) -> str:  # noqa: N802 (Qt 이름)
+        return f"{v:g}"
 
 
 def draw_scatter(fig, curves, result: ScatterResult | None, feature: str = "peak_load", message: str = "") -> None:
-    """왼쪽: 곡선 무리 + 대표 커브, 오른쪽: 특징량 히스토그램 + 맞춘 분포 + 분위선."""
+    """왼쪽: 곡선 무리 + 대표 커브, 오른쪽: 특징량 히스토그램 + 맞춘 분포 + 대표 값 선."""
     fig.clear()
     ax1 = fig.add_subplot(121)
     ax2 = fig.add_subplot(122)
@@ -51,7 +61,7 @@ def draw_scatter(fig, curves, result: ScatterResult | None, feature: str = "peak
         ax1.plot(c.x, c.y, "-", color=CLOUD_COLOR, linewidth=0.6, label=f"시험 {len(keep)}개" if i == 0 else None)
     for i, rep in enumerate(result.representatives):
         ax1.plot(rep.curve.x, rep.curve.y, "-", color=REP_COLORS[i % len(REP_COLORS)], linewidth=2.0,
-                 label=rep.curve.label.upper())
+                 label=rep.label)
     theme.style_axes(ax1, grid_axis="both")
     ax1.set_xlabel("변위 [mm]" if result.x_kind.value == "displacement" else "시간 [s]")
     ax1.set_ylabel("하중 [N]")
@@ -61,14 +71,14 @@ def draw_scatter(fig, curves, result: ScatterResult | None, feature: str = "peak
     ff = result.fit(feature) or result.fit("peak_load")
     v = np.asarray(ff.values)
     ax2.hist(v, bins=max(5, min(40, int(np.sqrt(v.size)) + 1)), density=True, color="#93C5FD", edgecolor="white")
+    marks = [ff.at(rep.level) for rep in result.representatives]
     if ff.best.family != "constant":
-        grid = np.linspace(v.min() - 0.1 * np.ptp(v), v.max() + 0.1 * np.ptp(v), 200)
+        lo, hi = min(v.min(), *marks), max(v.max(), *marks)          # ±3σ 선은 시험 범위 밖에 있을 수 있다
+        grid = np.linspace(lo - 0.1 * (hi - lo), hi + 0.1 * (hi - lo), 200)
         ax2.plot(grid, ff.best.pdf(grid), "-", color="#1E3A8A", linewidth=1.8,
                  label=f"{FAMILY_KO[ff.best.family]} (KS p={ff.best.ks_p:.2f})")
-    qs = [rep.quantile for rep in result.representatives]
-    for i, q in enumerate(qs):
-        ax2.axvline(ff.best.ppf(q), color=REP_COLORS[i % len(REP_COLORS)], linestyle="--", linewidth=1.2,
-                    label=quantile_tag(q).upper())
+    for i, (rep, x) in enumerate(zip(result.representatives, marks)):
+        ax2.axvline(x, color=REP_COLORS[i % len(REP_COLORS)], linestyle="--", linewidth=1.2, label=rep.label)
     for k, j in enumerate(ff.outliers):
         ax2.axvline(v[j], color="#F59E0B", linewidth=0.8, label="이상치" if k == 0 else None)
     theme.style_axes(ax2, grid_axis="y")
@@ -89,8 +99,9 @@ class ScatterPanel(QWidget):
         self.result: ScatterResult | None = None
         self._spec: ScatterSpec | None = None
 
-        self.quantiles = QLineEdit("5, 50, 95")
-        self.quantiles.setToolTip("하한·중앙·상한 분위(%). 쉼표로 구분, 예: 5, 50, 95")
+        self.sigma = SigmaSpin()
+        self.sigma.setToolTip("하한·상한 대표 커브를 만들 시그마 값. 정규 분포면 평균 ± 시그마 × 표준편차, "
+                              "로그정규·Weibull이면 같은 확률의 값(±3σ = 0.135 %·99.865 %)")
         self.family = QComboBox()
         for k in (None, "normal", "lognormal", "weibull"):
             self.family.addItem(FAMILY_KO[k], k)
@@ -100,7 +111,7 @@ class ScatterPanel(QWidget):
         for k in FEATURES:
             self.feature.addItem(FEATURE_KO[k], k)
         self.make_btn = QPushButton("대표 케이스 만들기")
-        self.make_btn.setToolTip("분석을 저장하고 분위마다 <케이스>_pNN 케이스를 만듭니다(있으면 갱신). "
+        self.make_btn.setToolTip("분석을 저장하고 하한·중앙·상한 케이스(±3σ면 <케이스>_lo3s·_p50·_hi3s)를 만듭니다(있으면 갱신). "
                                  "각 케이스를 피팅하면 물성카드가 한 장씩 나옵니다.")
         theme.set_role("primary", self.make_btn)
         self.make_btn.setEnabled(False)
@@ -109,14 +120,14 @@ class ScatterPanel(QWidget):
         self.message = QLabel("")
         self.message.setWordWrap(True)
         theme.muted(self.message)
-        self.table = theme.Table(["곡선 지표", "분포", "평균", "CoV [%]", "분위값", "KS p", "이상치"],
+        self.table = theme.Table(["곡선 지표", "분포", "평균", "CoV [%]", "하한 / 중앙 / 상한", "KS p", "이상치"],
                                  "분석 결과가 없습니다.")
         self.canvas, self.figure = make_canvas(8, 3.6)
         draw_scatter(self.figure, (), None)
 
         top = QHBoxLayout()
         top.setSpacing(8)
-        for lab, w in (("분위 [%]", self.quantiles), ("분포", self.family)):
+        for lab, w in (("시그마", self.sigma), ("분포", self.family)):
             top.addWidget(QLabel(lab))
             top.addWidget(w)
         top.addWidget(self.exclude_outliers)
@@ -137,7 +148,7 @@ class ScatterPanel(QWidget):
         lay.addWidget(split, 1)
         lay.addWidget(self.message)
 
-        self.quantiles.editingFinished.connect(self.analyze)
+        self.sigma.valueChanged.connect(lambda _v: self.analyze())
         self.family.activated.connect(lambda _i: self.analyze())
         self.exclude_outliers.toggled.connect(lambda _b: self.analyze())
         self.feature.activated.connect(lambda _i: self._redraw())
@@ -161,8 +172,7 @@ class ScatterPanel(QWidget):
 
     def spec(self) -> ScatterSpec:
         """마지막 분석에 쓴 조건(이상치 제외 반영). 분석 전이면 화면 값."""
-        return self._spec or ScatterSpec(quantiles=parse_quantiles(self.quantiles.text()),
-                                         family=self.family.currentData())
+        return self._spec or ScatterSpec(sigma=self.sigma.value(), family=self.family.currentData())
 
     def analyze(self) -> bool:
         self._spec = None
@@ -179,12 +189,11 @@ class ScatterPanel(QWidget):
             self.canvas.draw_idle()
             return False
         try:
-            spec = ScatterSpec(quantiles=parse_quantiles(self.quantiles.text()), family=self.family.currentData())
+            spec = ScatterSpec(sigma=self.sigma.value(), family=self.family.currentData())
             result = analyze_scatter(self._curves, spec)
             pk = result.fit("peak_load")
             if self.exclude_outliers.isChecked() and pk is not None and pk.outliers:
-                spec = ScatterSpec(quantiles=spec.quantiles, family=spec.family,
-                                   exclude=tuple(result.replicates[i] for i in pk.outliers))
+                spec = replace(spec, exclude=tuple(result.replicates[i] for i in pk.outliers))
                 result = analyze_scatter(self._curves, spec)
             self._spec, self.result = spec, result
         except Exception as e:  # noqa: BLE001
@@ -198,14 +207,15 @@ class ScatterPanel(QWidget):
             self.canvas.draw_idle()
             return False
         r = self.result
-        reps = " · ".join(f"{rep.curve.label.upper()} 최대하중 {dict(rep.features)['peak_load']:.4g} N"
-                          for rep in r.representatives)
+        reps = " · ".join(f"{rep.label} {dict(rep.features)['peak_load']:.4g}" for rep in r.representatives)
         coup = dict(r.coupling).get("peak_x", "median")
         coup_ko = {"same": "하중과 같이 변함", "opposite": "하중과 반대로 변함", "median": "중앙값 고정"}[coup]
         self.summary.setText(f"{self._case}: 시편 {len(r.replicates)}개" +
                              (f"(제외 {len(r.excluded)}: {', '.join(r.excluded)})" if r.excluded else "") +
-                             f" · {reps} · 최대하중 위치 {coup_ko}")
-        self.message.setText("대표 커브 = 중앙 곡선 모양을 분위별 지표에 맞춰 늘이고 줄인 곡선. [대표 케이스 만들기]로 저장하고 피팅 케이스를 만듭니다.")
+                             f" · 최대하중 [N] {reps} · 최대하중 위치 {coup_ko}")
+        self.message.setText("\n".join([*(f"참고: {n}" for n in r.notes),
+                                        "대표 커브 = 중앙 곡선 모양을 하한·중앙·상한 지표에 맞춰 늘이고 줄인 곡선. "
+                                        "[대표 케이스 만들기]로 저장하고 피팅 케이스를 만듭니다."]))
         theme.set_tone(self.message, "")
         self.make_btn.setEnabled(True)
         self._fill_table()
@@ -218,7 +228,7 @@ class ScatterPanel(QWidget):
         rows = [] if r is None else list(r.fits)
         t.setRowCount(len(rows))
         for i, f in enumerate(rows):
-            qv = " / ".join(f"{f.best.ppf(rep.quantile):.4g}" for rep in r.representatives)
+            qv = " / ".join(f"{f.at(rep.level):.4g}" for rep in r.representatives)
             vals = (FEATURE_KO.get(f.name, f.name), FAMILY_KO.get(f.best.family, f.best.family), f"{f.mean:.4g}",
                     f"{f.cov_pct:.2f}", qv, f"{f.best.ks_p:.2f}",
                     ", ".join(r.replicates[j] for j in f.outliers) or "-")
@@ -239,11 +249,11 @@ class ScatterPanel(QWidget):
             theme.set_tone(self.message, "danger")
             return ()
         self.message.setText(f"저장 {report.rel_dir} · 대표 케이스 {', '.join(made)}. "
-                             "4. 해석 계획 › 최적화에서 이 케이스들을 피팅하면 분위별 물성카드가 나옵니다.")
+                             "4. 해석 계획 › 최적화에서 이 케이스들을 피팅하면 하한·중앙·상한 물성카드가 나옵니다.")
         theme.set_tone(self.message, "success")
         if made:
             self.cases_created.emit(made[0])
         return made
 
 
-__all__ = ["ScatterPanel", "draw_scatter", "parse_quantiles"]
+__all__ = ["ScatterPanel", "SigmaSpin", "draw_scatter"]

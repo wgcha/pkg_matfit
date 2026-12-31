@@ -331,6 +331,8 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 
 **0.14.0(단계 30, `stage30-tape-shear.md` §8)**: 새 도구는 없다. 테이프 고속 전단(연결 종류 `tape_shear`, 시험 `tape.shear@1`)이 등록되어 `kind`를 받는 도구가 모두 이 종류를 받고, `package_get`·`package_patch`의 `frame`에 창판 벗어남 `panel_shift_b_mm`이 늘었다(0과 음수도 받는다). `method_get`은 전단 화면에 없는 칸(지그 판의 연결, 팁의 재질, 받침과 팁의 위치 b)을 보이지 않고, `fit_advise`의 시작값은 전단 시험이면 전단 강도와 파괴에너지 II를 찾는다. 0.13.0(압축)은 `stage29-compression.md` §11에 있다.
 
+**0.16.0(산포 시그마, `stage10-scatter.md`)**: `scatter_make_cases`에 선택 칸 `sigma`(0.1~6)와 결과 칸 `notes`를 더했다. `sigma`를 주면 `quantiles` 대신 ±kσ·중앙 케이스(`_lo3s`·`_p50`·`_hi3s`)를 만든다. 둘 다 없으면 전과 같이 분위 0.05·0.5·0.95다(하위 호환. 화면의 기본값은 ±3σ).
+
 #### 9.3.2 R0 도구 입출력
 입력 표기: `이름: 타입`(필수는 **굵게**), `=값`은 스키마 `default`, 범위는 서버 검증(`minimum`·`maximum`·`maxItems`·`maxLength`로도 적음). 기본값이 없는 선택 필드는 "안 줌 = 바꾸지 않음/전체". 출력은 `data` 키만 적는다(봉투는 §3). 목록은 상한을 넘으면 `<키>_more`(§8.1).
 

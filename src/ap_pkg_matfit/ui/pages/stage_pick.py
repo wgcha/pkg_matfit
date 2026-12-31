@@ -29,6 +29,7 @@ from ap_pkg_matfit.application.scatter_service import representative_tag
 from ap_pkg_matfit.application.tape_fit import KIND_TEXT, LABELS, CaseSenses, KeyNote, combine_senses, missing_coupon
 from ap_pkg_matfit.domain.digest import sig4
 from ap_pkg_matfit.domain.knowledge.identify import ACTION_KO, FIXED_SOURCE_KO, FLAG_KO, REASON_KO, budget_cap
+from ap_pkg_matfit.domain.scatter import tag_label
 from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
@@ -175,7 +176,7 @@ class StagePickDialog(QDialog):
             rec = status_display(statuses.get(c.case_id, "-") if statuses is not None else recipe_status(c, stale))
             role_ko = "피팅" if c.role == "fit" else "검증"
             tag = representative_tag(c.case_id, known, source_of)
-            rep = f"  ·  대표({tag})" if tag else ""
+            rep = f"  ·  대표({tag_label(tag)})" if tag else ""
             pkg = self._case_pkg.get(c.case_id) or f"{noun} ?"
             if c.case_id in self._coupons:
                 pkg += f" ({KIND_TEXT[self._coupons[c.case_id]]})"

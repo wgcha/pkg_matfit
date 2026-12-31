@@ -37,9 +37,10 @@ def test_new_chit_case_takes_condition_side_and_autolinks(qapp, tmp_path):
 def test_stage_autofill_skips_validation_and_representative_cases(make_window, project):
     app = project.app()
     ps = app.project_service
-    ps.copy_case("impact_a_30", "impact_a_30_p50")
-    ps.register_curves("impact_a_30_p50", ps.dataset_curves("impact_a_30")[:1],
-                       import_meta={"scatter": {"source_case": "impact_a_30", "quantile": 0.5}})
+    for tag, q in (("p50", 0.5), ("hi3s", 0.99865)):
+        ps.copy_case("impact_a_30", f"impact_a_30_{tag}")
+        ps.register_curves(f"impact_a_30_{tag}", ps.dataset_curves("impact_a_30")[:1],
+                           import_meta={"scatter": {"source_case": "impact_a_30", "quantile": q}})
     win = make_window(app)
     page = win.pages["stage"]
     page.picker.choose(project.recipe_path)
@@ -49,7 +50,7 @@ def test_stage_autofill_skips_validation_and_representative_cases(make_window, p
     assert set(page.model.rows[0].cases) == {"impact_a_30", "impact_a_44"}
     dlg = page.picker_dialog(0)
     texts = {dlg.case_list.item(i).data(0x0100): dlg.case_list.item(i).text() for i in range(dlg.case_list.count())}
-    assert "대표(p50)" in texts["impact_a_30_p50"] and "검증" in texts["drop_a"]
+    assert "대표(P50)" in texts["impact_a_30_p50"] and "대표(+3σ)" in texts["impact_a_30_hi3s"] and "검증" in texts["drop_a"]
     dlg.close()
 
 
