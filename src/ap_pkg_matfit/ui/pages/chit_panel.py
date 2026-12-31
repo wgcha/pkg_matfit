@@ -345,6 +345,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         self.loads.edited.connect(self._loads_edited)
         self.loads.cases_changed.connect(lambda _cid="": self._cases_changed(True))
         self.loads.assigned.connect(lambda _cid: self._cases_changed(False))
+        self.loads.case_renamed.connect(self.case_renamed)
         if ctx is not None and ctx.reload_project is not None:
             self.loads.materials_filled.connect(ctx.reload_project)
         self.load_save_btn.clicked.connect(self.save_loads)

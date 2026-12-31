@@ -316,9 +316,7 @@ def test_a_target_with_cases_cannot_be_turned_off(env):
     env.ps.delete_case("enf_1")
     env.svc.set_applies_to(METHOD, (DCB,))
     before = tree(env)
-    e = rejected(env.ps.delete_package, DCB)
-    assert e.message == (f"시편 {DCB}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {METHOD}. 테이프 정적 탭의 대상 시편에서 "
-                         "먼저 끄세요") and tree(env) == before
+    assert env.app.specimens.usage(DCB).methods == (("테이프 정적", METHOD),) and tree(env) == before
     # 다른 프로그램이 project.json에서 지운 시편: 상태와 검사가 이름을 알린다
     m = env.ps.load()
     env.ps.save(replace(m, packages=tuple(p for p in m.packages if p.package_id != DCB)))

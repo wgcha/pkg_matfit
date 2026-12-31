@@ -166,23 +166,16 @@ def test_saving_specimens(env):
 
 
 def test_deleting_specimens(env):
-    ps = env.ps
-    e = rejected(ps.delete_package, CYL)
+    ps, delete = env.ps, env.app.specimens.delete
+    e = rejected(delete, CYL)
     assert "쓰는 케이스가 있어 지울 수 없습니다: cyl_1" in e.message
     ps.update_package(compression_package("spare", SPECIMENS[BOX]))
     env.svc.set_applies_to(METHOD, (*SPECIMENS, "spare"))
-    e = rejected(ps.delete_package, "spare")
-    assert e.message == ("시편 spare를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: comp_std. "
-                         "압축 탭의 대상 시편에서 먼저 끄세요")
-    before = ps.load()
-    for gone, err in ((CYL, rejected(ps.delete_package, CYL)), ("spare", e)):    # 화면이 묻기 전에 쓰는 같은 검사, 쓰지 않는다
-        assert rejected(ps.check_delete_package, gone).message == err.message
-    assert ps.load() == before
-    env.svc.set_applies_to(METHOD, tuple(SPECIMENS))
-    assert ps.check_delete_package("spare") is None
-    ps.delete_package("spare")
-    assert ps.load().package("spare") is None
-    assert "테이프 시편이 아니어서" in rejected(ps.delete_package, "pkg_a").message       # PKG는 지우지 않는다(글 그대로)
+    assert env.app.specimens.usage("spare").methods == (("압축", METHOD),)
+    delete("spare")                                                               # 시험 레시피의 대상에서도 빠진다
+    assert ps.load().package("spare") is None and tuple(env.svc.applies_to(METHOD)) == tuple(SPECIMENS)
+    delete("pkg_a")                                                    # 쓰는 것이 없으면 PKG도 지운다
+    assert ps.load().package("pkg_a") is None
 
 
 def test_fit_keys_do_not_take_specimen_modes_for_packages(env):

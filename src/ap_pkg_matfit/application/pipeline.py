@@ -1060,7 +1060,7 @@ class RunExecutor:
             lock = self._load_lock(ctx, plan, st, state, model, units) if st.lock_source else None
             models = {c.case_id: builder.build(c) for c in st.cases}
             obs: dict[str, ObservationSet] = {
-                c.case_id: load_observation(self._files, ref.path, ref.sha256)
+                c.case_id: load_observation(self._files, ref.path, ref.sha256, case_id=c.case_id)
                 for c, ref in zip(st.cases, st.observations)}
             if cur is None:
                 opt = factory.create(st.search, st.seed, st.max_evaluations, st.stage_id) if past is None else \
@@ -1299,7 +1299,7 @@ class RunExecutor:
         outcomes = runner.run(reqs)
         self._check_outcomes(outcomes)
         ctx.done = len(outcomes)
-        obs = {c.case_id: load_observation(self._files, ref.path, ref.sha256)
+        obs = {c.case_id: load_observation(self._files, ref.path, ref.sha256, case_id=c.case_id)
                for c, ref in zip(st.cases, st.observations)}
         by_case = {c.case_id: (c, o) for c, o in zip(st.cases, outcomes)}
         ranks: list[RankSummary] = []
@@ -1374,7 +1374,8 @@ class RunExecutor:
             for case, o in zip(st.cases, mine):
                 geom = models[case.case_id].geometry.flexure
                 obs = load_observation(self._files, *next((r.path, r.sha256) for c, r in
-                                                         zip(st.cases, st.observations) if c.case_id == case.case_id))
+                                                         zip(st.cases, st.observations) if c.case_id == case.case_id),
+                                       case_id=case.case_id)
                 gpu = ledger.result_of(f"{ctx.run_id}.{st.stage_id}.{cid}.{case.case_id}")
                 gcurve = gpu.curve(st.objective.curve) if gpu else None
                 dyna = o.result if o.status == "finished" else None

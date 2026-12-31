@@ -450,7 +450,7 @@ def test_pkg_select_and_copy(make_window, tmp_path):
     _win, mp, bend = _window(make_window, app, tab="pkg")
     ed = mp.package_editor
     assert [mp.pkg_combo.itemData(i) for i in range(mp.pkg_combo.count())] == ["pkg_a", "pkg_b"]
-    assert ed.package_id == "pkg_a" and mp.pkg_copy_btn.text() == "PKG 복사"
+    assert ed.package_id == "pkg_a" and mp.pkg_copy_btn.text() == "복사"
     _combo_to(mp.pkg_combo, "pkg_b")
     assert ed.package_id == "pkg_b" and ed.package() == ps.load().package("pkg_b") and not mp.unsaved
     # 미저장 편집이 있으면 묻는다: 취소 = 그대로, 버림 = 전환
@@ -498,7 +498,7 @@ def test_bend_tabs_fit_1280x720_without_horizontal_scroll(make_window, tmp_path,
             key, [(type(a).__name__, a.horizontalScrollBar().maximum()) for a in areas])
     mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
     pump(lambda: False, 0.15)
-    row = mp.pkg_copy_btn
+    row = mp.pkg_delete_btn
     assert row.mapTo(win, row.rect().topRight()).x() <= win.width()
 
 

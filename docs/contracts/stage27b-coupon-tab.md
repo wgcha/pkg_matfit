@@ -33,7 +33,7 @@ def package_test_issue(pkg: PackageSpec, test_id: str) -> Issue | None    # §3
 - **검사**: `validate_package`는 tape면 ID 형식과 전용 검사만 하고 끝낸다. 오류 = `coupon_issues(…, "package.tape")`의 오류, 재료 이름 형식, `tape` 없음, `imported`·`blocks`가 있음. 경고는 돌려주지 않는다(`update_package`가 하나라도 있으면 거절하므로). 경고는 화면·에이전트가 `coupon_issues`로 따로 읽는다. tape가 아닌데 `tape`가 있으면 오류다. `material_modes`는 tape면 `LAYER_MATERIAL_MODES` 검사를 건너뛴다.
 - **해시**: `package_geometry_hash`는 tape면 `content_hash({"kind": "tape", "tape": {치수는 float(), 종류·재료 이름은 글}})`이다. 재료 이름은 넣고(적층과 같은 규칙) 값은 넣지 않는다. 나머지 식은 건드리지 않는다.
 - **옛 버전**: `kind`가 Literal에 없어 프로젝트 전체가 열리지 않는다(INVALID_INPUT). 시편만 몰래 사라지는 것보다 안전하다. 버전을 올려 배포하면 `version_guard`가 먼저 "더 새 버전"이라고 알린다. 테이프 시편을 저장하지 않은 프로젝트에는 영향이 없고, 시편을 지우면 다시 열린다. 프로젝트 형식 번호와 `__version__`은 이 PR에서 올리지 않는다.
-- **삭제**: `ProjectService.delete_package(package_id) -> ProjectManifest`. 테이프 시편만 지운다(PKG면 INVALID_INPUT). 케이스의 시편으로 쓰면 케이스 이름과 함께 거절한다. 재료 값은 남긴다. T2-2는 여기에 "시험 레시피가 쓰면 거절"을 더한다.
+- **삭제**(단계 41에서 바뀜: PKG도 지우고, 케이스까지 함께 지울 수 있음 — [stage41-specimen-manage.md](stage41-specimen-manage.md)): `ProjectService.delete_package(package_id) -> ProjectManifest`. 테이프 시편만 지운다(PKG면 INVALID_INPUT). 케이스의 시편으로 쓰면 케이스 이름과 함께 거절한다. 재료 값은 남긴다. T2-2는 여기에 "시험 레시피가 쓰면 거절"을 더한다.
 
 ## 2. `kind`로 갈리는 곳
 
@@ -115,7 +115,7 @@ def package_test_issue(pkg, test_id):   # 쓸 수 있으면 None, 아니면 INVA
 | 아래(함께 씀) | 재료 표, [재료 추천] |
 
 - 목업의 부품 표(위 판·테이프·아래 판)는 넣지 않는다. 위아래 판은 늘 같아 같은 값을 두 번 보이고, 그림이 같은 정보를 준다. PKG 줄·만드는 방법 줄은 테이프 쪽에서 숨긴다.
-- **[새로 만들기]**: 새 ID(비우면 `dcb`·`enf`, 있으면 `_2` …)로 `new_coupon(kind, like=마지막으로 연 테이프 시편, taken=카드가 붙은 재료)`을 바로 저장한다. 같은 테이프로 DCB와 ENF를 만들 때 재료 이름이 갈라지지 않게 한다. **[복사]**: 저장본을 새 ID로. 미저장이면 먼저 저장하라고 알린다(PKG 복사와 같음). 새 ID는 편집을 버릴지 묻기 전에 검사한다(PKG가 쓰는 ID 포함). **[삭제]**: 저장하지 않은 편집이 있으면 저장/버림/취소를 먼저 묻고(재료 값은 남으므로 고친 값을 말없이 버리지 않는다), 확인창 뒤 `delete_package`.
+- **[새로 만들기]**: 새 ID(비우면 `dcb`·`enf`, 있으면 `_2` …)로 `new_coupon(kind, like=마지막으로 연 테이프 시편, taken=카드가 붙은 재료)`을 바로 저장한다. 같은 테이프로 DCB와 ENF를 만들 때 재료 이름이 갈라지지 않게 한다. **[복사]**: 저장본을 새 ID로. 미저장이면 먼저 저장하라고 알린다(PKG 복사와 같음). 새 ID는 편집을 버릴지 묻기 전에 검사한다(PKG가 쓰는 ID 포함). **[삭제]**: 저장하지 않은 편집이 있으면 저장/버림/취소를 먼저 묻고(재료 값은 남으므로 고친 값을 말없이 버리지 않는다), 확인창 뒤 지운다(단계 41부터 `SpecimenManager.delete`).
 - **저장값 지키기**: 고치지 않은 칸은 칸의 자릿수·최댓값(10000)과 상관없이 저장값 그대로 저장한다. 다른 곳에서 지운 시편은 [시편 저장]으로 되살리지 않고 알린다.
 - **정보가 없는 시편**(`kind: "tape"`인데 `tape`가 빈 손상 파일)은 어느 종류에서나 목록 끝에 "dcb (정보 없음)"으로 보이고 [삭제]만 된다.
 - **종류를 바꿔도 값은 옮기지 않는다.** 종류 단추는 보이는 시편을 바꿀 뿐 저장된 시편의 종류를 고치지 않는다. DCB와 ENF는 길이·균열이 달라 옮기면 대개 틀린 시편이 된다. 그 종류의 시편이 없으면 칸을 끄고 "DCB 시편이 없습니다. [새로 만들기]를 누르세요."를 보인다.
@@ -164,7 +164,7 @@ def package_test_issue(pkg, test_id):   # 쓸 수 있으면 None, 아니면 INVA
 | ① 뒷단 | `domain/**`, `application/**`, `infrastructure/**`, `agent/**`, `cli.py`, `tests/unit/**`, `tests/integration/**`, `tests/fixtures/**`, `docs/decisions.md` |
 | ② 화면 | `ui/**`, `resources/help/**`, `tests/ui/**`, `tools/capture_screenshots.py`, `docs/HANDOVER.md` |
 
-화면이 쓰는 것: `is_layered`·`is_imported`·`is_tape`·`package_test_issue`·`tape_package`(geometry), `TapeCoupon`·`new_coupon`·`coupon_issues`(tape_coupon), `ProjectService.update_package`·`delete_package`·`check_material_card`, `KnowledgeService.coupon_defaults`.
+화면이 쓰는 것: `is_layered`·`is_imported`·`is_tape`·`package_test_issue`·`tape_package`(geometry), `TapeCoupon`·`new_coupon`·`coupon_issues`(tape_coupon), `ProjectService.update_package`·`check_material_card`, `SpecimenManager`(단계 41), `KnowledgeService.coupon_defaults`.
 
 | 시험(①) | 고정하는 것 |
 | --- | --- |

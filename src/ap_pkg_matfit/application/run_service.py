@@ -35,7 +35,9 @@ from .ports import (
     Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeReader, RecipeSpec, RunStore, RunSummary,
     RunUpdate, WorkerLauncher,
 )
+from .case_names import current_names
 from .project_service import ProjectManifest, ProjectService
+from .recipe_combos import specimen_package
 from .recipe_compiler import REPLAY_REF, Continuation, RecipeCompiler, RunPlan, StagePlan, stage_waves
 from .registry import Registry
 from .verify_plan import VerifyPlan
@@ -573,7 +575,7 @@ class RunService:
         project = self._projects.load()
         compiler = RecipeCompiler(self._registry, project, self._catalog, self._files, services,
                                   knowledge=self._basis(project), rate_starts=self._rate_starts(project))
-        plan = compiler.compile(recipe, profile, recipe_sha256=sha, mode="recipe")
+        plan = compiler.compile(self._on_current_names(recipe, pplan.stages, project), profile, recipe_sha256=sha, mode="recipe")
         self._last_warnings = compiler.warnings
         verify = self._verify_profile(profile, RunRequest("recipe", recipe_path))
         if verify is not None:
@@ -607,6 +609,19 @@ class RunService:
         preview = ContinuePreview(run_id, stage_id, res.best_candidate_id, n, box,
                                   tuple(sid for sid, _d in carried))
         return recipe, sha, recipe_path, profile, plan, preview
+
+    def _on_current_names(self, recipe: RecipeSpec, before: Sequence[StagePlan], project: ProjectManifest) -> RecipeSpec:
+        """이전 실행의 계획을 지금 이름으로: 실행 뒤에 PKG·시편 ID나 케이스 이름을 바꿨으면 계획의 케이스와 대상을 따라 바꾼다."""
+        names = current_names([c for st in before for c in st.cases], project.cases)
+        if names:
+            recipe = replace(recipe, stages=tuple(replace(st, cases=tuple(names.get(c, c) for c in st.cases))
+                                                  for st in recipe.stages))
+        if project.package(recipe.project_inputs.package) is not None:
+            return recipe
+        ids = {c for st in recipe.stages for c in st.cases}
+        now = self._links.plan_package(ids).package_id if self._links is not None else None
+        now = now or next((p for c in project.cases if c.case_id in ids and (p := specimen_package(project, c))), None)
+        return replace(recipe, project_inputs=replace(recipe.project_inputs, package=now)) if now else recipe
 
     @staticmethod
     def _carried_note(carried: Sequence[tuple[str, str]]) -> str:

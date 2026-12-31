@@ -382,7 +382,7 @@ def test_link_follows_the_specimen(pc):
     ps.update_package(tape_package("dcb", default_coupon("enf")))
     assert project_of(a).library_link("dcb") is None                     # 다른 종류가 됐다
     register(a, "dcb", "enf_std")
-    ps.delete_package("dcb")
+    a.specimens.delete("dcb")
     assert (pc.tmp / "a" / "project.json").read_text(encoding="utf-8") == text.replace(
         text[text.index('"packages"'):text.index('"project_id"')], "") or project_of(a).library_specimens == ()
 

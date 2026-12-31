@@ -9,7 +9,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, Mapping, Sequence
+from typing import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
 import numpy as np
 
@@ -201,6 +201,26 @@ def check_package_slot(old: PackageSpec | None, package: PackageSpec, *, allow_d
     if old is None and len(package.package_id) > MAX_NEW_PACKAGE_ID:
         raise _invalid(f"새 {'시편' if is_specimen(package) else 'PKG'} ID {package.package_id!r}는 {MAX_NEW_PACKAGE_ID}자 "
                        f"이하여야 한다({len(package.package_id)}자) — 시험 모델 이름 규칙", "package.package_id")
+
+
+def _in_use(package: PackageSpec, cases: Sequence[str]) -> MatfitError:
+    what = "시편" if is_specimen(package) else "PKG"
+    return _invalid(f"{what} {package.package_id}를 쓰는 케이스가 있어 지울 수 없습니다: {', '.join(cases)}", "package_id")
+
+
+def without_package(m: "ProjectManifest", package_id: str, case_ids: Collection[str] = ()) -> "ProjectManifest":
+    """매니페스트에서 PKG·시편과 케이스 `case_ids`를 뺀 것(순수). 그 PKG의 시편 연결과 라이브러리 연결도 빼고 재료 기준값·탐색 범위·카드
+    연결은 남긴다. `case_ids` 말고도 쓰는 케이스가 있으면 INVALID_INPUT, 없는 PKG·시편이면 NOT_FOUND."""
+    pkg = m.package(package_id)
+    if pkg is None:
+        raise MatfitError(ErrorCode.NOT_FOUND, f"시편을 찾을 수 없습니다: {package_id}")
+    linked = {s.specimen_id for s in m.specimens if s.package_id == package_id}
+    cases = tuple(c for c in m.cases if c.case_id not in case_ids)
+    if used := [c.case_id for c in cases if c.specimen_id in linked]:
+        raise _in_use(pkg, used)
+    return replace(m, packages=tuple(p for p in m.packages if p.package_id != package_id), cases=cases,
+                   specimens=tuple(s for s in m.specimens if s.specimen_id not in linked),
+                   library_specimens=tuple(k for k in m.library_specimens if k.package_id != package_id))
 
 
 def coupon_card_issue(package: PackageSpec, material: str, card_kind: str) -> str:
@@ -518,8 +538,9 @@ def dataset_meta_path(dataset_id: str) -> str:
     return f"{NORMALIZED_DIR}/{dataset_id}/meta.json"
 
 
-def load_observation(files: ProjectFiles, meta_rel: str, expect_sha256: str | None = None) -> ObservationSet:
-    """정규화 데이터셋 `meta.json`(과 target.csv·band.csv)을 ObservationSet으로 읽는다."""
+def load_observation(files: ProjectFiles, meta_rel: str, expect_sha256: str | None = None, *, case_id: str = "") -> ObservationSet:
+    """정규화 데이터셋 `meta.json`(과 target.csv·band.csv)을 ObservationSet으로 읽는다. `case_id` = 이 데이터를 쓰는 케이스(비우면 등록할
+    때의 케이스). 케이스를 복제했거나 이름을 바꾸면 등록할 때의 케이스와 다르고, 평가는 이 이름으로 케이스를 찾는다."""
     import json
 
     meta = json.loads(files.read_bytes(meta_rel, expect_sha256))
@@ -540,7 +561,7 @@ def load_observation(files: ProjectFiles, meta_rel: str, expect_sha256: str | No
                          source_hashes=tuple(meta["source_hashes"]))
     qc = decode(InstrumentQC | None, meta.get("qc"))
     return ObservationSet(
-        dataset_id=meta["dataset_id"], case_id=meta["case_id"], role=meta["role"], target=target,
+        dataset_id=meta["dataset_id"], case_id=case_id or meta["case_id"], role=meta["role"], target=target,
         band=band, replicates=tuple(meta["replicates"]), failure_observed=meta["failure_observed"],
         qc=qc, target_choice=meta["target_choice"],
     )
@@ -590,8 +611,6 @@ class ProjectService:
         self.last_load_gap = ""         # 마지막 데이터 등록에서 하중을 데이터에 맞추지 못한 이유(맞췄으면 빈 글)
         self.last_profile_retargets: tuple[str, ...] = ()
         self._cards: MaterialCardLibrary | None = None   # 전역 재료카드 라이브러리(단계 18), bootstrap이 붙인다
-        self._methods_for: object | None = None        # 시편 → 대상으로 켠 시험 레시피(시편 삭제 거절), bootstrap이 붙인다
-        self._method_tabs: object | None = None        # 시편 → 그 시험 레시피가 있는 탭의 이름
         self._recipe_tabs: Callable[[], Sequence[str]] | None = None     # 시험 레시피가 있는 탭 키, bootstrap이 붙인다
         self._method_friction: object | None = None    # 조건 케이스 마찰 → 방법(단계 18 D2), bootstrap이 붙인다
         self.last_friction_methods: tuple[str, ...] = ()     # 마지막 set_friction이 같은 값을 쓴 방법
@@ -865,17 +884,21 @@ class ProjectService:
         return tuple(mm for status, mm in _toe_rows(meta.get("import")) if status == "found")
 
     def dataset_shared_from(self, case_id: str) -> str | None:
-        """케이스 데이터셋이 다른 케이스에 등록된 것(케이스 복제로 공유)이면 그 케이스 ID, 아니면 None."""
+        """케이스 데이터셋이 다른 케이스에 등록된 것(케이스 복제로 공유)이면 그 케이스 ID, 아니면 None. 등록한 케이스가 이름을 바꿨거나
+        없어졌으면 같은 데이터를 쓰는 첫 케이스가 등록한 케이스다."""
         import json
 
-        case = self.load().case(case_id)
+        m = self.load()
+        case = m.case(case_id)
         if case is None or case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
             return None
         try:
             owner = json.loads(self._files.read_bytes(dataset_meta_path(case.dataset_id))).get("case_id")
         except (MatfitError, ValueError, AttributeError):
             return None
-        return str(owner) if owner and owner != case_id else None
+        same = [c.case_id for c in m.cases if c.dataset_id == case.dataset_id]
+        owner = str(owner) if owner in same else same[0]
+        return owner if owner != case_id else None
 
     def observation(self, case_id: str) -> ObservationSet:
         case = self.load().case(case_id)
@@ -883,7 +906,7 @@ class ProjectService:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
             raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 시험 데이터 없음")
-        return load_observation(self._files, dataset_meta_path(case.dataset_id))
+        return load_observation(self._files, dataset_meta_path(case.dataset_id), case_id=case_id)
 
     # -------------------------------------------------------------- 케이스·편집
 
@@ -964,11 +987,16 @@ class ProjectService:
                 raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
             return replace(m, cases=tuple(c for c in m.cases if c.case_id != case_id))
         m = self._mutate(fn)
-        self.last_recipe_refs = self._prune_recipes(self._files, case_id) if callable(self._prune_recipes) else ()
+        self.prune_recipe_refs((case_id,))
         return m
 
     def attach_recipe_pruner(self, fn: object) -> None:
         self._prune_recipes = fn
+
+    def prune_recipe_refs(self, case_ids: Iterable[str]) -> None:
+        """지운 케이스를 계획 파일의 단계에서도 뺀다(내역 = `last_recipe_refs`)."""
+        self.last_recipe_refs = tuple(r for cid in case_ids for r in self._prune_recipes(self._files, cid)  # type: ignore[operator]
+                                      ) if callable(self._prune_recipes) else ()
 
     def recipe_refs_note(self) -> str:
         """마지막 케이스 삭제가 레시피에서 뺀 내역(화면 안내용, 없으면 빈 문자열)."""
@@ -1097,45 +1125,6 @@ class ProjectService:
             return replace(m, library_specimens=tuple(sorted([*links, link], key=lambda k: k.package_id)))
         return self._mutate(fn)
 
-    def delete_package(self, package_id: str) -> ProjectManifest:
-        """테이프·압축 시편 삭제(단계 27 T2-1, 단계 29). PKG는 지우지 않는다(INVALID_INPUT). 케이스가 쓰는 시편이면 케이스 이름과 함께
-        거절하고, 대상으로 켠 시험 레시피가 있어도 그 이름과 함께 거절한다(지우면 레시피가 없는 시편을 가리킨다) — `_delete_refusal`.
-        케이스가 쓰지 않는 시편 연결(`specimens`)은 함께 지우고, 재료 기준값·탐색 범위·카드 연결은 남긴다."""
-        def fn(m: ProjectManifest) -> ProjectManifest:
-            refusal = self._delete_refusal(m, package_id)
-            if refusal is not None:
-                raise refusal
-            linked = {s.specimen_id for s in m.specimens if s.package_id == package_id}
-            return replace(m, packages=tuple(p for p in m.packages if p.package_id != package_id),
-                           specimens=tuple(s for s in m.specimens if s.specimen_id not in linked),
-                           library_specimens=tuple(k for k in m.library_specimens if k.package_id != package_id))
-        return self._mutate(fn)
-
-    def check_delete_package(self, package_id: str) -> None:
-        """`delete_package`가 거절할 시편이면 같은 오류를 지금 낸다(아무것도 쓰지 않는다). 화면이 '삭제할까요?'를 묻기 전에 부른다."""
-        refusal = self._delete_refusal(self.load(), package_id)
-        if refusal is not None:
-            raise refusal
-
-    def _delete_refusal(self, m: ProjectManifest, package_id: str) -> MatfitError | None:
-        """시편을 지울 수 없는 까닭(없으면 None): 없는 시편 · PKG · 케이스가 씀 · 대상으로 켠 시험 레시피가 있음."""
-        pkg = m.package(package_id)
-        if pkg is None:
-            return MatfitError(ErrorCode.NOT_FOUND, f"시편을 찾을 수 없습니다: {package_id}")
-        if not is_specimen(pkg):
-            return _invalid(f"{package_id}는 테이프 시편이 아니어서 지울 수 없습니다", "package_id")
-        linked = {s.specimen_id for s in m.specimens if s.package_id == package_id}
-        used = [c.case_id for c in m.cases if c.specimen_id in linked]
-        if used:
-            return _invalid(f"시편 {package_id}를 쓰는 케이스가 있어 지울 수 없습니다: {', '.join(used)}", "package_id")
-        methods = self._methods_for(pkg) if callable(self._methods_for) else ()
-        if not methods:
-            return None
-        tabs = self._method_tabs(pkg) if callable(self._method_tabs) else ()
-        tab = ", ".join(tabs) or ("압축" if is_compression(pkg) else "테이프 정적" if pkg.frame is None else "테이프 고속")
-        return _invalid(f"시편 {package_id}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {', '.join(methods)}. "
-                        f"{tab} 탭의 대상 시편에서 먼저 끄세요", "package_id")
-
     def set_jig_overrides(self, case_ids: Sequence[str], overrides: Mapping[str, float]) -> ProjectManifest:
         probe = JigProfile("probe", "three_point", 1.0, 1.0, 1.0)
         pairs = tuple(sorted((str(k), v) for k, v in overrides.items()))
@@ -1226,10 +1215,6 @@ class ProjectService:
             saved, warns = self._method_friction(follow, fs, fd, dc)
             self.last_friction_methods, self.last_friction_warnings = tuple(saved), tuple(warns)
         return out
-
-    def attach_methods_for(self, fn: object, tabs: object | None = None) -> None:
-        """(시편) → 그 시편을 대상으로 켠 시험 레시피 이름들, `tabs` = 그 레시피가 있는 탭 이름들: `delete_package`가 부른다."""
-        self._methods_for, self._method_tabs = fn, tabs
 
     def attach_recipe_tabs(self, fn: Callable[[], Sequence[str]]) -> None:
         """() → 시험 레시피가 하나라도 있는 모델 탭 키(`RecipeLinkService.recipe_tabs`): `project_tests`가 쓴다."""

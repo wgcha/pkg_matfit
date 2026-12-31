@@ -1,10 +1,10 @@
-"""시편 설계 탭의 압축 시편 편집기(계약 stage29-compression §9.1): 시편 고르기·새로 만들기·복사·삭제, 모양, 치수와 재료 이름.
+"""시편 설계 탭의 압축 시편 편집기(계약 stage29-compression §9.1): 시편 고르기·새로 만들기·복사·ID 변경·삭제, 모양, 치수와 재료 이름.
 
 테이프 시편 편집기(`CouponEditor`)와 같은 신호·메서드를 가져 페이지가 두 편집기를 같은 길로 다룬다.
 - 모양(원기둥·직육면체·원뿔대)은 시편의 값이다: 바꾸면 미저장 편집이고, 그 모양의 치수 칸만 보인다. 화면이 열린 동안에는 다른
   모양의 칸 값도 기억한다(저장할 때는 그 모양이 쓰는 칸만 남는다, `compression_spec.cleaned`). 시편이 없을 때 고른 모양은
   [새로 만들기]가 만들 모양이다.
-- [새로 만들기]·[복사]·[삭제]는 바로 저장한다. 칸의 값과 재료 값은 페이지의 [시편 저장]이 저장한다.
+- [새로 만들기]·[복사]·[ID 변경]·[삭제]는 바로 저장한다(뒤의 둘은 페이지의 창 `rename`·`remove`). 칸의 값과 재료 값은 페이지의 [시편 저장]이 저장한다.
 - 저장 안 한 편집이 있는지·버리기·저장하기는 재료 표를 가진 페이지가 정한다(`leave`·`unsaved`).
 - 오류는 저장과 같은 검사(`validate_package`), 저장을 막지 않는 경고는 `specimen_warnings`에서 읽는다.
 - 실물 모델(.k)은 이 편집기가 아니라 PKG 쪽 '상세 모델 가져오기'로 가져온다(계약 §8 A안). 그 안내 한 줄만 둔다.
@@ -29,9 +29,10 @@ from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.compression_diagram import CompressionDiagram
-from ap_pkg_matfit.ui.pages.coupon_editor import CHECK_MS, DELETE, DIAGRAM_HEIGHT, MAX_MM
+from ap_pkg_matfit.ui.pages.coupon_editor import CHECK_MS, DIAGRAM_HEIGHT, MAX_MM
 from ap_pkg_matfit.ui.pages.model_editors import PKG_ID_TIP, _dspin, check_package_id, issue_summary
-from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH, ask, say
+from ap_pkg_matfit.ui.pages.specimen_manage_actions import DELETE_TIP, RENAME_TIP
+from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH, say
 from ap_pkg_matfit.ui.pkg_preview import STATE_TEXT
 from ap_pkg_matfit.ui.view_models import describe_error
 
@@ -72,7 +73,8 @@ class CompressionEditor(QWidget):
         self.leave: Callable[[str], bool] = lambda _to: True
         self.unsaved: Callable[[], bool] = lambda: False
         self.created: Callable[[str], str] = lambda _id: ""
-        self.confirm_delete: Callable[[str], bool] = lambda text: ask(self, "시편 삭제", text)
+        self.ask_rename: Callable[[], str | None] = lambda: None  # [ID 변경]: 창을 띄워 바꾼다. 반환 = 새 ID
+        self.ask_delete: Callable[[], bool] = lambda: False       # [삭제]: 어디에 쓰이는지 보이고 지운다
 
         # ---------------------------------------------------------- 시편 줄(테이프 시편과 같은 틀)
         self.coupon_combo = QComboBox()
@@ -82,14 +84,16 @@ class CompressionEditor(QWidget):
         self.new_id_edit.setMinimumWidth(80)
         self.new_id_edit.setMaximumWidth(140)
         self.new_id_edit.setToolTip(PKG_ID_TIP)
-        self.new_btn, self.copy_btn, self.delete_btn = (QPushButton(t) for t in ("새로 만들기", "복사", "삭제"))
+        self.new_btn, self.copy_btn, self.rename_btn, self.delete_btn = (
+            QPushButton(t) for t in ("새로 만들기", "복사", "ID 변경", "삭제"))
         self.new_btn.setToolTip("고른 모양의 시편을 만들어 저장합니다. 새 ID를 비우면 자동으로 정합니다.")
         self.copy_btn.setToolTip("지금 시편(저장본)을 새 ID로 복사합니다.")
-        self.delete_btn.setToolTip("지금 시편을 지웁니다. 케이스가 쓰는 시편은 지울 수 없습니다.")
+        self.rename_btn.setToolTip(RENAME_TIP.format("시편"))
+        self.delete_btn.setToolTip(DELETE_TIP.format("시편"))
         srow = QHBoxLayout()
         srow.setSpacing(6)
         srow.addWidget(self.coupon_combo, 1)
-        for w in (self.new_id_edit, self.new_btn, self.copy_btn, self.delete_btn):
+        for w in (self.new_id_edit, self.new_btn, self.copy_btn, self.rename_btn, self.delete_btn):
             srow.addWidget(w)
 
         # ---------------------------------------------------------- 모양
@@ -165,6 +169,7 @@ class CompressionEditor(QWidget):
         self.coupon_combo.activated.connect(lambda _i: self.select_coupon(self.coupon_combo.currentData()))
         self.new_btn.clicked.connect(lambda: self.new_coupon())
         self.copy_btn.clicked.connect(lambda: self.copy_coupon())
+        self.rename_btn.clicked.connect(lambda: self.ask_rename())
         self.delete_btn.clicked.connect(lambda: self.delete_coupon())
         self._show()
 
@@ -266,7 +271,7 @@ class CompressionEditor(QWidget):
             self._last = self._open
         for w in (cb, self.delete_btn):
             w.setEnabled(bool(self._open))
-        for w in (self.copy_btn, *self.size_fields.values(), self.material_edit):
+        for w in (self.copy_btn, self.rename_btn, *self.size_fields.values(), self.material_edit):
             w.setEnabled(on)
         self.shape_combo.setEnabled(on or not self._open)     # 시편이 없으면 만들 모양을 고른다
         if form:
@@ -374,7 +379,7 @@ class CompressionEditor(QWidget):
         self.opened.emit()
         return True
 
-    # ================================================================ 만들기·복사·삭제(바로 저장)
+    # ================================================================ 만들기·복사·ID 변경·삭제(바로 저장)
     def _new_id(self, m: Any, base: str, like: CompressionSpecimen) -> str | None:
         """[새 ID] 칸(비우면 base, 있으면 base_2 …). 쓸 수 없으면(다른 시편·PKG가 쓰는 ID 포함) 이유를 보이고 None."""
         new = self.new_id_edit.text().strip() or free_id(base, {p.package_id for p in m.packages})
@@ -435,27 +440,13 @@ class CompressionEditor(QWidget):
         return None if new is None else self._create(new, spec, f"시편 복사: {src} → {new}(저장됨).")
 
     def delete_coupon(self) -> bool:
-        """[삭제]: 케이스나 시험 레시피가 쓰는 시편이면 묻기 전에 바로 거절한다(서비스와 같은 검사 `check_delete_package`). 저장 안
-        한 편집은 먼저 묻고 → 확인창 → 삭제."""
-        gone = self._open
-        if not gone:
-            return False
-        try:
-            self._app.project_service.check_delete_package(gone)      # 지울 수 없는 시편이면 '삭제할까요?'를 묻지 않는다
-        except Exception as e:  # noqa: BLE001 - 거절 이유를 그대로 보인다
-            self.tell(describe_error(e), "danger")
-            return False
-        if not self.leave(DELETE) or not self.confirm_delete(f"시편 '{gone}'을(를) 삭제할까요? 재료 값은 남습니다."):
-            return False
-        try:
-            self._app.project_service.delete_package(gone)
-        except Exception as e:  # noqa: BLE001 - 거절 이유를 그대로 보인다
-            self.tell(describe_error(e), "danger")
-            return False
-        self._open = ""
-        self.opened.emit()
-        self.tell(f"시편 {gone}을(를) 삭제했습니다.", "success")
-        return True
+        """[삭제]: 페이지의 창(`remove`)에서 확인하고 지운다."""
+        return bool(self._open) and self.ask_delete()
+
+    def renamed(self, old: str, new: str) -> None:
+        """시편 ID를 바꿨다: 다시 읽을 때 같은 시편이 열려 있게."""
+        self._open = new if self._open == old else self._open
+        self._last = new if self._last == old else self._last
 
     # ================================================================ 누른 칸 → 그림
     def eventFilter(self, obj: QObject, ev: QEvent) -> bool:  # noqa: N802 (Qt 이름)

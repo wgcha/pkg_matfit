@@ -12,6 +12,7 @@ import pytest
 
 from ap_pkg_matfit.agent.spec import Mode
 from ap_pkg_matfit.agent.toolset import build_toolset
+from ap_pkg_matfit.application.project_service import without_package
 from ap_pkg_matfit.application.virtual_test_service import DesignStudySpec, DesignVariant
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import TAPE_UNSUPPORTED_MSG, is_tape, tape_package
@@ -70,10 +71,10 @@ def test_saved_coupons_come_back(env, app):
 
 
 def test_a_project_without_coupons_is_written_as_before(env):
-    ps = env.app().project_service
+    app = env.app()
     before = (env.root / "project.json").read_bytes()
-    ps.update_package(tape_package("dcb", DCB))
-    ps.delete_package("dcb")
+    app.project_service.update_package(tape_package("dcb", DCB))
+    app.specimens.delete("dcb")
     assert (env.root / "project.json").read_bytes() == before
 
 
@@ -199,25 +200,23 @@ def test_delete_a_coupon(app):
     m = ps.load()
     ps.save(dataclasses.replace(m, baseline=ParameterSet.of({**m.baseline.as_dict(), "tape.coh_t0": 0.6}),
                                 specimens=(*m.specimens, Specimen("spec_dcb", "dcb"))))
-    ps.delete_package("dcb")
+    app.specimens.delete("dcb")
     after = ps.load()
     assert after.package("dcb") is None and after.packages == m.packages[:-1]
     assert after.baseline.as_dict()["tape.coh_t0"] == 0.6                 # 재료 값은 남는다
     assert after.specimens == m.specimens                                 # 쓰지 않는 연결은 같이 지운다
 
 
-def test_delete_is_only_for_unused_coupons(app):
+def test_a_used_coupon_is_not_deleted_without_its_cases(app):
     ps = app.project_service
-    assert rejected(ps.delete_package, "nope").code is ErrorCode.NOT_FOUND
-    e = rejected(ps.delete_package, B)
-    assert e.code is ErrorCode.INVALID_INPUT and "테이프 시편이 아니어서" in e.message
+    assert rejected(app.specimens.delete, "nope").code is ErrorCode.NOT_FOUND
     m = ps.load()
     ps.save(dataclasses.replace(
         m, specimens=(*m.specimens, Specimen("spec_dcb", "dcb")),
         cases=(*m.cases, dataclasses.replace(m.case("b_front"), case_id="t_1", specimen_id="spec_dcb", condition_id=None,
                                              bend_recipe_id=None, bend_recipe_hash=None))))
-    e = rejected(ps.delete_package, "dcb")
-    assert "t_1" in e.message and ps.load().package("dcb") is not None
+    e = rejected(app.specimens.delete, "dcb")
+    assert e.code is ErrorCode.INVALID_INPUT and "t_1" in e.message and ps.load().package("dcb") is not None
 
 
 # ---------------------------------------------------------------- 테이프 시편을 받지 않는 시험
@@ -263,7 +262,7 @@ def test_the_recipe_library_leaves_coupons_out(app):
 
 class Agent:
     def __init__(self, ctx, app) -> None:  # noqa: ANN001
-        self.ctx, self.ps = ctx, app.project_service
+        self.ctx, self.app, self.ps = ctx, app, app.project_service
 
     def call(self, name: str, **args):  # noqa: ANN003, ANN201
         return REG.call(self.ctx, name, args)
@@ -325,7 +324,7 @@ def test_agent_says_a_coupon_has_no_information(agent, env):
     for args in ({"tape": {"width_mm": 20.0}}, {"width_mm": 20.0}):
         err = agent.patch(**args)["error"]
         assert err["code"] == "INVALID_INPUT" and "테이프 시편 dcb에 치수와 재료 정보가 없어" in err["message"], args
-    agent.ps.delete_package("dcb")
+    agent.app.specimens.delete("dcb")
     assert agent.ps.load().package("dcb") is None
 
 
@@ -359,7 +358,8 @@ def test_a_removed_target_does_not_block_saving_the_method(env, app):
     """대상 PKG에 남아 있던 ID를 프로젝트에서 지웠어도 그 시험 레시피를 저장할 수 있고, 저장하면 그 ID는 빠진다."""
     svc = app.recipe_links.service("bend")
     app.recipe_links.set_applies_to("bend", "bend_m", [A, B, "dcb"])
-    app.project_service.delete_package("dcb")
+    ps = app.project_service
+    ps.save(without_package(ps.load(), "dcb"))                            # 대상은 그대로 두고 project.json에서만 뺀다
     m = svc.method("bend_m")
     assert "dcb" in m.applies_to
     app.recipe_links.save_method("bend", m)
@@ -370,7 +370,7 @@ def test_a_removed_target_does_not_block_saving_the_method(env, app):
 def test_agent_answers_for_packages_do_not_change(agent):
     with_coupon = [agent.get(package_id=p) for p in (A, B)]
     listed = [p for p in agent.get()["packages"] if p["package_id"] != "dcb"]
-    agent.ps.delete_package("dcb")
+    agent.app.specimens.delete("dcb")
     assert [agent.get(package_id=p) for p in (A, B)] == with_coupon and agent.get()["packages"] == listed
     assert not any("tape" in p for p in with_coupon)
     out = agent.patch(B, width_mm=13.0)
