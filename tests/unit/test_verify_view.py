@@ -60,7 +60,7 @@ def test_cell_lines_and_tone_for_every_state(cell, lines, tone):
 
 def test_cell_log_line():
     ev = SimpleNamespace(time_utc="2026-12-15T10:20:31Z", detail="재료 emc ← EMC_A(값 카드)")
-    assert vm.cell_log_line(ev, "Stage 시작") == "[10:20:31] Stage 시작 재료 emc ← EMC_A(값 카드)"
+    assert vm.cell_log_line(ev, "Stage 시작") == "[19:20:31] Stage 시작 재료 emc ← EMC_A(값 카드)"   # 서울 시간
     assert vm.cell_log_line(SimpleNamespace(time_utc="x", detail=""), "잡 완료") == "[x] 잡 완료"
 
 

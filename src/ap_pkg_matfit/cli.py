@@ -42,6 +42,7 @@ from ap_pkg_matfit.domain.hashing import to_jsonable
 from ap_pkg_matfit.domain.labels import APPROVAL_KO, MESSAGE_KO, REPORT_STATUS_KO, RUN_STATUS_KO, error_text, label
 from ap_pkg_matfit.domain.knowledge.catalog import ESTIMATE_NOTE, LAYER_KO
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, ROOM_TEMPERATURE_KO, summary_text, verdict_lines
+from ap_pkg_matfit.domain.local_time import seoul_text
 from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.scatter import SIGMA_DEFAULT, ScatterSpec
 
@@ -336,7 +337,7 @@ def _summary_text(s: Any) -> list[str]:
     return [f"실행 ID: {s.run_id}", f"상태: {label(RUN_STATUS_KO, status)} ({status})",
             f"승인: {label(APPROVAL_KO, approval)} ({approval})",
             f"단계: {s.stage_id or '-'}", f"진행: {s.done_count}/{planned}", f"마지막 기록 번호: {s.last_seq}",
-            f"오류 코드: {s.error_code or '-'}", f"갱신 시각: {s.updated_utc}"]
+            f"오류 코드: {s.error_code or '-'}", f"갱신 시각: {seoul_text(s.updated_utc)}"]
 
 
 def _cmd_run_status(args: argparse.Namespace, out: _Out) -> int:
@@ -350,7 +351,7 @@ def _cmd_run_events(args: argparse.Namespace, out: _Out) -> int:
     for e in app.run_service.events(args.run_id, args.after):  # type: ignore[arg-type]
         planned = "?" if e.planned_count is None else e.planned_count
         code = str(e.message_code)
-        out.emit(e, f"{e.seq} {e.time_utc} {e.state} {label(MESSAGE_KO, code)}({code}) 단계={e.stage_id or '-'} "
+        out.emit(e, f"{e.seq} {seoul_text(e.time_utc)} {e.state} {label(MESSAGE_KO, code)}({code}) 단계={e.stage_id or '-'} "
                     f"해석={e.job_id or '-'} {e.done_count}/{planned} {e.detail}".rstrip())
     return 0
 
@@ -632,7 +633,7 @@ def _cmd_cards_show(args: argparse.Namespace, out: _Out) -> int:
     e = lib.get(args.card_id)
     text = lib.card_text(args.card_id)
     lines = [_entry_line(e), f"원본 파일: {e.source_file}", f"단위계: {e.unit_system}",
-             f"가져온 시각: {e.imported_utc}"]
+             f"가져온 시각: {seoul_text(e.imported_utc)}"]
     lines += [f"  값 {k} = {v:.10g}" for k, v in e.values] + [f"  추정 {k} = {v:.6g}" for k, v in e.hint]
     lines += [f"  최적화 결과(적용 값) {k} = {v:.10g}" for k, v in e.fit_values]
     lines += [f"  곡선·표: {list(e.curves)}"] if e.curves else []
