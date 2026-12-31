@@ -12,11 +12,12 @@ from ap_pkg_matfit.application import goal_advisor as GA
 from ap_pkg_matfit.application import pipeline
 from ap_pkg_matfit.application.events import MessageCode, RunStatus
 from ap_pkg_matfit.application.recipe_compiler import FAILURE_MARGIN, REPLAY_REF
-from ap_pkg_matfit.application.run_service import RunRequest
+from ap_pkg_matfit.application.run_service import REPICK_NEEDS_REVIEW, RunRequest
 from ap_pkg_matfit.bootstrap import App
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.fit_goals import FULL, SLOPE, STRENGTH
 from ap_pkg_matfit.domain.hashing import to_jsonable
+from tests.fixtures.approval_helpers import make_preauthorized
 from tests.fixtures.broken_bend import (
     MODEL_BREAK_MM, broken_project, register_broken, set_baseline, write_recipe,
 )
@@ -180,6 +181,27 @@ def test_run_without_a_best_candidate_can_be_repicked(tmp_path: Path) -> None:
     child = repick(app, parent)
     assert solved(fx, child) == [] and status(app, child) == RunStatus.SUCCEEDED
     assert app.run_service._frozen_plan(child).continuation.parent_candidate_id == ""
+
+
+def test_repicked_run_waits_for_a_person_even_with_automatic_approval(tmp_path: Path) -> None:
+    """자동 승인 계획을 다시 고르면 목표를 낮춘 결과다: 자동으로 승인하지 않고, 그 실행에서 이어 간 추가 탐색도 사람이 승인한다."""
+    fx = broken_project(tmp_path)
+    app = fx.app()
+    by_hand = submit_and_run(app, RECIPE_PATH)
+    assert REPICK_NEEDS_REVIEW not in app.run_service.preview_repick(by_hand, STAGE).notes      # 원래 사람이 승인하던 계획
+    make_preauthorized(fx, allow_warnings=True)
+    app = fx.app()
+    parent = submit_and_run(app, RECIPE_PATH)
+    assert app.run_service._frozen_plan(parent).publish.approval_mode == "preauthorized"
+    assert app.run_service.preview_repick(parent, STAGE).notes[-1] == REPICK_NEEDS_REVIEW
+    child = repick(app, parent)
+    assert status(app, child) == RunStatus.SUCCEEDED and result(fx, child, "gate.json")["outcome"] == "passed"
+    assert app.run_service.status(child).approval_state not in ("approved", "held")
+    assert not list((fx.root / "runs" / child / "publish").rglob("*.k"))
+    more = app.run_service.continue_run(child, STAGE, 2)
+    for run in (child, more):
+        got, was = app.run_service._frozen_plan(run).publish, app.run_service._frozen_plan(parent).publish
+        assert (got.approval_mode, got.preauthorization_policy, got.outputs) == ("manual", None, was.outputs)
 
 
 def test_earlier_stages_are_carried_over(tmp_path: Path) -> None:

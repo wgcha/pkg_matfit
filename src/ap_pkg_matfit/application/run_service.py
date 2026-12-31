@@ -31,7 +31,7 @@ from .pipeline import (
     run_ancestors, stage_origin_run, wave_of_checkpoint,
 )
 from .ports import (
-    Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, RecipeReader, RecipeSpec, RunStore, RunSummary,
+    Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeReader, RecipeSpec, RunStore, RunSummary,
     RunUpdate, WorkerLauncher,
 )
 from .project_service import ProjectManifest, ProjectService
@@ -56,6 +56,12 @@ UNJUDGED_NOTE = "물리 타당성을 판정할 수 없습니다"
 _EVENT_PAGE = 1000
 # 추가 탐색(stage17 B)을 시작할 수 있는 끝난 실행
 _CONTINUABLE = (RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS, RunStatus.GATE_BLOCKED)
+REPICK_NEEDS_REVIEW = "다시 고른 결과는 자동으로 승인하지 않습니다. 6번 탭에서 검토하고 승인하세요"
+
+
+def _reviewed(publish: PublishSpec) -> PublishSpec:
+    """사람이 검토하고 승인하는 내보내기 설정(내보낼 것은 그대로)."""
+    return replace(publish, approval_mode="manual", preauthorization_policy=None)
 
 
 def _unfinished(s: RunSummary) -> bool:
@@ -661,7 +667,10 @@ class RunService:
             return self._projects.load()
 
     def _repick_plan(self, run_id: str, stage_id: str, key: str) -> tuple[RecipeSpec, str, str, RunPlan, RepickPreview]:
-        """이전 실행의 동결 계획에서 그 단계의 목표만 바꾼 계획(다시 컴파일하지 않는다)과 미리보기."""
+        """이전 실행의 동결 계획에서 그 단계의 목표만 바꾼 계획(다시 컴파일하지 않는다)과 미리보기.
+
+        승인 방식은 언제나 '검토 후 승인'으로 둔다: 자동 승인 기준은 원래 목표로 허가받은 것이라, 결과를 보고 목표를 낮춘 실행까지 사람
+        없이 승인하면 안 된다. 스냅샷의 계획도 같이 바꿔 이 실행에서 이어 가는 추가 탐색도 사람이 승인한다."""
         pplan = self._parent_plan(run_id, "다시 고를")
         pst = next((s for s in pplan.stages if s.stage_id == stage_id), None)
         if pst is None or pst.kind != "fit" or pst.search is None or pst.gate is None:
@@ -691,13 +700,16 @@ class RunService:
         new = replace(pst, objective=objective, gate=gate, optimizer_ref=REPLAY_REF, max_evaluations=len(past.candidates))
         plan = replace(pplan, stages=tuple(new if s.stage_id == stage_id else s for s in pplan.stages),
                        plugin_refs=tuple(sorted({*pplan.plugin_refs, REPLAY_REF})),
+                       publish=_reviewed(pplan.publish),
                        continuation=Continuation(run_id, stage_id, past.best_id or "", carried, notes, repick=True))
         snap = self._files.read_json(f"{run_dir(run_id)}/snapshot/recipe_resolved.json")
         recipe: RecipeSpec = decode(RecipeSpec, snap["recipe"])  # type: ignore[index]
         # 스냅샷의 계획에도 새 목표를 적는다: 이 실행에서 [추가 탐색…]을 하면 새 목표로 이어진다(탐색 방법은 원래대로)
-        recipe = replace(recipe, stages=tuple(
+        recipe = replace(recipe, publish=_reviewed(recipe.publish), stages=tuple(
             replace(s, objective=goal.objective, gate=replace(s.gate, profile=goal.gate)) if s.id == stage_id else s
             for s in recipe.stages))
+        if pplan.publish.approval_mode == "preauthorized":
+            notes += (REPICK_NEEDS_REVIEW,)
         if after.error_pct is not None and after.error_pct > gate.max_rel_error_pct and gate.policy == "stop":
             notes += (f"새 후보도 합격 기준({gate.max_rel_error_pct:g} %)을 넘어 이 단계에서 멈춥니다",)
         preview = RepickPreview(run_id, stage_id, goal.key, len(past.candidates), past.skipped, before, after,
