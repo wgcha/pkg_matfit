@@ -157,7 +157,7 @@ def test_package_decks_are_untouched(files):
     case = small_case()
     dyna(files).deck_builder.build(case, case.setup.output_request, WorkspaceRef("d"))
     assert set(files.read_json("d/deck_meta.json")) == {
-        "end_time_s", "model", "model_sha256", "material_sha256", "encoder_version", "test_id", "impactor"}
+        "end_time_s", "model", "model_sha256", "material_sha256", "encoder_version", "test_id", "impactor", "static_check"}
     mock(files).deck_builder.build(case, case.setup.output_request, WorkspaceRef("m"))
     assert "compression" not in files.read_json("m/deck.json")
 

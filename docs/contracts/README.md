@@ -52,6 +52,7 @@
 | 39 | [stage39-brittle-material.md](stage39-brittle-material.md) | 취성 재료 모델 '탄성+파단(취성)'(`brittle`): 소성 없이 인장 파단응력에서 요소 삭제, 모드가 쓰는 파라미터 규칙 한곳, 굽힘 단계에서 강도 찾기 |
 | — | [pkg-mesh-size.md](pkg-mesh-size.md) | 패키지 메쉬 크기 조절: 굽힘 시험 레시피의 크기 칸(바꾼 값만 저장), 확정 해시·실행까지 잇는 길, 요소 수 어림과 경고 |
 | — | [ball-layer.md](ball-layer.md) | 솔더 볼층 등가 재료 '볼층 등가(방향별)'(`ball_layer`): 솔더 본래 값과 채움 비율로 두께 방향·옆 방향 강성을 나눠 *MAT_002로, 볼 치수 계산 창, 되읽기 주석 |
+| — | [bend-deck-elements.md](bend-deck-elements.md) | 굽힘 LS-DYNA 덱의 요소(ELFORM -1 기본, 1점 적분 + 아워글래스 제어 선택)·one-way 접촉과 옵션 카드 A·B·C·하중 속도 점검 |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
 
 ## 1. 레이어 위치와 import 규칙

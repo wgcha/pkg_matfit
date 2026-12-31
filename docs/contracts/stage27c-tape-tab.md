@@ -135,7 +135,7 @@ auto_velocity: bool = False                                      # 속도도 데
 
 ### 4.3 결과 판독과 점검
 - `output.py`의 `_extra_flags`가 meta에 `tape_load`가 있을 때만 에너지를 읽어 `energy_flags(hist, load.time_at(0.1), carried=…)`를 낸다. `energy_invalid`(숫자가 아닌 에너지)는 결과를 믿을 수 없으므로 `NUMERICAL_FAILURE`로 올린다. 에너지 출력이 없으면 점검하지 못했다는 메모만 남긴다.
-- 확인: 지금 `quality_flags`는 어디에도 저장되지 않는다. 보일 글이 있는 표시(`energy_check.FLAG_NOTES`의 `kinetic_energy_high`·`energy_unchecked`)만 `Evaluation.notes`에 넣는다. 이 표시는 테이프에서만 나오므로 기존 결과의 바이트는 바뀌지 않는다. 요약 플래그가 되는 것은 `kinetic_energy_high`뿐이다(`domain/digest.py` `case_flags`). 결과 요약 플래그 `KINETIC_ENERGY_HIGH:<케이스>`와 6번 탭·리포트의 경고 한 줄 "하중을 너무 빠르게 주어 정적 결과로 보기 어렵습니다 — 종료 시간을 늘리세요"로 보인다.
+- 확인: 지금 `quality_flags`는 어디에도 저장되지 않는다. 보일 글이 있는 표시(`energy_check.FLAG_NOTES`의 `kinetic_energy_high`·`energy_unchecked`)만 `Evaluation.notes`에 넣는다. 이 표시는 테이프에서만 나오므로 기존 결과의 바이트는 바뀌지 않는다. 요약 플래그가 되는 것은 `kinetic_energy_high`뿐이다(`domain/digest.py` `case_flags`). 결과 요약 플래그 `KINETIC_ENERGY_HIGH:<케이스>`와 6번 탭·리포트의 경고 한 줄 "하중을 너무 빠르게 주어 정적 결과로 보기 어렵습니다 — 속도를 낮추거나 종료 시간을 늘리세요"로 보인다.
 - 결과를 읽지 못한 이유는 쉬운 말로만 적고, 출력 번호·파일 이름 같은 말은 프로그램 로그에 남긴다. PKG 시험의 글은 지금 그대로다.
 - 해석은 끝났는데 비교할 값을 계산하지 못한 후보(예: 최대 하중이 너무 일찍 나와 초기 강성을 구할 점이 모자람)는 이유를 `Evaluation.notes`와 진행 기록(`METRIC_MISSING` "지표 계산 못 함")에 남긴다(`objectives.unmeasured_reason`). 테이프만이고 PKG 시험의 저장 결과는 그대로다.
 

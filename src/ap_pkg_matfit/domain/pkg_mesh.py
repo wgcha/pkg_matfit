@@ -1,4 +1,4 @@
-"""굽힘 시험 레시피의 패키지 메쉬 크기(계약 docs/contracts/pkg-mesh-size.md). 메쉬 설정(`MeshSpec`) 가운데 사람이 고치는 칸만
+"""굽힘 시험 레시피의 패키지 메쉬 크기와 요소 계산 방식(계약 docs/contracts/pkg-mesh-size.md, bend-deck-elements.md). 메쉬 설정(`MeshSpec`) 가운데 사람이 고치는 칸만
 담고, 비운 칸(None)은 메쉬 설정 값을 그대로 쓴다. 소형충격은 같은 값을 `ChitMeshSpec`에 이미 갖고 있다."""
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from .errors import ErrorCode, Issue
 from .hashing import OMIT_DEFAULT
@@ -29,6 +29,12 @@ class PkgMesh:
 
 
 DEFAULT_PKG_MESH = PkgMesh()
+# 패키지 요소 계산 방식(LS-DYNA 굽힘 덱). full = 완전 적분 ELFORM -1(아워글래스 없음, 기본 — 12-31 사용자 "elform -1 해라"),
+# one_point = ELFORM 1 + 강성형 아워글래스 제어(IHQ 6, 빠름). GPU Dyna는 이 값과 무관하게 ELFORM 1만 푼다
+PkgElement = Literal["full", "one_point"]
+DEFAULT_PKG_ELEMENT: PkgElement = "full"
+PKG_ELEMENT_LABELS: Mapping[str, str] = MappingProxyType({
+    "full": "완전 적분(ELFORM -1)", "one_point": "1점 적분 + 아워글래스 제어(빠름)"})
 # 넣을 수 있는 가장 작은·큰 값(저장 검사와 화면 칸이 함께 쓴다)
 PKG_MESH_LIMITS: Mapping[str, tuple[float, float]] = MappingProxyType({
     "target_size_x_mm": (0.001, 100.0), "target_size_y_mm": (0.001, 100.0), "max_size_z_mm": (0.001, 10.0),
@@ -70,5 +76,5 @@ def own_values(spec: "MeshSpec", size: PkgMesh) -> PkgMesh:
     return PkgMesh(**{f.name: own(f.name) for f in dataclasses.fields(size)})  # type: ignore[arg-type]
 
 
-__all__ = ["DEFAULT_PKG_MESH", "PKG_MESH_LABELS", "PKG_MESH_LIMITS", "PkgMesh", "own_values", "pkg_mesh_issues",
-           "resolve_mesh"]
+__all__ = ["DEFAULT_PKG_ELEMENT", "DEFAULT_PKG_MESH", "PKG_ELEMENT_LABELS", "PKG_MESH_LABELS", "PKG_MESH_LIMITS",
+           "PkgElement", "PkgMesh", "own_values", "pkg_mesh_issues", "resolve_mesh"]

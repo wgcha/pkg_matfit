@@ -12,7 +12,7 @@ from .curves import FailureRule, FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
 from .friction import friction_issues, is_default
 from .hashing import OMIT_DEFAULT
-from .pkg_mesh import DEFAULT_PKG_MESH, pkg_mesh_issues
+from .pkg_mesh import DEFAULT_PKG_ELEMENT, DEFAULT_PKG_MESH, PKG_ELEMENT_LABELS, PkgElement, pkg_mesh_issues
 from .specimens import BEND_LINES, JIG_MATERIALS, BendLine, CaseSpec, ImpactorSpec, JigMaterial
 from .test_kinds import TEST_KINDS
 
@@ -91,6 +91,8 @@ class TestSetup:
     friction_static: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
     friction_dynamic: float | None = field(default=None, metadata={OMIT_DEFAULT: True})
     friction_decay: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
+    # 패키지 요소 계산 방식(굽힘 덱의 ELFORM·*HOURGLASS). 기본값이면 해시에서 빠진다
+    pkg_element: PkgElement = field(default=DEFAULT_PKG_ELEMENT, metadata={OMIT_DEFAULT: True})
 
 
 # 케이스별로 덮어쓸 수 있는 지그 치수(mm). profile_id·initial_gap_mm·허용차는 제외.
@@ -228,6 +230,10 @@ def validate_case(
     issues.extend(pkg_mesh_issues(case.pkg_mesh))
     if case.pkg_mesh != DEFAULT_PKG_MESH and not friction_allowed(test_ref):
         issues.append(_issue("pkg_mesh", "패키지 메쉬 크기는 굽힘 케이스에서만 쓸 수 있다"))
+    if case.pkg_element not in PKG_ELEMENT_LABELS:
+        issues.append(_issue("pkg_element", f"알 수 없는 요소 계산 방식: {case.pkg_element!r}"))
+    elif case.pkg_element != DEFAULT_PKG_ELEMENT and not friction_allowed(test_ref):
+        issues.append(_issue("pkg_element", "요소 계산 방식은 굽힘 케이스에서만 바꿀 수 있다"))
     # 굽힘 시험 레시피 칸(bend_recipe_*)은 굽힘 레시피 연결 시험(TestKind.recipe_link == "bend")의 것
     rid, rh = case.bend_recipe_id, case.bend_recipe_hash
     if (rid is None) != (rh is None):

@@ -82,7 +82,8 @@ src/ap_pkg_matfit/
     - `탄소성 (MAT_024)`: `*MAT_PIECEWISE_LINEAR_PLASTICITY` (항복응력 $\sigma_y$ 필수)
     - `탄소성 + EROSION`: MAT_024에 `*MAT_ADD_EROSION` 결합
 - **LS-DYNA 키워드 덱 빌더 (`infrastructure/solvers/lsdyna/deck.py`):**
-  - `*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE` 자동 생성.
+  - `*CONTACT_AUTOMATIC_ONE_WAY_SURFACE_TO_SURFACE` + 옵션 카드 A·B·C 자동 생성(GPU Dyna 덱은 `*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE`).
+  - 층은 완전 적분 요소 ELFORM -1(기본) 또는 1점 적분 + 아워글래스 제어.
   - 가압 지그에 `*BOUNDARY_PRESCRIBED_MOTION_RIGID` 부여.
   - `model.k` (형상/메쉬/접촉/경계)와 `material.k` (후보 물성 파라미터 카드)를 분리하여 `main.k`로 인클루드하는 고속 해석 구조.
 

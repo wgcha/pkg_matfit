@@ -1,4 +1,4 @@
-"""LS-DYNA ASCII 출력(rcforc·rbdout·nodout 최소 부분집합) 판독기. ASCII가 없으면 MPP `binout*`에서 rcforc·nodout을 읽는다.
+"""LS-DYNA ASCII 출력(rcforc·rbdout·nodout 최소 부분집합) 판독기. ASCII가 없으면 MPP `binout*`에서 읽는다.
 secforc(센서 단면력)는 항상 `binout*`에서 읽는다(덱이 binary 3으로 요청).
 
 세 형식 모두 합성 fixture(`tests/fixtures/lsdyna/`) 기준이다. 특히 nodout(변형체 임팩터 변위)은 실제 R16
@@ -6,6 +6,7 @@ secforc(센서 단면력)는 항상 `binout*`에서 읽는다(덱이 binary 3으
 CHIT(단계 8)은 충격 축이 x·y·z 어느 것이든 될 수 있어 rcforc·nodout의 x·y·z 성분을 모두 읽는다
 (`ChannelMap.component`). `_ID` 접촉의 rcforc 행 번호가 cid인지는 합성 fixture 기준이며 실파일 미검증이다.
 테이프 정적 시험(단계 27c §4.3)은 `deck_meta.json`의 `tape_load`로 알아보고, 에너지 점검과 쉬운 말의 실패 이유를 더한다.
+굽힘은 `static_check`가 있으면 같은 에너지 점검만 하고, 기록이 없으면 넘어간다(계약 bend-deck-elements).
 """
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ from ap_pkg_matfit.domain.tape_plan import TapeLoad, carried_energy
 
 from ...files.project_files import LocalProjectFiles
 from .energies import binout_energies, parse_glstat_energies
-from .lsda import binout_nodout, binout_rcforc, binout_secforc, read_lsda
+from .lsda import binout_nodout, binout_rbdout, binout_rcforc, binout_secforc, read_lsda
 
 _log = logging.getLogger(__name__)
 _RCFORC_RE = re.compile(r"^\s*(master|slave)\s+(\d+)\s+time\s+(\S+)\s+x\s+(\S+)\s+y\s+(\S+)\s+z\s+(\S+)")
@@ -39,6 +40,7 @@ _NUM_RE = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+)(?:[eE][-+]?\d+)?")
 _ERROR_TERM = "E r r o r   t e r m i n a t i o n"
 _COMPONENT = {"x": 1, "y": 2, "z": 3}
 _EARLY_FRACTION = 0.9
+_BINOUT = {"rcforc": binout_rcforc, "secforc": binout_secforc, "nodout": binout_nodout, "rbdout": binout_rbdout}
 _SIDE = "master"   # 접촉 힘은 시편(master) 쪽 값을 쓴다(부호 규칙은 OutputMapping.sign)
 
 
@@ -183,16 +185,14 @@ class LsDynaResultReader:  # ResultReader
         tree = self._binout(base)
         if tree is None:
             raise MatfitError(ErrorCode.OUTPUT_MISSING, f"출력 파일 없음: {base}/{source} (binout도 없음)")
-        if source == "secforc":
-            return binout_secforc(tree)
-        return binout_rcforc(tree) if source == "rcforc" else binout_nodout(tree)
+        return _BINOUT[source](tree)
 
     def _parse_source(self, base: str, source: str) -> dict:
         """출력 원천(rcforc·rbdout·nodout) → {키: [[t, x, y, z], …]}. rcforc 키는 (master|slave, 접촉 ID)."""
         if source == "secforc":
             return self._from_binout(base, source)
         text = self._text(f"{base}/{source}")
-        if text is None and source in ("rcforc", "nodout"):
+        if text is None and source in _BINOUT:
             return self._from_binout(base, source)
         if text is None:
             raise MatfitError(ErrorCode.OUTPUT_MISSING, f"출력 파일 없음: {base}/{source}")
@@ -219,9 +219,12 @@ class LsDynaResultReader:  # ResultReader
 
     def _tape_meta(self, base: str) -> dict | None:
         """테이프 정적 시험의 덱이면 `deck_meta.json`, 아니면 None(PKG 시험은 지금 그대로 읽는다)."""
-        text = self._text(f"{base}/deck_meta.json")
-        meta = None if text is None else json.loads(text)
+        meta = self._deck_meta(base)
         return meta if meta is not None and "tape_load" in meta else None
+
+    def _deck_meta(self, base: str) -> dict | None:
+        text = self._text(f"{base}/deck_meta.json")
+        return None if text is None else json.loads(text)
 
     def _energies(self, base: str) -> EnergyHistory | None:
         """에너지 이력: `binout*`의 glstat, 없으면 ASCII glstat. 쓸 기록이 없으면 None."""
@@ -241,10 +244,10 @@ class LsDynaResultReader:  # ResultReader
         return None
 
     def _extra_flags(self, base: str) -> tuple[str, ...]:
-        """테이프 정적 시험만: 하중을 너무 빠르게 줬는지 에너지로 점검한다. 발산한 에너지는 결과를 믿을 수 없어 실패다."""
+        """하중을 너무 빠르게 줬는지 에너지로 점검한다(테이프 정적 시험·굽힘). 테이프는 발산한 에너지면 실패다."""
         meta = self._tape_meta(base)
         if meta is None:
-            return ()
+            return self._bend_flags(base)
         hist = self._energies(base)
         if hist is None:
             return (UNCHECKED_FLAG,)
@@ -255,6 +258,17 @@ class LsDynaResultReader:  # ResultReader
             raise MatfitError(ErrorCode.NUMERICAL_FAILURE,
                               "에너지 기록에 숫자가 아닌 값(NaN·무한대)이 있습니다 — 계산이 발산했습니다")
         return (UNCHECKED_FLAG,) if kinetic_ratio(hist, start, carried) is None else flags
+
+    def _bend_flags(self, base: str) -> tuple[str, ...]:
+        """굽힘 덱(`static_check`)만. 볼 에너지 기록이 없거나 숫자가 아니면 표시 없이 로그만 남긴다 — 곡선 판독은 그대로다."""
+        check = (self._deck_meta(base) or {}).get("static_check")
+        if check is None:
+            return ()
+        hist = self._energies(base)
+        if hist is None or not hist.finite:
+            _log.info("%s: 에너지 기록이 없어 하중 속도를 점검하지 못했다", base)
+            return ()
+        return energy_flags(hist, float(check["start_s"]), carried=np.full(hist.time.shape, float(check["carried_mj"])))
 
     def _channel(self, base: str, ch: ChannelMap, parsed: dict[str, dict]) -> tuple[np.ndarray, np.ndarray]:
         """(시각, 부호·배율을 곱한 값). `parsed`에는 읽은 원천을 모아 둔다."""

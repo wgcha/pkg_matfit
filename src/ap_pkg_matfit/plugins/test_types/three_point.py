@@ -70,7 +70,7 @@ class ThreePointBending:
             bend_line=case.bend_line, span_offset_mm=float(case.span_offset_mm),
             support_material=case.support_material, punch_material=case.punch_material,
             friction_static=float(case.friction_static), friction_dynamic=_opt(case.friction_dynamic),
-            friction_decay=float(case.friction_decay),
+            friction_decay=float(case.friction_decay), pkg_element=case.pkg_element,
         )
 
     def profile(self, case: CaseSpec) -> MetricProfile:
