@@ -310,7 +310,7 @@ def test_new_ids_are_short_and_the_cut_cells_show_them_whole(comp, make_window, 
     assert [_case(app, c).test_id for c in made] == [IMPACT, STATIC, IMPACT, STATIC]
     assert {"cyl_1", "cyl_impact"} <= {c.case_id for c in app.project_service.load().cases}     # 기존 ID는 그대로
     for c in ("cyl_1", *made):
-        assert loads.table.item(_row(cp, c), 0).toolTip() == c
+        assert loads.table.item(_row(cp, c), 0).toolTip().splitlines()[0] == c
     cond = loads.table.cellWidget(_row(cp, made[0]), 1)
     assert cond.toolTip().splitlines()[0] == cond.currentText() == "comp_std"
     loads.new_id.setText("my_case")                                                # 직접 넣은 ID는 그대로 쓴다

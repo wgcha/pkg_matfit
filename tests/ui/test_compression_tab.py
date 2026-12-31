@@ -23,6 +23,7 @@ from ap_pkg_matfit.ui.pages.material_propose import C_EVIDENCE, C_LAYERS, SPECIM
 from ap_pkg_matfit.ui.pages.material_table import HARDENING, PARAMS
 from ap_pkg_matfit.ui.variable_diagram import ACCENT
 from tests.fixtures.compression import attach_compression, compression_unregistered
+from tests.fixtures.specimen_dialogs import cancel_manage, confirm_manage
 
 SIZES = ("height_mm", "diameter_mm", "top_diameter_mm", "length_mm", "width_mm")
 
@@ -151,18 +152,12 @@ def test_make_save_copy_delete_and_reopen(comp, make_window):
     assert ce.new_coupon() == "cyl_3" and _specimens(app)["cyl_3"].material == "al"
     assert [ce.coupon_combo.itemData(i) for i in range(ce.coupon_combo.count())] == ["cyl", "cyl_2", "cyl_3"]
     # 삭제: 확인창 → 지움(재료 값은 남는다). 취소하면 그대로
-    ce.confirm_delete = lambda _text: False
+    cancel_manage(mp)
     assert not ce.delete_coupon() and "cyl_3" in _specimens(app)
-    ce.confirm_delete = lambda _text: True
+    confirm_manage(mp)
     assert ce.delete_coupon() and ce.note.text() == "시편 cyl_3을(를) 삭제했습니다."
     assert set(_specimens(app)) == {"cyl", "cyl_2"} and ce.coupon_id == "cyl"
     assert app.project_service.load().baseline.as_dict()["al.sigma_y"] == 240.0
-    # 압축 시험 레시피가 대상으로 켠 시편은 서비스가 거절한다(글을 그대로 보인다)
-    svc = attach_compression(app)
-    svc.save_method(svc.new_method("comp_std", ("cyl",)))
-    mp.reload_project()
-    assert not ce.delete_coupon() and "대상으로 켠 시험 레시피가 있어 지울 수 없습니다" in ce.note.text()
-    assert "cyl" in _specimens(app)
     # 다시 열기: 시편만 바뀐 프로젝트가 아니므로 PKG 쪽부터, 압축 쪽은 첫 시편
     mp2 = make_window(app).pages["model"]
     assert mp2._side == "pkg" and _buttons(mp2) == {"pkg": True, "tape": False, "compression": True}
@@ -172,19 +167,18 @@ def test_make_save_copy_delete_and_reopen(comp, make_window):
     assert float(mp2.material_table.cell_text("al", "sigma_y")) == 240.0
 
 
-def test_a_specimen_in_use_is_refused_before_any_question(comp):
-    """시험 레시피가 대상으로 켠 시편: '삭제할까요?'·저장 여부를 묻기 전에 서비스와 같은 검사(`check_delete_package`)로 거절한다."""
+def test_deleting_a_target_takes_it_out_of_the_test_recipe(comp):
+    """시험 레시피가 대상으로 켠 시편: 어느 레시피인지 창에 보이고, 지우면 그 레시피의 대상에서 빠진다."""
     app, mp, ce, _mt = _cylinder(comp)
     svc = attach_compression(app)
     svc.save_method(svc.new_method("comp_std", ("cyl",)))
     mp.reload_project()
-    ce.height_spin.setValue(16.0)                                                  # 저장 안 한 편집도 그대로 둔다
-    ce.confirm_delete = lambda _t: pytest.fail("지울 수 없는 시편인데 '삭제할까요?'를 물었다")
-    mp.confirm_switch = lambda _t: pytest.fail("지울 수 없는 시편인데 편집을 저장할지 물었다")
-    assert not ce.delete_coupon()
-    assert ce.note.text().startswith("입력 오류: 시편 cyl를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: comp_std. 압축 탭")
-    assert ce.height_spin.value() == 16.0 and mp.unsaved_package() and "cyl" in _specimens(app)
-    assert mp.save_package()
+    asked = cancel_manage(mp)
+    assert not ce.delete_coupon() and "압축 comp_std" in asked[0].notes.text() and "cyl" in _specimens(app)
+    assert not asked[0].cases_check.isVisibleTo(asked[0]) and asked[0].ok_btn.isEnabled()      # 케이스는 없다
+    confirm_manage(mp)
+    assert ce.delete_coupon() and _specimens(app) == {} and svc.method("comp_std").applies_to == ()
+    assert ce.coupon_id == "" and not mp.unsaved_package() and not ce.rename_btn.isEnabled()
 
 
 def test_propose_reads_typed_values_before_saving_and_speaks_of_the_specimen(comp):
@@ -348,7 +342,7 @@ def test_other_lists_show_the_shape(comp):
 def test_new_widgets_have_help():
     ids = help_content.items_by_id()
     for name in ("ModelPage.side_buttons.compression",
-                 *(f"CompressionEditor.{k}" for k in ("coupon_combo", "new_id_edit", "new_btn", "copy_btn", "delete_btn",
+                 *(f"CompressionEditor.{k}" for k in ("coupon_combo", "new_id_edit", "new_btn", "copy_btn", "rename_btn", "delete_btn",
                                                       "shape_combo", "height_spin", "diameter_spin", "top_diameter_spin",
                                                       "length_spin", "width_spin", "material_edit"))):
         assert ids[name].text and ids[name].example, name
@@ -362,7 +356,7 @@ def test_every_compression_widget_has_help(comp):
     _app, mp, ce, _mt = comp
     widgets = [w for w in ce.findChildren(QWidget) if isinstance(w, (QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox))
                and not isinstance(w.parentWidget(), (QAbstractSpinBox, QComboBox))]
-    assert len(widgets) == 12
+    assert len(widgets) == 13
     assert [w for w in (*widgets, mp.side_buttons["compression"]) if help_tips.item_for(w) is None] == []
 
 

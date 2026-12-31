@@ -97,7 +97,7 @@ class CompressionPanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestP
         self.add_flow_tabs()
         self.loads.hint.setText(LOAD_HINT)
         self.loads.mode_tips = MODE_TIPS
-        self.loads.table.set_caps(LOAD_CAPS)
+        self.loads.table.set_caps(LOAD_CAPS, grow=0)
         self.load_save_btn.setToolTip("바꾼 속도·질량·종료 시간·Time step만 케이스에 저장합니다(시험 레시피와 무관, 다시 확정 불필요).")
         self.set_diagram(CompressionJigDiagram())
         self.split.widget(0).setMinimumWidth(LEFT_WIDTH)

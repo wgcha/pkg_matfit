@@ -66,7 +66,7 @@ grep으로 세고(`"bend"`·`"rig"`·`BEND_LINK`·`RIG_LINK`, `test_id`·`jig_ki
 | `project_service.py` 1531 `_auto_end_time` | 속도를 받아 시간을 계산 | 고침: §4.1(1-다) |
 | 같은 파일 1158 `fit_key_options`(PKG 없이), `agent/tools/plan.py` 285 `bounds_set` | 테이프 시편 재료가 빠져 `coh_*` 범위를 거절 | 고침: `bounds_set`이 테이프 시편마다 한 번 더 물어 합친다(3-나) |
 | 같은 파일 677·799, `agent/tools/plan.py` 621, `verify_service.py` 198 | `packages[0]`을 기본값으로 쓴다 | 677·799는 그 시험에 쓸 수 있는 첫 시편으로 고침(1-다). 621은 확정 연결이 있으면 오지 않고, 없으면 컴파일이 막아 그대로 둔다. 198은 기본 설정에서 테이프 시편과 케이스를 뺀다(막음, 3-다) |
-| 같은 파일 835 `delete_package` | 케이스가 쓰는 시편만 거절 | 고침: 그 시편의 시험이 쓰는 레시피가 대상으로 켜 두었어도 이름과 함께 거절한다. 굽힘 방법에 남은 테이프 대상처럼 쓰이지 않는 것은 막지 않는다(3-나) |
+| 같은 파일 835 `delete_package`(단계 41에서 `SpecimenManager.delete`로) | 케이스가 쓰는 시편만 거절 | 고침: 그 시편의 시험이 쓰는 레시피가 대상으로 켜 두었어도 이름과 함께 거절한다. 굽힘 방법에 남은 테이프 대상처럼 쓰이지 않는 것은 막지 않는다(3-나) |
 | `run_service.py` 214, `agent_policy.py` 248 | GPU 뒤 LS-DYNA 확인 | 막음: 컴파일이 GPU를 먼저 거절하므로 오지 않는다. 열지 않는다 |
 
 3번 상태 열(`recipe_steps.case_status`)과 4번의 다시 확정 경고(`stale_cases`)는 등록된 모든 어댑터를 돌므로 그대로 된다(확인). 가상검증은 테이프 시편 설계안을 이미 막고 있고(`verify_service.py` 221), 이번에 케이스도 뺀다.

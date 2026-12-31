@@ -550,15 +550,16 @@ class RecipeCompiler:
     def _stage_cases(self, stage: StageSpec) -> list[CaseSpec]:
         return [c for cid in stage.cases if (c := self._project.case(cid)) is not None and c.test_id == stage.test]
 
-    def _observed(self, refs: Sequence[ArtifactRef]) -> dict[str, CurveSeries]:
+    def _observed(self, cases: Sequence[CaseSpec], refs: Sequence[ArtifactRef]) -> dict[str, CurveSeries]:
         """케이스마다의 시험 곡선. 읽지 못한 데이터는 뺀다(다른 검사가 알린다)."""
-        out = {}
-        for ref in refs:
+        out, have = {}, {ref.path for ref in refs}
+        for c in cases:
+            if c.dataset_id is None or (rel := dataset_meta_path(c.dataset_id)) not in have:
+                continue
             try:
-                data = load_observation(self._files, ref.path)
+                out[c.case_id] = load_observation(self._files, rel).target
             except MatfitError:
                 continue
-            out[data.case_id] = data.target
         return out
 
     def _check_faster(self, stage: StageSpec, base: StageSpec, slow: Sequence[CaseSpec], path: str,
@@ -969,7 +970,7 @@ class RecipeCompiler:
             goals = test_kind.goals if test_kind is not None else ()
             before_failure = mode == "recipe" and objective is not None and objective.compare_range == "before_failure"
             judged = mode == "recipe" and objective is not None and judges_failure(objective)
-            curves = self._observed(obs) if judged or before_failure or (mode == "recipe" and goals) else {}
+            curves = self._observed(cases, obs) if judged or before_failure or (mode == "recipe" and goals) else {}
             told: set[str] = set()                # 아래 경고가 이미 말한 제안(같은 뜻을 두 번 알리지 않는다)
             if judged:
                 hint = f". {SLOPE_HINT}" if goals else ""

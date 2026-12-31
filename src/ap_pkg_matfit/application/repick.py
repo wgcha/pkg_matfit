@@ -82,7 +82,8 @@ def past_result(files: ProjectFiles, record: JobRecord) -> SimulationResult:
 
 
 def observations(files: ProjectFiles, st: StagePlan) -> dict[str, ObservationSet]:
-    return {c.case_id: load_observation(files, ref.path, ref.sha256) for c, ref in zip(st.cases, st.observations)}
+    return {c.case_id: load_observation(files, ref.path, ref.sha256, case_id=c.case_id)
+            for c, ref in zip(st.cases, st.observations)}
 
 
 def rescore(files: ProjectFiles, st: StagePlan, past: PastStage, objective: ObjectiveSpec) -> tuple[CandidateEvaluation, ...]:

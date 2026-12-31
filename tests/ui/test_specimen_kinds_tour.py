@@ -9,6 +9,7 @@ from dataclasses import replace
 from ap_pkg_matfit.domain.geometry import is_specimen
 from ap_pkg_matfit.ui.pages.recipe_steps import DONE, REDO
 from tests.fixtures.compression import attach_compression
+from tests.fixtures.specimen_dialogs import confirm_manage
 
 # (쪽, 종류·모양, 만들 때의 ID, 고칠 칸, 새 값). 원뿔대는 윗면을 아랫면보다 넓게 고친다
 TOUR = (("tape", "dcb", "dcb", "length_spin", 160.0), ("tape", "enf", "enf", "width_spin", 20.0),
@@ -42,7 +43,7 @@ def test_every_specimen_kind_is_made_changed_copied_deleted_and_reopened_the_sam
         mp.confirm_switch = lambda target: asked.append(target) or choice
 
     # ---- PKG: [새로 만들기] → 고치기 → 다른 쪽으로 갈 때 취소·저장
-    assert mp._side == "pkg" and mp.pkg_copy_btn.text() == "새로 만들기" and _visible(mp) == dict.fromkeys(mp.side_buttons, False)
+    assert mp._side == "pkg" and not mp.pkg_copy_btn.isEnabled() and _visible(mp) == dict.fromkeys(mp.side_buttons, False)
     assert mp.new_package() == "pkg_a"
     mp.package_editor.length_spin.setValue(16.0)
     assert mp.unsaved_package() and mp._pkg_step()[0] == REDO
@@ -84,12 +85,17 @@ def test_every_specimen_kind_is_made_changed_copied_deleted_and_reopened_the_sam
         answer("save")
         assert mp.show_side("pkg") and _saved(app, made, FIELD[field]) == value, kind
         assert mp._coupon_step(side)[0] == DONE
-        # 복사·삭제(바로 저장, 같은 글)
+        # 복사·ID 변경·삭제(바로 저장, 같은 글)
         assert mp.show_side(side) and ed.coupon_id == made
         copy = f"{made}_2"
         assert ed.copy_coupon() == copy and ed.note.text() == f"시편 복사: {made} → {copy}(저장됨)."
         assert _saved(app, copy, FIELD[field]) == value
-        ed.confirm_delete = lambda _text: True
+        confirm_manage(mp, new_id="other")
+        ed.rename_btn.click()
+        assert ed.coupon_id == "other" and ed.note.text() == f"{copy}의 ID를 other(으)로 바꿨습니다."
+        assert _saved(app, "other", FIELD[field]) == value and ps.load().package(copy) is None
+        confirm_manage(mp, new_id=copy)
+        assert mp.rename_open() == copy == ed.coupon_id
         assert ed.delete_coupon() and ed.note.text() == f"시편 {copy}을(를) 삭제했습니다."
         assert ps.load().package(copy) is None and ps.load().package(made) is not None
 

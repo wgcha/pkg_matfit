@@ -1288,7 +1288,7 @@ def recipe_split_scenes(qapp: QApplication, out: Path, shots: list[str]) -> None
     shots.append("33h_stage4_pkg_filter")
     dlg.close()
 
-    # 33i E0 PKG 고르기·복사: [PKG ▾] pkg_b → 새 ID pkg_c → [PKG 복사] → 편집기가 pkg_c
+    # 33i E0 PKG 고르기·복사: [PKG ▾] pkg_b → 새 ID pkg_c → [복사] → 편집기가 pkg_c
     win.tabs.setCurrentWidget(mp)
     mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
     assert mp.select_package("pkg_b"), mp.pkg_message.text()

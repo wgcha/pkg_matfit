@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from functools import partial
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
@@ -449,7 +449,7 @@ class StagePage(QWidget):
             tests = [r.test for r in self.model.rows]
             target = m.package(old) if old else None
             wrong = target is not None and bool(tests) and not same_kind(target, tests[0])    # 시험의 종류를 바꿨다
-            if self._new_plan or not old or wrong:
+            if self._new_plan or target is None or wrong:         # target이 없다 = 대상을 정하지 않았거나 그 PKG·시편을 지웠다
                 pi["package"] = plan_target(m, tests, cases) or old or ""
             pick = fn(cases)
         except Exception:  # noqa: BLE001 - 보조 동작: 실패하면 컴파일 검사가 알린다
@@ -466,6 +466,8 @@ class StagePage(QWidget):
         pi["package"] = new
         if self._new_plan or not new:
             return ""
+        if old and target is None:
+            return f"계획 대상 {old}이(가) 프로젝트에 없어 {new}(으)로 바꿨습니다"
         if not old or pick.package_id is None:
             return f"계획 대상을 정했습니다: {new}"
         pkg = self._app.project_service.load().package(new)
@@ -601,6 +603,18 @@ class StagePage(QWidget):
         self.rebuild_table()
         self._mark_dirty()
         self.message.setText(f"삭제된 케이스를 단계의 케이스 열에서 뺐습니다: {', '.join(gone)} — 저장하세요.")
+
+    def names_changed(self, packages: Mapping[str, str], cases: Mapping[str, str]) -> None:
+        """2. 모델에서 PKG·시편 ID나 케이스 이름을 바꿨다(계획 파일은 이미 새 이름이다): 화면의 계획과 가상검증 설정도 옛 이름 → 새
+        이름으로. 저장 안 한 편집은 그대로 둔다."""
+        for r in (*self.model.rows, *self._speed_removed):
+            r.cases = tuple(cases.get(c, c) for c in r.cases)
+        pi = self.model.recipe.get("project_inputs")
+        if isinstance(pi, dict) and pi.get("package") in packages:
+            pi["package"] = packages[pi["package"]]
+        if self.model.rows:
+            self.rebuild_table()
+        self.verify.names_changed(packages, cases)
 
     # ---- 불러오기·저장
     def _rel(self) -> str:

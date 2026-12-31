@@ -46,13 +46,14 @@ def rejected(fn, *args) -> tuple[str, str]:  # noqa: ANN001, ANN002
 
 def test_saved_frames_come_back_and_packages_keep_their_bytes(env):
     path = env.root / "project.json"
-    ps = env.app().project_service
+    app = env.app()
+    ps = app.project_service
     before = path.read_bytes()
     ps.update_package(frame_package("frame_a", FRAME))
     ps.update_package(tape_package("dcb", default_coupon("dcb")))
     assert b'"frame"' in path.read_bytes() and env.app().project_service.load().package("frame_a").frame == FRAME
     for pid in ("frame_a", "dcb"):
-        ps.delete_package(pid)
+        app.specimens.delete(pid)
     assert path.read_bytes() == before
 
 
@@ -88,15 +89,6 @@ def test_the_other_tests_refuse_a_frame(app):
     pkg = app.project_service.load().package("frame_a")
     for svc, method in ((app.bend_recipes, "bend_m"), (app.rig_recipes, "chit_m")):
         assert any(TAPE_UNSUPPORTED_MSG in i.message for i in svc.package_issues(svc.method(method), pkg))
-
-
-def test_deleting_a_target_frame_names_its_own_tab(app):
-    ps = app.project_service
-    for package in (frame_package("frame_a", FRAME), tape_package("dcb", default_coupon("dcb"))):
-        ps.update_package(package)
-    ps.attach_methods_for(lambda _pkg: ("std",))
-    assert "테이프 고속 탭의 대상 시편에서 먼저 끄세요" in rejected(ps.delete_package, "frame_a")[1]
-    assert "테이프 정적 탭의 대상 시편에서 먼저 끄세요" in rejected(ps.delete_package, "dcb")[1]
 
 
 def test_the_report_lists_the_given_tape_values_of_a_frame(env, app):

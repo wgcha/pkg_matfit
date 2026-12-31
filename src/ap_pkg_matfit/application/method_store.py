@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
@@ -28,9 +28,9 @@ from ap_pkg_matfit.domain.refs import ArtifactRef
 from ._codec import decode
 from .ports import ProjectFiles
 from .recipe_combos import (
-    ComboStatus, check_applies_to, check_method_id, combo_cases, combo_id, index_methods, index_payload, method_cases,
-    method_changed_reason, not_combo_error, orphan_adopted_message, orphan_method_error, split_combo, sync_targets,
-    unknown_package, write_index_methods,
+    ComboStatus, carry_order, check_applies_to, check_method_id, combo_cases, combo_id, index_methods, index_payload,
+    method_cases, method_changed_reason, not_combo_error, orphan_adopted_message, orphan_method_error, split_combo, swapped_targets,
+    sync_targets, unknown_package, write_index_methods,
 )
 
 if TYPE_CHECKING:
@@ -341,6 +341,39 @@ class MethodStore(Generic[M, R]):
                 out.append(Issue(e.code, f"applies_to.{p}", e.message))
             out += self.package_issues(method, pkg)
         return out
+
+    def replace_target(self, method_id: str, old: str, new: str | None) -> bool:
+        """대상 ID `old`를 같은 자리에서 `new`로 바꾸거나(대상 ID 바꾸기) 뺀다(None, 대상 삭제). 대상이 아니면 False(쓰기 없음)."""
+        m: Any = self.method(method_id)
+        if old not in m.applies_to:
+            return False
+        self._write_method(replace(m, applies_to=swapped_targets(m.applies_to, old, new)))
+        return True
+
+    def carry_combo(self, method_id: str, old: str, new: str, hashes: Collection[str]) -> tuple[str, ...]:
+        """대상 ID를 `old` → `new`로 바꿀 때 확정본 `hashes`를 새 ID의 조합 폴더로 이어 옮긴다(확정 순서대로). 치수가 같아 확정 해시는
+        그대로이고, 읽을 수 없는 확정본은 건너뛴다. 옛 폴더는 남긴다(지난 실행이 읽는다). 반환 = 옮긴 해시."""
+        src, dst = combo_id(method_id, old), combo_id(method_id, new)
+        out = []
+        for h in carry_order(self.folder.confirmed_hashes(self._files, src), hashes):
+            try:
+                self.folder.relist(self._files, self._load(dst, h))      # 예전에 이 ID로 쓰던 것과 내용이 같다
+                out.append(h)
+                continue
+            except MatfitError:
+                pass
+            try:
+                rec: Any = self._load(src, h)
+            except MatfitError:
+                continue
+            here, there = self.folder.snapshot_dir(src, h), self.folder.snapshot_dir(dst, h)
+            for rel in self._files.list_names(here, ""):                  # type: ignore[attr-defined]
+                name = rel.rsplit("/", 1)[-1]
+                if name != "recipe.json":
+                    self._files.write_bytes_atomic(f"{there}/{name}", self._files.read_bytes(rel), kind=self.folder.recipe_kind)
+            self.folder.write_recipe(self._files, replace(rec, recipe_id=dst, package=replace(rec.package, package_id=new)))
+            out.append(h)
+        return tuple(out)
 
     # -------------------------------------------------------------- 확정 상태·케이스 연결
 

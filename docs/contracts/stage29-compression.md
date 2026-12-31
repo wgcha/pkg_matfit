@@ -61,7 +61,7 @@ grep으로 세고(`is_tape(`·`TAPE_TESTS`·`IMPORTED_TESTS`·`package_test_issu
 | `domain/chit_spec.py` 238 `package_geometry_hash` | 테이프·가져온 모델·적층 | 254(`if pkg.blocks:`) 앞에 압축 갈래(§3.3)(C1) |
 | `application/project_service.py` 166~167·176 `check_package_slot` | PKG↔테이프 ID 덮기 거절, 글의 "시편/PKG" | 비교를 시편 종류 셋(pkg·tape·compression)으로, 글에 "압축 시편"(C1) |
 | 같은 파일 843 `update_package` | `what = "시편" if is_tape` | `is_specimen`으로(C1) |
-| 같은 파일 875·881~886 `delete_package` | 테이프 시편만 지움, 탭 이름 "테이프 정적" | 875를 `is_specimen`으로, 881 앞에 압축 시편이면 "압축 탭의 대상 시편에서 먼저 끄세요"로 거절하는 두 줄(C1) |
+| 같은 파일 875·881~886 `delete_package`(단계 41에서 `SpecimenManager.delete`로) | 테이프 시편만 지움, 탭 이름 "테이프 정적" | 875를 `is_specimen`으로, 881 앞에 압축 시편이면 "압축 탭의 대상 시편에서 먼저 끄세요"로 거절하는 두 줄(C1) |
 | 같은 파일 1202 `fit_key_options` | `package_id`가 없으면 테이프 시편을 뺀다 | `not is_specimen(p)`(같은 재료 이름의 PKG 모드가 "plastic"으로 덮이지 않게)(C1) |
 | `ui/pages/model_page.py` 57 `SIDES`, 78~80 `tab_side`, 155 `_has`, 181~183 종류 콤보, 205~218 쪽 단추, 367~369 `_tape_side()`(22곳에서 씀), 376~384 `_sync_side` | PKG \| 테이프 시편 두 쪽 | 셋째 쪽 "압축 시편"(§9.1)(C2). 구현: 편집기·미리보기를 쪽 이름 사전(`_editors`·`_previews`)에 두고, `_tape_side()`는 테이프 전용 갈래(카드·빠진 재료 안내·기본 재료)에만 남겼다. `side_of(package)`, `tab_side`의 압축 갈래(시험이 모두 `COMPRESSION_TESTS`면 "compression")도 C2에서 했다 |
 | 같은 파일 532·709·783·1217 | `is_tape`로 PKG 목록을 거름 | `is_specimen`(C2) |
@@ -610,7 +610,7 @@ $#     pid        vx        vy        vz       vxr       vyr       vzr
 - 방식 칸은 `CaseLoadTable(modes=per_case_test)`의 `C_MODE` 열이다. 콤보 글은 두 이름에 함께 든 말을 뺀 "준정적"·"충격"(8열을 1280 폭에 넣으려고), 전체 이름은 말풍선. 바꾸면 `set_case_test` 후 "{케이스}: 방식을 {이름}(으)로 바꿔 저장했습니다 — 속도·종료 시간이 그 방식의 처음 값이 됐으니 확인하세요."
 - 데이터가 붙은 케이스의 방식 칸은 잠그지 않고 열어 두되, 바꾸면 서비스 거절 글을 그대로 보이고 콤보를 되돌린다(말풍선에 까닭). 잠긴 칸은 왜 못 고치는지 보이지 않아서다.
   거절은 저장 안 한 하중 편집을 저장하기 **전에** 서비스와 같은 판정(`ProjectService.check_case_test`, `set_case_test`와 같은 `_retargeted`)으로 본다 — 거절될 바꾸기에서는 프로젝트 파일을 쓰지 않고, 고치던 글자는 칸에 남는다(`ui/test_compression_panel.py` 거절 전후 바이트 같음).
-- 방법 화면 [하중 추가]의 새 케이스 ID 짓는 법은 연결 속성 `RecipeLink.new_case_id`("" 굽힘·CHIT, `"condition_target"` 테이프 정적·압축, `"target"` 테이프 고속)가 정한다. 화면은 연결 종류 이름을 나열하지 않는다(`test-kind.md` 표).
+- 방법 화면 [하중 추가]의 새 케이스 ID 짓는 법은 연결 속성 `RecipeLink.new_case_id`("" 굽힘·CHIT·테이프 정적, `"target"` 테이프 고속, `"target_tag"` 압축)가 정한다. 화면은 연결 종류 이름을 나열하지 않는다(`test-kind.md` 표).
 - 질량 칸: 충격은 필수(비우면 저장 거절), **준정적은 잠근다**(설명서 `load_defaults`에 `mass`가 없음 — 처방 속도에서는 질량이 반력에 거의 들지 않는다, D15 안내). 위 "두 방식 모두 연다"와 다르다. 준정적 질량이 필요해지면 `COMPRESSION_STATIC.load_defaults`에 `mass`를 더하면 칸이 열린다.
 - 속도 단위는 지금 하중 표처럼 mm/s다(m/s로 바꾸지 않았다).
 - 추가 줄의 방식 콤보(`new_test`)는 선택한 줄의 방식을 따른다. 굽힘·CHIT 방법 화면은 `modes`를 주지 않아 그대로다.

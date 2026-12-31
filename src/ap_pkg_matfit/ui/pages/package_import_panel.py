@@ -26,6 +26,7 @@ KEEP_TEXT = "원본 그대로 넣는 카드 유지"
 MOUNT_COLOR = "#F97316"
 FACE_KO = {"-z": "−z (아래)", "+z": "+z (위)", "-x": "−x", "+x": "+x", "-y": "−y", "+y": "+y"}
 PART_COLORS = CHIT_LAYER_COLORS + ("#14B8A6", "#F59E0B", "#84CC16", "#8B5CF6", "#0EA5E9")
+EMPTY_TEXT = "사내 패키지 상세 .k(고체 요소)를 가져오면 파트·재료가 표시됩니다."
 APPLY_DELAY_MS = 400           # 값 변경 → 자동 적용까지 지연(연달아 바꿀 때 한 번만 저장)
 
 
@@ -42,7 +43,7 @@ class PackageImportPanel(QWidget):
         self.import_btn = QPushButton("패키지 .k 가져오기")
         theme.set_role("primary", self.import_btn)
         self.pkg_combo = QComboBox()
-        self.summary = QLabel("사내 패키지 상세 .k(고체 요소)를 가져오면 파트·재료가 표시됩니다.")
+        self.summary = QLabel(EMPTY_TEXT)
         self.summary.setWordWrap(True)
         self.warnings = QLabel("")
         self.warnings.setWordWrap(True)
@@ -148,6 +149,27 @@ class PackageImportPanel(QWidget):
         pick = cur if cur in {p.package_id for p in pkgs} else (pkgs[0].package_id if pkgs else None)
         if pick:
             self.show_package(pick)
+        elif cur:
+            self._show_empty()                 # 보이던 패키지를 지웠고 남은 것이 없다
+
+    def _show_empty(self) -> None:
+        """가져온 패키지가 없는 처음 화면으로."""
+        self.package_id = None
+        self._apply_timer.stop()
+        self._filling = True
+        try:
+            self.table.setRowCount(0)
+            self.mount_combo.clear()
+        finally:
+            self._filling = False
+        self.summary.setText(EMPTY_TEXT)
+        self.warnings.setText("")
+        self.mount_note.setVisible(False)
+        self._say("")
+        self.viewer.canvas.clear()
+        self.viewer.info.setText("")
+        if self.on_shown is not None:
+            self.on_shown()
 
     # ---- 가져오기
     def _pick_file(self) -> None:

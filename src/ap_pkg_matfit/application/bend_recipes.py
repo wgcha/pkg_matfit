@@ -16,7 +16,7 @@ import dataclasses
 import json
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
@@ -37,9 +37,10 @@ from ._codec import decode
 from .ports import ProjectFiles
 from .legacy_record import MigrationCache, reconfirm_reason
 from .recipe_combos import (
-    CONDITION_SEP, ComboStatus, check_applies_to, check_condition_key, check_method_id, combo_cases, combo_id,
+    CONDITION_SEP, ComboStatus, carry_order, check_applies_to, check_condition_key, check_method_id, combo_cases, combo_id,
     condition_key, condition_method, index_methods, index_payload, method_cases, method_changed_reason,
-    not_combo_error, orphan_adopted_message, pkg_changed_reason, split_combo, sync_targets, write_index_methods,
+    not_combo_error, orphan_adopted_message, pkg_changed_reason, split_combo, swapped_targets, sync_targets,
+    write_index_methods,
 )
 from .recipe_links import CompileScope, LinkEnv, RecipeLink
 from .registry import Registry
@@ -532,6 +533,29 @@ class BendRecipeService:
             self._files.write_json_atomic(method_path(method_id), dataclasses.replace(m, applies_to=clean),
                                           kind="bend_method")
         return clean
+
+    def replace_target(self, method_id: str, old: str, new: str | None) -> bool:
+        """적용 PKG ID `old`를 같은 자리에서 `new`로 바꾸거나 뺀다(None). 적용 PKG가 아니면 False(쓰기 없음)."""
+        m = self.method(method_id)
+        if old not in m.applies_to:
+            return False
+        self._files.write_json_atomic(method_path(method_id), dataclasses.replace(
+            m, applies_to=swapped_targets(m.applies_to, old, new)), kind="bend_method")
+        return True
+
+    def carry_combo(self, method_id: str, old: str, new: str, hashes: Collection[str]) -> tuple[str, ...]:
+        """PKG ID를 바꿀 때 확정본을 새 ID의 조합 폴더로 이어 옮긴다(`MethodStore.carry_combo`와 같은 규칙). 반환 = 옮긴 해시."""
+        src, dst = combo_id(method_id, old), combo_id(method_id, new)
+        out = []
+        for h in carry_order(confirmed_hashes(self._files, src), hashes):
+            try:
+                if not self._files.exists(snapshot_path(dst, h)):
+                    self._write(dst, dataclasses.replace(load_bend_recipe(self._files, src, h), recipe_id=dst, package_id=new))
+                load_bend_recipe(self._files, dst, h)
+            except MatfitError:
+                continue
+            out.append(h)
+        return tuple(out)
 
     def method_issues(self, method_id: str) -> tuple[Issue, ...]:
         """방법 검사(쓰기 없음): 구조(ID·시험·조건·메쉬 설정) + 적용 PKG마다 형상 검사(오류·경고). 조건이 없으면 오류."""
