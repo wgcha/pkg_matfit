@@ -21,6 +21,7 @@ from ap_pkg_matfit.application.ports import (
 )
 from ap_pkg_matfit.domain import dupont_calc, dupont_case, dupont_shear_calc, dupont_shear_case
 from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain.ball_array import plan_of
 from ap_pkg_matfit.domain.chit_geometry import contact_block
 from ap_pkg_matfit.domain.chit_spec import ChitBlock, RigRecipe
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
@@ -178,6 +179,10 @@ def _block_ei_at(d: dict, x: float) -> float:
             if f is None or "e" not in f:
                 raise MatfitError(ErrorCode.INVALID_INPUT, f"층 재료 {la['material']}의 e가 없다")
             t = float(z[i + 1]) - float(z[i])
+            if b.get("balls"):                 # 볼 배열: 볼끼리 떨어져 있어 옆 방향 강성이 거의 없다
+                area = w * (float(b["x1"]) - float(b["x0"]))
+                parts.append((plan_of(b["balls"]).as_layer(float(f["e"]), area).e_plane, w, t, 0.5 * (float(z[i]) + float(z[i + 1]))))
+                continue
             parts.append((float(f["e"]), w, t, 0.5 * (float(z[i]) + float(z[i + 1]))))
             for wh, h0, h1 in holes:
                 z0, z1 = max(h0, float(z[i])), min(h1, float(z[i + 1]))
@@ -351,7 +356,8 @@ def _span(box: dict, i: int) -> float:
 
 def _chit_blocks(asm: dict) -> list[ChitBlock]:
     return [ChitBlock(b["name"], int(b["index"]), int(b["on_block"]), float(b["a0"]), float(b["a1"]), float(b["b0"]),
-                      float(b["b1"]), int(b["first_layer"]), tuple(float(v) for v in b["layer_n"]), int(b.get("mold", -1)))
+                      float(b["b1"]), int(b["first_layer"]), tuple(float(v) for v in b["layer_n"]), int(b.get("mold", -1)),
+                      plan_of(b["balls"]) if b.get("balls") else None)
             for b in asm.get("blocks") or ()]
 
 
@@ -392,7 +398,7 @@ def _chit_block_ei(d: dict, blocks: list[ChitBlock], layers: list[dict], center_
         if n[-1] < n[0]:            # 후면: n이 바깥쪽으로 줄어든다 → 아래→위 순으로 뒤집는다
             n, mats = n[::-1], mats[::-1]
         geo.append({"x0": b.a0, "x1": b.a1, "y0": b.b0, "y1": b.b1, "layer_z": n, "layers": mats, "index": b.index,
-                    "mold": b.mold})
+                    "mold": b.mold, "balls": to_jsonable(b.balls)})
     dd = {"material": d["material"], "geometry": {"blocks": geo}}
     return 0.5 * (_block_ei_at(dd, a - _SECTION_EPS) + _block_ei_at(dd, a + _SECTION_EPS))
 
@@ -527,6 +533,10 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
                     flex += _mold_compliance(blocks, k, layers, lambda box: layer_mat(box)[0])
                     continue
                 ab = (b.a1 - b.a0) * (b.b1 - b.b0)
+                if b.balls is not None:
+                    box = layers[b.first_layer]
+                    flex += _span(box, 0) / (b.balls.as_layer(layer_mat(box)[0], ab).e_thick * ab)
+                    continue
                 flex += sum(_span(layers[i], 0) / (layer_mat(layers[i])[0] * ab)
                             for i in range(b.first_layer, b.first_layer + len(b.layer_n) - 1))
             k_b = 1.0 / flex

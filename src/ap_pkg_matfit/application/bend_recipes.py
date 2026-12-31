@@ -46,6 +46,7 @@ from .registry import Registry
 
 # 다단 블록 PKG(블록 2개 이상) 굽힘 케이스 경고(단계 16 §6)
 BLOCK_BEND_WARNING = "블록 적층 PKG: 보 이론 굽힘 응력(3FL/2bh²)은 근사 — 하중-변위로 비교 권장"
+BALL_BEND_WARNING = "볼 배열 PKG: 보 이론 굽힘 응력(3FL/2bh²)은 볼 높이까지 두께로 세어 실제보다 작게 나옵니다 — 하중-변위로 견주세요"
 
 if TYPE_CHECKING:
     from ap_pkg_matfit.domain.geometry import PackageSpec
@@ -369,6 +370,8 @@ class BendRecipeLink(RecipeLink):
                     warn(f"{path}.geometry.{i.path}", f"케이스 {c.case_id}: {i.message}")
             if len(package.blocks) >= 2:
                 warn("package.blocks", BLOCK_BEND_WARNING)
+            if package.balls is not None:
+                warn("package.balls", BALL_BEND_WARNING)
         rpath = f"cases.{c.case_id}.bend_recipe"
         pair = self.linked(c)
         if pair is None:

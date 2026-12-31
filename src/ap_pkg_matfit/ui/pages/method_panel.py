@@ -17,7 +17,7 @@ from typing import Any
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QScrollArea, QVBoxLayout, QWidget
 
-from ap_pkg_matfit.application.bend_recipes import BLOCK_BEND_WARNING, BendMethod, BendMethodCondition
+from ap_pkg_matfit.application.bend_recipes import BALL_BEND_WARNING, BLOCK_BEND_WARNING, BendMethod, BendMethodCondition
 from ap_pkg_matfit.application.method_fields import clash_note, merge_edits
 from ap_pkg_matfit.application.recipe_combos import condition_key, condition_method
 from ap_pkg_matfit.domain.geometry import is_layered, is_specimen
@@ -173,6 +173,8 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPane
         pkg = next((p for p in self._packages if p.package_id == package_id), None)
         if pkg is not None and len(getattr(pkg, "blocks", ()) or ()) >= 2:
             out.append(BLOCK_BEND_WARNING)
+        if getattr(pkg, "balls", None) is not None:
+            out.append(BALL_BEND_WARNING)
         return out
 
     def focus_field(self, tab: str, key: str | None, entry: ModelEntry) -> None:

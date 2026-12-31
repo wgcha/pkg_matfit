@@ -19,7 +19,7 @@ from ap_pkg_matfit.domain.ball_layer import BALL_LAYER
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (MAX_BLOCKS, MAX_LAYERS, Block, Layer, PackageSpec, block_centers,
                                            block_layer_indices, block_z_ranges, material_modes, mold_indices,
-                                           package_height, validate_package)
+                                           package_balls, package_height, validate_package)
 from ap_pkg_matfit.domain.material_modes import BRITTLE, MODE_KO
 from ap_pkg_matfit.domain.pkg_mesh import (
     DEFAULT_PKG_ELEMENT, PKG_ELEMENT_LABELS, PKG_MESH_LABELS, PKG_MESH_LIMITS, PkgMesh, own_values, resolve_mesh,
@@ -27,6 +27,7 @@ from ap_pkg_matfit.domain.pkg_mesh import (
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.pages.ball_array_box import BallArrayBox
 from ap_pkg_matfit.ui.pages.friction_box import FrictionBox, align_form_labels, in_range
 from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH
 from ap_pkg_matfit.ui.pkg_mesh_note import mesh_note
@@ -330,6 +331,8 @@ class PackageEditor(QWidget):
         lay.addLayout(mrow)
         lay.addWidget(self.table, 1)
         lay.addWidget(self.total_label)
+        self.ball_box = BallArrayBox()          # 볼 배열은 PKG 맨 아래 층(블록 1의 층 1)의 것이라 그 층이 보일 때만 보인다
+        lay.addWidget(self.ball_box)
         lay.addWidget(self.layer_hint)
         lay.addWidget(hint)
         self._check_timer = QTimer(self)        # 편집을 모아 한 번 검사(0 ms 단발)
@@ -343,6 +346,7 @@ class PackageEditor(QWidget):
         self.block_table.itemChanged.connect(self._block_item_changed)
         self.block_table.currentCellChanged.connect(lambda r, _c, _pr, _pc: self._current_block_changed(r))
         self.overmold_check.toggled.connect(lambda on: self.set_overmold(self._sel, on))
+        self.ball_box.changed.connect(self._emit_edited)
         self.length_spin.valueChanged.connect(lambda v: self._spin_to_block(C_L, v))
         self.width_spin.valueChanged.connect(lambda v: self._spin_to_block(C_W, v))
 
@@ -395,6 +399,7 @@ class PackageEditor(QWidget):
                 self._fill_layers([replace(la, block=0) for la in pkg.layers])
             self._set_spin(self.blocks_spin, max(1, len(pkg.blocks) if len(pkg.blocks) >= 2 else 1))
             self._set_spin(self.layers_spin, self.table.rowCount())
+            self.ball_box.load(pkg.balls)
             self._apply_mode()
         finally:
             self._quiet -= 1
@@ -607,10 +612,10 @@ class PackageEditor(QWidget):
     def package(self) -> PackageSpec:
         if not self.block_mode:
             return PackageSpec(self.package_id, float(self.length_spin.value()), float(self.width_spin.value()),
-                               tuple(self.layers()))
+                               tuple(self.layers()), balls=self.ball_box.value())
         blocks = tuple(self._row_block(k) for k in range(self.block_table.rowCount()))
         return PackageSpec(self.package_id, blocks[0].length_mm, blocks[0].width_mm, tuple(self.layers()),
-                           blocks=blocks)
+                           blocks=blocks, balls=self.ball_box.value())
 
     # ================================================================ 블록 표
     def _btext(self, k: int, col: int) -> str:
@@ -877,7 +882,10 @@ class PackageEditor(QWidget):
         self._emit_edited()
 
     def _spin_to_block(self, col: int, v: float) -> None:
-        if self._quiet or not self.block_mode:
+        if self._quiet:
+            return
+        if not self.block_mode:
+            self.schedule_check()                # 볼 수가 길이·폭을 따라 바뀐다
             return
         it = self.block_table.item(0, col)
         if it is not None and _num(it.text()) != v:
@@ -1059,6 +1067,7 @@ class PackageEditor(QWidget):
             self._sync_min_height()
 
     def _update_title(self) -> None:
+        self.ball_box.setVisible(self.selected_block == 0)
         if self.block_mode:
             self.layer_title.setText(f"블록 {self._sel + 1} · {self._btext(self._sel, C_NAME) or '?'} 의 층")
 
@@ -1101,6 +1110,7 @@ class PackageEditor(QWidget):
         self._paint()
         self._update_total()
         self._update_issue_label()
+        self._show_balls()
         if self.issues != old or self.block_mode:
             self.issues_changed.emit()
         return self.issues
@@ -1114,6 +1124,15 @@ class PackageEditor(QWidget):
             return _package_errors(self.package())
         except Exception:  # noqa: BLE001 - 미리보기는 보조 표시
             return ()
+
+    def _show_balls(self) -> None:
+        """볼 배열 칸의 오류와 볼 수(1블록에서도 고칠 때마다 바로 보인다)."""
+        pkg = self.package()
+        self.ball_box.set_base(pkg.length_mm, pkg.width_mm)
+        if pkg.balls is not None:
+            issues = self.preview_issues()
+            self.ball_box.show_state(issues, None if issues else package_balls(pkg))
+        self._sync_min_height()
 
     def _update_issue_label(self) -> None:
         """표 바로 밑 검사 한 줄(블록 모드·오류 있을 때만). 글·보임이 바뀌면 최소 높이를 다시 맞춘다(줄 수가 바뀜)."""

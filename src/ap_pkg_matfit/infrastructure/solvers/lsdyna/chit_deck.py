@@ -37,7 +37,7 @@ from ap_pkg_matfit.domain.chit_mesh import (
 )
 from ap_pkg_matfit.domain.chit_spec import ElasticSpec, RigRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
-from ap_pkg_matfit.domain.geometry import is_imported, mold_indices
+from ap_pkg_matfit.domain.geometry import is_imported, mold_indices, split_balls
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
 from ap_pkg_matfit.domain.mesh import MeshResult, PartInfo
 from ap_pkg_matfit.domain.package_import import package_source_rel
@@ -62,6 +62,7 @@ RECIPES_DIR = "test_recipes"
 # 파트 세트 순번(ids.set + SET_PART_LIST_OFFSET + j)
 PSET_FIXTURE, PSET_PCB, PSET_TARGET, PSET_MOUNT = 0, 1, 2, 3
 SET_SECTION_PARTS = 4                  # 센서 단면 파트 세트 = ids.set + 4(예약 범위 안, 세그먼트 세트 0~3 다음)
+BALL_ELFORM = -1                       # 볼 배열의 볼 요소(굽힘 덱의 볼과 같은 완전 적분)
 # 접촉 순번(ids.contact + k)
 K_MOUNT, K_BOARD, K_PACKAGE, K_TIP = 0, 1, 2, 3
 _RUN_JOB_RE = re.compile(r"^(runs/[^/]+)/jobs/")
@@ -110,9 +111,9 @@ class _Parts:
 
     def untied(self) -> list[int]:
         """직접 부착의 붙임에서 충격면에 묶이지 않는데 충격면을 마주 볼 수 있는 층 파트. 적층 PKG와 전면 블록 PKG는 밑면 전체가
-        묶이므로 없다."""
+        묶이므로 없다(볼 배열은 볼만 묶이고 볼 사이로 위 층이 충격면을 마주 본다)."""
         pkg = self.recipe.package
-        if not is_imported(pkg) and not (len(pkg.blocks) > 1 and self.recipe.chit.side == "rear"):
+        if not is_imported(pkg) and pkg.balls is None and not (len(pkg.blocks) > 1 and self.recipe.chit.side == "rear"):
             return []
         on = np.isin(self.mesh.elements, np.unique(self.sets["package_bottom"].segments)).any(axis=1)
         tied = set(np.unique(self.mesh.element_part_ids[on]).tolist())
@@ -222,8 +223,9 @@ def _block_tied(lay: "_Parts", recipe: RigRecipe, cid0: int) -> list[str]:
     `*CONTACT_TIED_SURFACE_TO_SURFACE_ID`(제목 matfit_block_<name>, sstyp = mstyp = 0, 마찰 0). cid = cid0부터 차례로.
     몰딩 안 블록은 몰딩과 절점을 공유하므로 카드가 없다(밑면은 몰딩의 slave 면에 들어 있다, 계약 stage34 §3)."""
     L: list[str] = []
-    inside = mold_indices(recipe.package)
-    for k, blk in enumerate(b for b, m in zip(recipe.package.blocks[1:], inside[1:]) if m < 0):
+    pkg = split_balls(recipe.package)
+    inside = mold_indices(pkg)
+    for k, blk in enumerate(b for b, m in zip(pkg.blocks[1:], inside[1:]) if m < 0):
         ids = []
         for role in ("slave", "master"):
             s = lay.sets.get(f"tied_{blk.name}_{role}")
@@ -312,12 +314,15 @@ def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, in
     for eid, pid, conn in zip(mesh.element_ids.tolist(), mesh.element_part_ids.tolist(), mesh.elements.tolist()):
         L.append(_row((int(eid), int(pid), *(int(n) for n in conn)), 8))
     L += ["*SECTION_SOLID", _hdr(("secid", "elform", "aet")), _row((secid, int(spec.mesh.solid_elform), 0))]
+    balls = lay.layers[0].part_id if recipe.package.balls is not None else 0      # 볼 하나 = 요소 하나 → 완전 적분
+    if balls:
+        L.append(_row((secid + 1, BALL_ELFORM, 0)))
     part_hdr = _hdr(("pid", "secid", "mid", "eosid", "hgid", "grav", "adpopt", "tmid"))
     L.append("*PART")
     for p in lay.parts:
         mid = mids[p.material] if p.role == "layer" else lay.mid[p.part_id]
         hg = hgid if p.role == "impactor" else 0
-        L += ["$# title", p.name, part_hdr, _row((p.part_id, secid, mid, 0, hg, 0, 0, 0))]
+        L += ["$# title", p.name, part_hdr, _row((p.part_id, secid + (p.part_id == balls), mid, 0, hg, 0, 0, 0))]
     for p in lay.nonlayer:
         if p.role == "impactor":
             continue          # 팁 재료는 case.k(ro = 질량 / 체적)
@@ -332,7 +337,7 @@ def model_text(recipe: RigRecipe, mesh: MeshResult, mid_map: tuple[tuple[str, in
                       hi.part_id, lo.part_id, 3, 3, *fric)
     if (groove := groove_contact_id(recipe)) is not None:
         L += _groove_contact(lay, recipe, groove)
-    if recipe.package.blocks:       # 다단 블록: 홈 접촉 뒤, *END 앞
+    if recipe.package.blocks or recipe.package.balls:       # 다단 블록·볼 배열: 홈 접촉 뒤, *END 앞
         L += _block_tied(lay, recipe, ids.contact + N_FIXED_CONTACTS + len(pairs) + int(_has_groove(recipe)))
     L.append("*END")
     _check_lines(L, "model.k")

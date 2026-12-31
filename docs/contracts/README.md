@@ -54,6 +54,7 @@
 | — | [pkg-mesh-size.md](pkg-mesh-size.md) | 패키지 메쉬 크기 조절: 굽힘 시험 레시피의 크기 칸(바꾼 값만 저장), 확정 해시·실행까지 잇는 길, 요소 수 어림과 경고 |
 | — | [toe-compensation.md](toe-compensation.md) | 굽힘 시험 곡선의 처음 휜 구간(toe) 보정: 곡선마다 곧은 구간을 찾아 0점을 옮기는 계산, 등록·표시·저장 규칙 |
 | — | [ball-layer.md](ball-layer.md) | 솔더 볼층 등가 재료 '볼층 등가(방향별)'(`ball_layer`): 솔더 본래 값과 채움 비율로 두께 방향·옆 방향 강성을 나눠 *MAT_002로, 볼 치수 계산 창, 되읽기 주석 |
+| — | [ball-array.md](ball-array.md) | 볼 배열: 맨 아래 층을 볼 하나 = 요소 하나로(부피가 같은 사각 기둥, 같은 간격, 직사각형 마스킹 여러 개), 볼 TIED, 받침 높이와 양방향 접촉, 소형충격, 화면 |
 | — | [bend-deck-elements.md](bend-deck-elements.md) | 굽힘 LS-DYNA 덱의 요소(ELFORM -1 기본, 1점 적분 + 아워글래스 제어 선택)·one-way 접촉과 옵션 카드 A·B·C·하중 속도 점검 |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
 

@@ -141,6 +141,10 @@ def shape_values(pkg: PackageSpec) -> dict[str, object]:
         out |= {f"layers.{k}.{n}": getattr(la, n) for n in ("name", "thickness_mm", "material", "bonded_to_below", "material_model")}
         if pkg.blocks:
             out[f"layers.{k}.block"] = la.block + 1
+    if pkg.balls is not None:
+        out |= {"balls.diameter_mm": pkg.balls.diameter_mm, "balls.pitch_mm": pkg.balls.pitch_mm}
+        for k, mask in enumerate(pkg.balls.masks, 1):
+            out |= _fields(f"masks.{k}", mask)
     return out
 
 
@@ -191,7 +195,8 @@ def size_text(pkg: PackageSpec) -> str:
     outer = by(pkg.length_mm, pkg.width_mm, round(package_height(pkg), 6))
     if pkg.imported is not None:
         return f"{outer} · 파트 {len(pkg.imported.parts)}개"
-    return outer + (f" · 블록 {len(pkg.blocks)}개" if pkg.blocks else "") + f" · {len(pkg.layers)}층"
+    return (outer + (f" · 블록 {len(pkg.blocks)}개" if pkg.blocks else "") + f" · {len(pkg.layers)}층"
+                    + (" · 볼 배열" if pkg.balls is not None else ""))
 
 
 __all__ = ["CardRef", "KIND_KO", "LibrarySpecimen", "SIDE_KINDS", "SpecimenLink", "SpecimenMaterial", "back_names",

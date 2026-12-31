@@ -8,7 +8,7 @@ from itertools import accumulate
 
 from .chit_mesh import MAX_ELEMENTS
 from .errors import ErrorCode, Issue, MatfitError
-from .geometry import PackageSpec, block_layer_indices, is_layered, mold_indices
+from .geometry import PackageSpec, block_layer_indices, is_layered, mold_indices, package_balls, validate_package
 from .mesh import MeshSpec
 from .overmold import Solid, thickness_lines
 from .pkg_mesh import PKG_MESH_LABELS
@@ -42,12 +42,21 @@ def estimate_package(package: PackageSpec, size_a: float, size_b: float, max_siz
     if any(not h or min(h) <= 0 for h in heights):
         return None
     total, aspect = 0, 0.0
+    if package.balls is not None and not validate_package(package):         # 볼 하나 = 요소 하나. 맨 아래 층은 격자에서 뺀다
+        plan, h = package_balls(package), heights[0][0]
+        assert plan is not None
+        total, aspect = plan.count, max(plan.side_mm, h) / min(plan.side_mm, h)
+        groups = (groups[0][1:], *groups[1:])
+        heights[0] = heights[0][1:]
     columns: list[list[list[float]]] = []          # 블록마다 바닥부터 그 블록 윗면까지 요소 줄 두께(붙은 덩어리별)
     for k, idx in enumerate(groups):
         parent = blocks[k].on_block if blocks and k else -1
         below = columns[parent] if parent >= 0 else []
         if molds[k] >= 0:                          # 몰딩 안 블록: 몰딩 격자에 함께 든다
             columns.append(below)
+            continue
+        if not idx:                                # 볼층만 있는 블록
+            columns.append([])
             continue
         inner = [c for c, m in enumerate(molds) if m == k]
         if inner:

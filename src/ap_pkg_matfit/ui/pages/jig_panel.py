@@ -20,6 +20,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QListWidgetItem, QScrollArea, QVBoxLayout, QWidget
 
 from ap_pkg_matfit.application.run_service import RunRequest
+from ap_pkg_matfit.domain.ball_array import plan_of
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
 from ap_pkg_matfit.ui.bend_diagram import BendDiagram
@@ -182,6 +183,9 @@ def _punch_gap(s: dict[str, Any]) -> tuple[float, float] | None:
         if x1 < px - r - 1e-9 or x0 > px + r + 1e-9:
             continue
         d = 0.0 if x0 <= px <= x1 else min(abs(px - x0), abs(px - x1))
+        if b.get("balls"):                                  # 볼 배열: 가장 가까운 볼까지
+            plan = plan_of(b["balls"])
+            d = min((max(abs(x - px) - plan.side_mm / 2.0, 0.0) for x in plan.columns(-math.inf, math.inf).tolist()), default=d)
         top = max(float(z) for z in b["layer_z"])
         val = top + math.sqrt(max(r * r - d * d, 0.0))
         if best is None or val > best[0]:
@@ -208,7 +212,9 @@ def _draw_block_section(ax, s: dict[str, Any]) -> None:  # noqa: ANN001
             colors.setdefault(str(la.get("material", "")), LAYER_COLORS[len(colors) % len(LAYER_COLORS)])
     labeled: set[str] = set()
     zlo, zhi = math.inf, -math.inf
-    for b in blocks:
+
+    def draw_block(b: dict[str, Any]) -> None:
+        nonlocal zlo, zhi
         inside = int(b.get("mold", -1)) >= 0
         above = {"zorder": 2.5} if inside else {}               # 몰딩의 격자선(zorder 2)까지 가린다
         x0, x1 = float(b["x0"]), float(b["x1"])
@@ -230,6 +236,22 @@ def _draw_block_section(ax, s: dict[str, Any]) -> None:  # noqa: ANN001
         for k in range(1, nx):
             x = x0 + (x1 - x0) * k / nx
             ax.plot([x, x], [zs[0], zs[-1]], color="white", linewidth=0.35, alpha=0.8, **above)
+
+    n_balls = 0
+    for b in blocks:
+        if not b.get("balls"):
+            draw_block(b)
+            continue
+        # 볼 배열: 볼 하나 = 요소 하나. 단면에는 볼이 있는 모든 줄을 겹쳐 보인다
+        plan, zs = plan_of(b["balls"]), [float(z) for z in b["layer_z"]]
+        n_balls, half = plan.count, plan.side_mm / 2.0
+        mat = str(b["layers"][0].get("material", ""))
+        zlo, zhi = min(zlo, *zs), max(zhi, *zs)
+        for x in plan.columns(-math.inf, math.inf).tolist():
+            lab = f"재료 {mat}"
+            ax.add_patch(Rectangle((x - half, zs[0]), 2 * half, zs[-1] - zs[0], facecolor=colors[mat], edgecolor="#1F2937",
+                                   linewidth=0.4, alpha=0.9, label=None if lab in labeled else lab))
+            labeled.add(lab)
     by_index = {int(b.get("index", i)): b for i, b in enumerate(blocks)}
     tied = False
     molded = any(int(b.get("mold", -1)) >= 0 for b in blocks)
@@ -253,7 +275,9 @@ def _draw_block_section(ax, s: dict[str, Any]) -> None:  # noqa: ANN001
     theme.style_axes(ax, grid_axis="both")
     ax.set_xlabel("x [mm]")
     ax.set_ylabel("z [mm]")
-    ax.set_title(f"xz 단면(블록 {len(blocks)}개) · {(s.get('case') or {}).get('case_id', '')}")
+    n_blocks = len((s.get("package") or {}).get("blocks") or ()) if n_balls else len(blocks)      # 볼층은 따로 뗀 블록이다
+    what = " · ".join(([f"볼 {n_balls:,}개"] if n_balls else []) + ([f"블록 {n_blocks}개"] if n_blocks else []))
+    ax.set_title(f"xz 단면({what}) · {(s.get('case') or {}).get('case_id', '')}")
     handles, labels = ax.get_legend_handles_labels()
     if tied:
         handles.append(Line2D([], [], color="#DC2626", linestyle=(0, (3, 2)), label="TIED(블록 사이)"))
@@ -585,7 +609,8 @@ class JigTestPanel(TestPanelFrame):
             warns = tuple(self._app.run_service.last_warnings)
         except Exception:  # noqa: BLE001 - 경고 표시는 보조
             return []
-        return [i.message for i in warns if getattr(i, "severity", "") == "warning" and WARN_PATH in str(i.path)]
+        return [i.message for i in warns if getattr(i, "severity", "") == "warning"
+                and any(p in str(i.path) for p in (WARN_PATH, "package.balls"))]
 
     def submit(self) -> str | None:
         self.show_warnings([])                 # 새 미리보기 제출 때 지난 경고를 지운다

@@ -178,7 +178,7 @@ def _section(geom: Geometry, x: float) -> _Section:
                   for i, la, z0, z1 in zip(order, geom.layers, geom.layer_z, geom.layer_z[1:])]
         groups: Sequence[Sequence] = (geom.layers,)
     else:
-        crossing = [b for b in geom.blocks if b.x0 < x < b.x1]
+        crossing = [b for b in geom.blocks if b.x0 < x < b.x1 and b.balls is None]     # 볼 배열은 굽힘을 받지 않는다
         pieces = sorted((p for b in crossing for p in _cut_block(b, crossing)), key=lambda p: (p.z0, p.layer))
         groups = [b.layers for b in crossing]
     # 블록 사이는 언제나 붙어 있고, 블록의 맨 아래층에는 아래층이 없다

@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
+from .ball_array import BallPlan
 from .geometry import PackageSpec, is_imported, is_tape
 from .compression_spec import SHAPE_SIZES
 from .geometry import is_compression
@@ -234,6 +235,7 @@ class ChitBlock:
     first_layer: int                        # 이 블록 첫 층의 평탄 층 인덱스(PackageSpec.layers)
     layer_n: tuple[float, ...]              # 층 경계 n: PCB 쪽부터 바깥쪽 순(len = 블록 층 수 + 1)
     mold: int = field(default=-1, metadata={OMIT_DEFAULT: True})    # 이 블록을 감싸는 몰딩 블록 인덱스(없으면 -1)
+    balls: BallPlan | None = field(default=None, metadata={OMIT_DEFAULT: True})   # 볼 배열 블록(블록 0번만): (u, v) = (a, b)
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,7 +261,7 @@ def package_geometry_hash(pkg: PackageSpec) -> str:
     """패키지 형상 해시. material_model(재료 모드)은 넣지 않는다 — material.k만 바꾸기 때문.
     imported(단계 9)는 원본 sha·연결·장착면·배치·파생 치수(계약 stage9 §1.3-4). layered 식은 바이트 그대로.
     테이프 시편(단계 27 T2-1, 듀폰 프레임은 단계 28)은 시편 치수·종류·재료 이름이다(파생 층은 넣지 않는다).
-    압축 시편(단계 29)도 같은 규칙."""
+    압축 시편(단계 29)도 같은 규칙. 볼 배열(계약 ball-array)은 있을 때만 들어간다."""
     c, f = pkg.tape, pkg.frame
     if is_tape(pkg) and c is not None:
         return content_hash({"kind": "tape", "tape": {
@@ -282,10 +284,12 @@ def package_geometry_hash(pkg: PackageSpec) -> str:
             "mount_tol_mm": float(imp.mount_tol_mm), "placement": imp.placement,
             "length_mm": float(pkg.length_mm), "width_mm": float(pkg.width_mm), "height_mm": float(imp.height_mm),
         })
+    ball = {"balls": pkg.balls} if pkg.balls is not None else {}
     if pkg.blocks:   # 다단 블록(단계 16): 같은 dict + 블록, 층 튜플에 블록 인덱스. 블록이 없으면 아래 식 그대로
         molds = [k for k, b in enumerate(pkg.blocks) if b.overmold]          # 없으면 예전 해시 그대로(단계 34)
         return content_hash({
             **({"overmold": molds} if molds else {}),
+            **ball,
             "length_mm": float(pkg.length_mm),
             "width_mm": float(pkg.width_mm),
             "layers": [(la.name, float(la.thickness_mm), la.material, bool(la.bonded_to_below), int(la.block))
@@ -294,6 +298,7 @@ def package_geometry_hash(pkg: PackageSpec) -> str:
                         float(b.offset_y_mm)) for b in pkg.blocks],
         })
     return content_hash({
+        **ball,
         "length_mm": float(pkg.length_mm),
         "width_mm": float(pkg.width_mm),
         "layers": [(la.name, float(la.thickness_mm), la.material, bool(la.bonded_to_below))
