@@ -24,12 +24,15 @@ def _line(page, style: str):
     return next(ln for ln in page.figure.axes[0].lines if ln.get_linestyle() == style)
 
 
-def test_preview_shows_the_corrected_curve_over_the_original(page, tmp_path):
+def test_box_is_off_at_first_and_shows_the_corrected_curve_over_the_original(page, tmp_path):
     assert not page.toe_box.isVisibleTo(page)                  # 파일을 고르기 전에는 없다
     assert page.set_source(str(toe_csv(tmp_path / "toe.csv"))), page.message.text()
-    assert page.toe_box.isVisibleTo(page) and page.toe_box.isChecked()
+    assert page.toe_box.isVisibleTo(page) and not page.toe_box.isChecked()
+    np.testing.assert_allclose(_line(page, "--").get_xdata(), page.preview.axis.x)
     zero = page._toe.zero                                      # noqa: SLF001
-    assert zero == pytest.approx(0.06, abs=0.003) and f"0점을 {zero:.3g} mm 옮기고" in page.toe_label.text()
+    assert f"켜면 0점을 {zero:.3g} mm 옮김" in page.toe_label.text()          # 꺼져 있어도 휜 구간이 있다고 알린다
+    page.toe_box.setChecked(True)
+    assert zero == pytest.approx(0.06, abs=0.003) and f"· 0점을 {zero:.3g} mm 옮김" in page.toe_label.text()
     used, whole = _line(page, "--"), _line(page, ":")
     x, y = used.get_xdata(), used.get_ydata()
     assert (x[0], y[0]) == (0.0, 0.0) and y[100] / x[100] == pytest.approx(200.0, rel=0.02)
@@ -41,28 +44,30 @@ def test_preview_shows_the_corrected_curve_over_the_original(page, tmp_path):
     page.set_end(end)
     page.toe_box.setChecked(False)
     np.testing.assert_allclose(_line(page, "--").get_xdata(), page.preview.axis.x)
-    assert "원본 그대로 등록" in page.toe_label.text()
+    assert "켜면" in page.toe_label.text()
 
 
-def test_registering_corrects_unless_turned_off(page, tmp_path):
+def test_registering_corrects_only_when_turned_on(page, tmp_path):
     ps = page._app.project_service                             # noqa: SLF001
     src = str(toe_csv(tmp_path / "toe.csv"))
     page.set_source(src)
+    page.replace_btn.click()
+    assert ps.toe_shifts("bend_a_front") == () and "처음 휜 구간" not in page.message.text()
+    page.set_source(src)
+    page.toe_box.setChecked(True)
     page.replace_btn.click()
     assert ps.toe_shifts("bend_a_front") == pytest.approx((0.06,), abs=0.003)
     assert "처음 휜 구간 보정 0.0" in page.message.text()
     assert not page.toe_box.isVisibleTo(page)                  # 등록된 곡선을 볼 때는 고를 것이 없다
     page.select_case("bend_a_front")
     assert "처음 휜 구간 보정 0.0" in page.message.text()
-    page.set_source(src)
-    page.toe_box.setChecked(False)
-    page.replace_btn.click()
-    assert ps.toe_shifts("bend_a_front") == () and "처음 휜 구간" not in page.message.text()
 
 
 def test_many_files_and_other_tests(page, tmp_path):
     files = [toe_csv(tmp_path / f"{n}.csv", t) for n, t in (("a", 0.12), ("b", 0.08), ("c", 0.1))]
     page.set_sources(files)
+    assert page.toe_label.text().startswith("첫 파일: ") and "파일마다 따로" not in page.toe_label.text()
+    page.toe_box.setChecked(True)
     assert page.toe_label.text().startswith("첫 파일: ") and "파일마다 따로" in page.toe_label.text() and page.toe_box.isEnabled()
     page.replace_btn.click()
     assert "처음 휜 구간 보정 0.0" in page.message.text() and "(곡선 3개)" in page.message.text()

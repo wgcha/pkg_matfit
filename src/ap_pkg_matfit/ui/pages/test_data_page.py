@@ -306,9 +306,9 @@ class TestDataPage(QWidget):
         self.trim_label = QLabel("")
         self.trim_label.setWordWrap(True)
         self.toe_box = QCheckBox("처음 휜 구간 보정")     # 굽힘 데이터를 미리볼 때만 보인다(TestKind.toe)
-        self.toe_box.setChecked(True)
         self.toe_box.setToolTip("시편이 자리 잡는 동안 하중이 휘어 오르는 앞부분을 곡선마다 찾아 없앱니다. 곧게 오르는 구간의 직선을 하중 0까지 "
-                                "늘려 만나는 변위를 새 0점으로 삼습니다. 원본 파일은 그대로 보관합니다.")
+                                "늘려 만나는 변위를 새 0점으로 삼습니다. 그 구간까지 해석 모델에 넣었다면 끄세요. "
+                                "원본 파일은 그대로 보관합니다.")
         self.toe_label = QLabel("")
         self.toe_label.setWordWrap(True)
         theme.muted(self.toe_label)
@@ -743,8 +743,8 @@ class TestDataPage(QWidget):
         self._show_files_label()
 
     def _show_files_label(self) -> None:
-        """충격 기록은 안내 글과 등록 결과가 길다: 낮은 창에서 그래프가 눌리지 않게 빈 줄은 접는다."""
-        self.files_label.setVisible(bool(self.files_label.text()) or not self._impact_case())
+        """충격 기록은 안내 글과 등록 결과가 길고, 굽힘은 휜 구간 보정 줄이 더 있다: 낮은 창에서 그래프가 눌리지 않게 빈 줄은 접는다."""
+        self.files_label.setVisible(bool(self.files_label.text()) or not (self._impact_case() or self._toe_case()))
 
     def _canvas_clicked(self, event) -> None:  # noqa: ANN001 - matplotlib MouseEvent
         """그래프 클릭 → 가장 가까운 점(유효 범위 안)으로 끝점을 옮긴다."""
@@ -761,6 +761,12 @@ class TestDataPage(QWidget):
     def _impact_case(self) -> bool:
         case = self._cases.get(self.case_id() or "")
         return case is not None and _impact_record(case.test_id)
+
+    def _toe_case(self) -> bool:
+        """고른 케이스가 처음 휜 구간을 보정할 수 있는 시험(굽힘)인가."""
+        case = self._cases.get(self.case_id() or "")
+        kind = TEST_KINDS.get(case.test_id) if case is not None else None
+        return kind is not None and kind.toe
 
     def _failure_shown(self) -> bool:
         """고른 케이스의 시험이 파손을 보이는가(`_shows_failure`)."""
@@ -873,24 +879,22 @@ class TestDataPage(QWidget):
         self.toe_label.setVisible(toe is not None)
         if toe is None:
             return
-        many = len(self._sources) > 1
+        many, on = len(self._sources) > 1, self.toe_box.isChecked()
         if toe.status == "none":
-            text = "처음부터 곧게 올라 보정할 것이 없습니다."
+            text = "처음부터 곧게 올라 보정할 것이 없습니다"
         elif toe.status == "unclear":
-            text = "곧게 오르는 구간이 뚜렷하지 않아 보정하지 않습니다. 끝점이 파손보다 너무 앞에 있지 않은지, 잡음이 크지 않은지 보세요."
-        elif self.toe_box.isChecked():
-            text = f"{toe.line_from:.3g} mm부터 곧게 오릅니다. 0점을 {toe.zero:.3g} mm 옮기고 그 앞은 직선으로 바꿉니다(회색 점선 = 원본)."
+            text = "곧게 오르는 구간이 뚜렷하지 않아 보정하지 않습니다(끝점과 잡음 확인)"
+        elif on:
+            text = f"{toe.line_from:.3g} mm까지 휨 · 0점을 {toe.zero:.3g} mm 옮김(회색 점선 = 원본)"
         else:
-            text = f"{toe.line_from:.3g} mm까지 휘어 있습니다. 보정하지 않고 원본 그대로 등록합니다."
-        self.toe_label.setText(("첫 파일: " if many else "") + text + (" 등록할 때는 파일마다 따로 찾습니다." if many else ""))
+            text = f"{toe.line_from:.3g} mm까지 휨 · 켜면 0점을 {toe.zero:.3g} mm 옮김"
+        self.toe_label.setText(("첫 파일: " if many else "") + text + (" · 등록할 때 파일마다 따로 찾음" if many and on else ""))
 
     def _redraw(self) -> None:
         cid = self.case_id() or ""
         toe = without = None
         pv = self.preview if self.view_mode == "preview" else None
-        case = self._cases.get(cid)
-        kind = TEST_KINDS.get(case.test_id) if case is not None else None
-        if kind is not None and kind.toe and pv is not None and pv.trim is not None and pv.mapping.x_kind == "displacement":
+        if self._toe_case() and pv is not None and pv.trim is not None and pv.mapping.x_kind == "displacement":
             toe, without = without_toe(pv.axis, self.end_spin.value())
         self._show_toe(toe)
         self.message.setToolTip("")

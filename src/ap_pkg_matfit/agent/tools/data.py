@@ -345,7 +345,8 @@ DATA_IMPORT = ToolSpec(
         "update_end_time": {"type": "boolean", "default": True,
                             "description": "자동 종료 시간이면 데이터 끝점으로 다시 계산"},
         "remove_toe": {"type": "boolean", "default": False,
-                       "description": "굽힘만: 처음 휜 구간을 곡선마다 찾아 없애고 0점을 옮긴다(화면의 '처음 휜 구간 보정', 화면은 켜 둔 것이 기본)"},
+                       "description": "굽힘만: 처음 휜 구간을 곡선마다 찾아 없애고 0점을 옮긴다(화면의 '처음 휜 구간 보정'). "
+                                      "눌리는 층을 해석 모델에 넣었으면 쓰지 않는다"},
     }, ["case_id", "paths"]),
     hints=_hints(CONFLICT=("project_overview",), POLICY_DENIED=HUMAN_HINT, NOT_FOUND=("data_summary",),
                  INVALID_INPUT=("data_preview_table",)),
