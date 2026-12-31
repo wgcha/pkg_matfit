@@ -23,9 +23,11 @@ from typing import Any, Collection, Iterable, Mapping, Sequence
 import numpy as np
 
 from ap_pkg_matfit.domain.curves import (
-    AxisKind, CurveSeries, FailureRule, FlexureGeometry, cov_percent, feature_value, impact_features, metric_summary,
+    AxisKind, CurveSeries, FailureRule, FlexureGeometry, cov_percent, feature_value, impact_features, load_span,
+    metric_summary, span_slope,
 )
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.first_failure import first_failure
 from ap_pkg_matfit.domain.geometry import PackageSpec
 from ap_pkg_matfit.domain.hashing import derive_seed
 from ap_pkg_matfit.domain.knowledge import identify as I
@@ -104,7 +106,8 @@ class FitAdvisor:
         self._projects = projects
         self._reader = reader
         self._monitor: dict[tuple[str, str, int], I.FitAdvice] = {}
-        self._cov: dict[tuple[str, str, str, float, float], tuple[float | None, float | None]] = {}
+        self._cov: dict[tuple[str, str, str, float, float, tuple[float, float] | None],
+                        tuple[float | None, float | None]] = {}
 
     # -------------------------------------------------------------- 공개
 
@@ -234,12 +237,14 @@ class FitAdvisor:
         rule = (obj or {}).get("failure_rule") or {}
         drop = float(rule.get("drop_fraction", 0.5)) if isinstance(rule, Mapping) else 0.5
         frac = float((obj or {}).get("stiffness_fraction", 0.2))
+        rng = (obj or {}).get("stiffness_range")
+        load_range = (float(rng[0]), float(rng[1])) if isinstance(rng, (list, tuple)) and len(rng) == 2 else None
         sigma: list[float] = []
         ln_sigma: list[float] = []
         default_used = False
         for k, fid in enumerate(ft.ids):
             case, _, metric = fid.partition(":")
-            cov, mean = self._replicate_cov(case, metric, curve, drop, frac)
+            cov, mean = self._replicate_cov(case, metric, curve, drop, frac, load_range)
             scale = mean if cov is not None else ft.observed[k]
             if scale is None or not math.isfinite(scale) or scale == 0:
                 scale = float(np.mean(np.abs(ft.values[:, k])))
@@ -265,10 +270,11 @@ class FitAdvisor:
         return _Doe(tuple(data.keys), fit.S, boot, ft.ids, data.n, bool(bad), frozenset(flags), tuple(notes),
                     widths, tuple(ln_sigma)), ""
 
-    def _replicate_cov(self, case_id: str, metric: str, curve: str, drop: float, frac: float
-                       ) -> tuple[float | None, float | None]:
-        """케이스 반복 곡선(≥ MIN_REPLICATES)으로 지표 CoV(비율)·평균. 없으면 (None, None)."""
-        key = (case_id, metric, curve, drop, frac)
+    def _replicate_cov(self, case_id: str, metric: str, curve: str, drop: float, frac: float,
+                       load_range: tuple[float, float] | None = None) -> tuple[float | None, float | None]:
+        """케이스 반복 곡선(≥ MIN_REPLICATES)으로 지표 CoV(비율)·평균. 없으면 (None, None). `load_range`(목적함수의
+        `stiffness_range`)가 있으면 강성을 첫 파손 전 하중의 그 구간에서 읽는다."""
+        key = (case_id, metric, curve, drop, frac, load_range)
         if key in self._cov:
             return self._cov[key]
         out: tuple[float | None, float | None] = (None, None)
@@ -277,7 +283,7 @@ class FitAdvisor:
         except (MatfitError, ValueError, KeyError, OSError, TypeError):
             curves = ()
         if len(curves) >= MIN_REPLICATES:
-            vals = [v for c in curves if (v := self._metric_of(c, metric, curve, drop, frac)) is not None]
+            vals = [v for c in curves if (v := self._metric_of(c, metric, curve, drop, frac, load_range)) is not None]
             if len(vals) >= MIN_REPLICATES:
                 cv = cov_percent(vals)
                 if cv.status == "ok" and cv.value_pct is not None:
@@ -286,7 +292,8 @@ class FitAdvisor:
         return out
 
     @staticmethod
-    def _metric_of(c: CurveSeries, metric: str, curve: str, drop: float, frac: float) -> float | None:
+    def _metric_of(c: CurveSeries, metric: str, curve: str, drop: float, frac: float,
+                   load_range: tuple[float, float] | None = None) -> float | None:
         try:
             if curve == "force_time":
                 if c.x_kind != AxisKind.TIME:
@@ -295,6 +302,9 @@ class FitAdvisor:
             else:
                 if c.x_kind != AxisKind.DISPLACEMENT:
                     return None
+                if metric == "stiffness" and load_range is not None:
+                    span = load_span(c, *load_range, first_failure(c, drop).x)
+                    return None if span is None else span_slope(c, *span)
                 v = feature_value(metric, metric_summary(c, _UNIT_GEOM, FailureRule(drop), frac), None, c)
         except (MatfitError, ValueError, IndexError, FloatingPointError):
             return None

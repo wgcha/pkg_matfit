@@ -5,6 +5,8 @@
 - 게이트: `catalog.builtin_gate(TestKind.gate_profile, "stop")` — **내장 리소스**(프로젝트 `config/profiles/gates/` 덮어쓰기는
   기본이 아니다). TestKind = `TEST_KINDS.match(stage.test_id)`(모르는 시험이면 기본 없음 → 플래그).
 - 목적함수: `catalog.builtin_objective(TestKind.objective)`(예전 기본 `SUPERSEDED_OBJECTIVES` 왼쪽도 다르므로 플래그).
+- '맞출 목표'가 있는 시험(굽힘, 계약 stage38-bend-goals): 위 두 프로필 대신 목표의 짝과 견준다(`_expected_profiles`). 기본 목표와
+  그보다 기준이 낮지 않은 목표는 플래그가 없고, 기준을 낮춘 목표와 직접 고친 짝은 플래그다.
 - 종료시간: `ProjectService.auto_end_time(case_id)`(직접 정한 케이스만 본다).
 - 탐색 범위: `replace(project, search_bounds=(), search_limits=()).key_bounds(key, spec, 카탈로그 기본 한계)`(초기값 기준
   자동 범위, 사용자 범위·절대 한계 없음, 단계 22 K5: 재료 분류의 카탈로그 물리 한계는 기본에 든다 — 프로젝트는
@@ -21,13 +23,14 @@ import dataclasses
 from typing import Any, Callable, Mapping
 
 from ap_pkg_matfit.domain.errors import MatfitError
+from ap_pkg_matfit.domain.fit_goals import FULL, SLOPE, STRENGTH, default_goal, goal_of
 from ap_pkg_matfit.domain.materials import ParameterSpec
 from ap_pkg_matfit.domain.nondefault import (
     GATE_FLAG, OBJECTIVE_FLAG, FlagDetail, NondefaultReport, bounds_differ, bounds_flag, build_report,
     end_time_differs, end_time_flag, gate_differs, objective_differs,
 )
 from ap_pkg_matfit.domain.search_bounds import KeyBounds, Limit, limit_side
-from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 
 from ._snapshot import run_dir
 from .ports import ProfileCatalog, ProjectFiles
@@ -114,6 +117,18 @@ def _builtin(catalog: Any, name: str, *args: str) -> Any:
     return None if fn is None else fn(*args)
 
 
+def _expected_profiles(kind: TestKind, st: Any) -> tuple[str, str]:
+    """견줄 기본 (목적함수, 합격 기준) 프로필. '맞출 목표'가 있는 시험은 찾는 변수의 기본 목표와 그보다 기준이 낮지 않은 목표('파손까지',
+    기본이 '기울기만'이면 '기울기와 강도'도)를 기본으로 치고, 그 밖은 기본 목표와 견준다."""
+    default = default_goal(kind.goals, st.search.keys if st.search is not None else (), kind.objective)
+    if default is None:
+        return kind.objective, kind.gate_profile
+    now = goal_of(kind.goals, getattr(st.objective, "objective_id", ""), getattr(st.gate, "profile_id", ""))
+    allowed = (default, FULL, *((STRENGTH,) if default is SLOPE else ()))
+    goal = now if now is not None and now in allowed else default
+    return goal.objective, goal.gate
+
+
 def plan_details(plan: Any, project: ProjectManifest, catalog: ProfileCatalog, registry: Any,
                  auto_end_time: AutoEndTime) -> list[FlagDetail]:
     """계획의 기본값과 다른 설정 근거 목록(Stage 순서). 예외는 밖으로(호출자가 `error`로 남긴다)."""
@@ -128,13 +143,14 @@ def plan_details(plan: Any, project: ProjectManifest, catalog: ProfileCatalog, r
 
     for st in plan.stages:
         kind = TEST_KINDS.match(st.test_id)
+        want_objective, want_gate = ("", "") if kind is None else _expected_profiles(kind, st)
         if st.gate is not None:
-            d = None if kind is None else _builtin(catalog, "builtin_gate", kind.gate_profile, "stop")
+            d = None if kind is None else _builtin(catalog, "builtin_gate", want_gate, "stop")
             if gate_differs(st.gate, d):
                 p, dv = _diff(st.gate, d)
                 out.append(FlagDetail(GATE_FLAG, st.stage_id, p, dv))
         if st.objective is not None:
-            d = None if kind is None else _builtin(catalog, "builtin_objective", kind.objective)
+            d = None if kind is None else _builtin(catalog, "builtin_objective", want_objective)
             if objective_differs(st.objective, d):
                 p, dv = _diff(st.objective, d)
                 out.append(FlagDetail(OBJECTIVE_FLAG, st.stage_id, p, dv))

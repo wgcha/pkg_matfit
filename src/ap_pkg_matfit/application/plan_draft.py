@@ -16,7 +16,7 @@ from ap_pkg_matfit.domain.geometry import COMPRESSION_TESTS, TAPE_TESTS, is_impo
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 
 from .eval_budget import suggested_evaluations
-from .plan_builder import StageModel, StageRow
+from .plan_builder import StageModel, StageRow, follow_defaults
 from .recipe_combos import specimen_package
 from .recipe_links import material_names
 from .speed_plan import BASE_LOCK, NewRow, SourceOf, choose_speed, is_static_kin, speed_choices
@@ -54,7 +54,10 @@ class _Work:
 
     def _named(self, test: str, cases: tuple[str, ...], role: Any) -> StageRow:
         taken = (r.stage_id for r in self.removed)
-        return replace(self.new_row(test, cases, role), stage_id=StageModel(rows=list(self.rows)).new_id(taken))
+        row = self.new_row(test, cases, role)
+        # 변수를 보지 않고 채운 시험 종류 기본값이면 찾는 변수에 맞는 기본 목표로 바꾼다(굽힘에서 탄성계수만 찾으면 '기울기만')
+        objective, gate = follow_defaults((row.objective, row.gate_profile), (row.test, ()), (row.test, row.material_keys))
+        return replace(row, stage_id=StageModel(rows=list(self.rows)).new_id(taken), objective=objective, gate_profile=gate)
 
     def _add_linked(self, kind: TestKind, cases: tuple[str, ...]) -> bool:
         at = next((i for i, r in reversed(list(enumerate(self.rows))) if r.material_keys and _rate(r) == "static"), None)
@@ -66,7 +69,8 @@ class _Work:
             if not keys:
                 self.same.append(kind)
                 return False
-            row = replace(row, material_keys=keys, max_evaluations=suggested_evaluations(len(keys)))
+            row = replace(row, max_evaluations=suggested_evaluations(len(keys)))
+            row.set_keys(keys)
         if linked:
             base = self.rows[at] = replace(self.rows[at], lock_output=self.rows[at].lock_output or BASE_LOCK)      # type: ignore[index]
             row = replace(row, lock_from=f"{base.stage_id}.{base.lock_output}")

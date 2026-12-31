@@ -13,6 +13,7 @@ from ap_pkg_matfit.application.nondefault import (
 )
 from ap_pkg_matfit.domain import nondefault as N
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.fit_goals import FULL, SLOPE, STRENGTH
 from ap_pkg_matfit.infrastructure.files.profiles import BUILTIN_PROFILES
 from tests.fixtures.make_project import RECIPE_PATH, make_project, write_config_profile
 
@@ -230,3 +231,31 @@ def test_snapshot_helpers_never_raise(proj, monkeypatch):
     monkeypatch.setattr(files, "write_json_atomic", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
     assert snapshot_nondefault(files, "run-y", lambda: N.NondefaultReport()).error is None   # 쓰기 실패도 삼킴
     assert safe_plan_flags(lambda: 1 / 0).error.startswith("ZeroDivisionError")
+
+
+# ---------------------------------------------------------------- 맞출 목표(굽힘): 기준을 낮춘 목표만 표시
+
+@pytest.mark.parametrize("keys,goal,flags", [
+    (None, SLOPE, ()), (None, STRENGTH, ()), (None, FULL, ()),                       # 탄성계수만 찾는 단계
+    (("emc.static_e", "emc.sigma_y"), FULL, ()),
+    (("emc.static_e", "emc.sigma_y"), SLOPE, (N.GATE_FLAG, N.OBJECTIVE_FLAG)),       # 기본보다 기준을 낮췄다
+    (("emc.static_e", "emc.sigma_y"), STRENGTH, (N.GATE_FLAG, N.OBJECTIVE_FLAG))])
+def test_goal_flags(proj, keys, goal, flags):
+    fx, app = proj
+    plan = app.run_service.compile_plan(RECIPE_PATH)[0]
+    st, cat = plan.stages[0], app.profile_catalog
+    space = st.search if keys is None else replace(st.search, keys=keys)
+    st = replace(st, objective=cat.objective(goal.objective), gate=cat.gate(goal.gate, "stop"), search=space)
+    details = plan_details(replace(plan, stages=(st,)), app.project_service.load(), cat, app.registry,
+                           app.project_service.auto_end_time)
+    assert tuple(sorted(d.flag for d in details if d.flag in (N.GATE_FLAG, N.OBJECTIVE_FLAG))) == flags
+
+
+def test_edited_goal_pair_is_flagged(proj):
+    fx, app = proj
+    plan = app.run_service.compile_plan(RECIPE_PATH)[0]
+    cat = app.profile_catalog
+    st = replace(plan.stages[0], objective=cat.objective(SLOPE.objective))           # 합격 기준은 '파손까지'의 것
+    details = plan_details(replace(plan, stages=(st,)), app.project_service.load(), cat, app.registry,
+                           app.project_service.auto_end_time)
+    assert [d.flag for d in details if d.flag in (N.GATE_FLAG, N.OBJECTIVE_FLAG)] == [N.GATE_FLAG]

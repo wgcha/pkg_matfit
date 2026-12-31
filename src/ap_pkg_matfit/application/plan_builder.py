@@ -6,7 +6,7 @@
 않는다(`run_service`도 이 모듈을 import하지 않는다: 순환 여지 없음, `test_layering`).
 
 에이전트 초안(`draft_recipe`)은 GUI 4. 해석 계획과 같은 규칙으로 행을 만든다: 목적함수·게이트 프로필 = 시험 종류
-기본(`stage_defaults`), 게이트 정책 = "stop", 케이스 = 그 시험의 fit 케이스(`fit_cases`), 평가 수 = 변수 수 × 10
+기본(`stage_defaults`, 굽힘은 찾는 변수에 맞는 '맞출 목표'), 게이트 정책 = "stop", 케이스 = 그 시험의 fit 케이스(`fit_cases`), 평가 수 = 변수 수 × 10
 (`suggested_evaluations`). 합격 기준(게이트·목적함수)과 발행 방식은 입력으로 받지 않는다(§9.7 — 사람만 바꾼다).
 """
 from __future__ import annotations
@@ -20,6 +20,8 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import yaml
 
+from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.fit_goals import FitGoal, default_goal, goal_by_key, goal_of
 from ap_pkg_matfit.domain.geometry import TAPE_TESTS, mixed_plan_text, package_test_issue
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
@@ -67,6 +69,32 @@ class StageRow:
     def auto_evaluations(self) -> bool:
         """시도 횟수가 변수 수의 권장값 그대로인가(사람이 바꾸지 않았다고 본다)."""
         return self.max_evaluations == suggested_evaluations(len(self.material_keys))
+
+    @property
+    def goal(self) -> FitGoal | None:
+        """지금 목적함수·합격 기준에 맞는 '맞출 목표'. 직접 고친 계획과 목표가 없는 시험은 None."""
+        return goal_of(goals_of(self.test), self.objective, self.gate_profile)
+
+    def set_goal(self, key: str) -> None:
+        """'맞출 목표'를 고른다(`slope`·`slope_strength`·`full`). 이 시험에 없는 목표면 INVALID_INPUT."""
+        goal = goal_by_key(goals_of(self.test), key)
+        if goal is None:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"시험 {self.test}에는 맞출 목표 '{key}'이(가) 없습니다")
+        self.objective, self.gate_profile = goal.objective, goal.gate
+
+    def set_keys(self, keys: Iterable[str]) -> None:
+        """피팅 변수를 바꾼다. 목표가 바꾸기 전 변수의 기본 목표이면 새 변수의 기본 목표로 따라가고, 사람이 고른 목표와 저장된
+        계획의 다른 목표는 그대로 둔다."""
+        new = tuple(keys)
+        self.objective, self.gate_profile = follow_defaults(
+            (self.objective, self.gate_profile), (self.test, self.material_keys), (self.test, new))
+        self.material_keys = new
+
+    def set_test(self, test: str) -> None:
+        """시험을 바꾼다. 목적함수·합격 기준이 앞 시험의 기본값이면 새 시험의 기본값으로 바꾼다."""
+        self.objective, self.gate_profile = follow_defaults(
+            (self.objective, self.gate_profile), (self.test, self.material_keys), (test, self.material_keys))
+        self.test = test
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> "StageRow":
@@ -268,10 +296,24 @@ class StageDraft:
     lock_confirmation: str = "auto"
 
 
-def stage_defaults(test_id: str) -> tuple[str, str]:
-    """새 Stage의 (목적함수, 게이트 프로필) = 시험 종류 기본(`TEST_KINDS.resolve`, GUI `stage_page._defaults`와 같은 규칙)."""
+def goals_of(test_id: str) -> tuple[FitGoal, ...]:
+    """이 시험에서 고를 수 있는 '맞출 목표'(3점·4점굽힘). 다른 시험과 모르는 시험은 비어 있다."""
+    k = TEST_KINDS.match(test_id)
+    return k.goals if k is not None else ()
+
+
+def stage_defaults(test_id: str, keys: Iterable[str] = ()) -> tuple[str, str]:
+    """새 Stage의 (목적함수, 게이트 프로필) = 시험 종류 기본(`TEST_KINDS.resolve`, GUI `stage_page._defaults`와 같은 규칙).
+    '맞출 목표'가 있는 시험은 찾는 변수 `keys`에 맞는 기본 목표다: 준정적 탄성계수만 찾으면 '기울기만'(계약 stage38-bend-goals)."""
     k = TEST_KINDS.resolve(test_id)
-    return k.objective, k.gate_profile
+    goal = default_goal(goals_of(test_id), keys, k.objective)
+    return (k.objective, k.gate_profile) if goal is None else (goal.objective, goal.gate)
+
+
+def follow_defaults(now: tuple[str, str], old: tuple[str, Iterable[str]], new: tuple[str, Iterable[str]]) -> tuple[str, str]:
+    """시험이나 피팅 변수를 바꾼 뒤의 (목적함수, 게이트 프로필). `now`가 바꾸기 전 (시험, 변수) `old`의 기본값이면 `new`의
+    기본값으로 따라가고, 아니면(사람이 고른 값·저장된 계획의 다른 값) 그대로 둔다."""
+    return stage_defaults(*new) if tuple(now) == stage_defaults(*old) else (now[0], now[1])
 
 
 def fit_cases(manifest: Any, test_id: str, source_of: Callable[[str], str | None] | None = None, *,
@@ -400,7 +442,7 @@ def draft_recipe(manifest: Any, drafts: Sequence[StageDraft], *, recipe_id: str,
     """에이전트 초안 레시피 dict와 문제 목록(비면 저장해도 된다).
 
     ① 행 = `StageRow(test, cases or `_draft_cases`, material_keys, max_evaluations or suggested_evaluations, optimizer or
-    (ADAPTIVE if adaptive else DEFAULT), objective·gate_profile = stage_defaults(test), gate_policy = "stop", …)`.
+    (ADAPTIVE if adaptive else DEFAULT), objective·gate_profile = stage_defaults(test, keys), gate_policy = "stop", …)`.
     ② `StageModel(머리, 행).to_recipe()`(GUI와 같은 `to_dict` 규칙). ③ 머리: `schema_version 1`, `id = agent_<recipe_id>`,
     `revision`(새 파일 1, 덮어쓰면 호출자가 기존 + 1), `created_by`, `seed`·`validation`·`project_inputs.material_model`·
     `mesh`는 `base`에서(없으면 상수), `project_inputs.package = package_id`, `execution_profile`(입력 > base >
@@ -417,7 +459,7 @@ def draft_recipe(manifest: Any, drafts: Sequence[StageDraft], *, recipe_id: str,
             issues.append((i, f"시험 {d.test}에 시험 종류 기본(목적함수·합격 기준)이 없습니다 — 등록된 시험 ID를 쓰세요."))
         if not cases:
             issues.append((i, f"시험 {d.test}의 fit 케이스가 없습니다 — 케이스를 직접 주거나 데이터를 먼저 등록하세요."))
-        objective, gate_profile = stage_defaults(d.test)
+        objective, gate_profile = stage_defaults(d.test, keys)
         optimizer = d.optimizer or (ADAPTIVE_OPTIMIZER if adaptive else DEFAULT_OPTIMIZER)
         n_eval = d.max_evaluations if d.max_evaluations is not None else suggested_evaluations(len(keys))
         rows.append(StageRow(
@@ -439,7 +481,8 @@ __all__ = [
     "DEFAULT_OPTIMIZER", "ADAPTIVE_OPTIMIZER", "GATE_POLICIES", "LOCK_MODES", "SUPERSEDED_OBJECTIVES", "_keys_text",
     "DEFAULT_EVALUATIONS", "EVALS_PER_VARIABLE", "suggested_evaluations", "StageRow", "StageModel",
     "DEFAULT_GATE_POLICY", "DEFAULT_SEED", "DEFAULT_MATERIAL_MODEL", "DEFAULT_MESH", "DEFAULT_PUBLISH",
-    "ADAPTIVE_SETTING_KEY", "AGENT_RECIPE_PREFIX", "RECIPE_ISSUE_ROW", "StageDraft", "stage_defaults", "fit_cases",
+    "ADAPTIVE_SETTING_KEY", "AGENT_RECIPE_PREFIX", "RECIPE_ISSUE_ROW", "StageDraft", "goals_of", "stage_defaults",
+    "follow_defaults", "fit_cases",
     "agent_recipe_id", "agent_recipe_path", "recipe_yaml", "default_publish", "plan_id", "new_plan_path", "plan_head",
     "plan_target", "draft_recipe",
 ]
