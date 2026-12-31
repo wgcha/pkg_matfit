@@ -23,7 +23,6 @@ from ap_pkg_matfit.agent.toolset import TOOLSETS, build_toolset
 from ap_pkg_matfit.agent.workspace import AgentWorkspace
 from ap_pkg_matfit.application.agent_policy import load_policy
 from ap_pkg_matfit.application.approval_service import ApprovalDecision, make_decision_id
-from ap_pkg_matfit.application.bend_plastic_fit import fit_request, table_csv
 from ap_pkg_matfit.application.cohesive_check import CHECK_FILE, missing_values
 from ap_pkg_matfit.application.events import RunStatus
 from ap_pkg_matfit.application.migrate_v1 import MigrationProgress, plan_lines, progress_text, result_lines
@@ -731,45 +730,6 @@ def _cmd_cohesive_compare(args: argparse.Namespace, out: _Out) -> int:
         lines.append("결과 파일(binout* 또는 glstat)이 하나도 없습니다 — 각 케이스 폴더에서 main.k를 돌린 뒤 다시 비교하세요")
     out.emit({"passed": ok, "cases": [{"expected": to_jsonable(c), "result": to_jsonable(r)} for c, r in rows]}, lines)
     return 0 if ok else 1
-
-
-# ------------------------------------------------------------------ 3점 굽힘 탄소성(단계 38)
-
-def _cmd_bend_plastic(args: argparse.Namespace, out: _Out) -> int:
-    base = Path(args.input).resolve().parent
-
-    def read_text(name: str) -> str:
-        path = base / name
-        try:
-            return path.read_text(encoding="utf-8-sig")
-        except OSError as e:
-            raise MatfitError(ErrorCode.NOT_FOUND, f"곡선 파일을 읽을 수 없습니다: {path}") from e
-        except UnicodeDecodeError as e:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"곡선 파일은 UTF-8이어야 합니다: {path}") from e
-
-    result = fit_request(_read_json_file(args.input), read_text)
-    if args.table:
-        target = Path(args.table)
-        try:
-            with target.open("x", encoding="utf-8", newline="\n") as f:
-                f.write(table_csv(result))
-        except FileExistsError as e:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"파일이 이미 있습니다: {target}") from e
-        except OSError as e:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"파일을 쓸 수 없습니다: {target}: {e}") from e
-    lines = [
-        f"{result['procedure']}\t{result['verification']}",
-        f"탄성계수 {result['youngs_modulus_mpa']:.5g} MPa({'고정값' if result['youngs_modulus_given'] else '곡선에서 찾음'})",
-        f"0.2 % 항복응력 {result['yield_stress_02_mpa']:.4g} MPa",
-        f"측정이 이른 소성변형률 {result['plastic_strain_max']:.4g}",
-        f"하중 오차 {result['force_rmse']:.2%}(최대 하중 대비)",
-        "경화식 계수\t" + " ".join(f"{k}={v:.5g}" for k, v in result["hardening"].items()),
-    ]
-    lines += [f"주의: {w}" for w in result["warnings"]]
-    if args.table:
-        lines.append(f"소성 표: {args.table}")
-    out.emit(result, lines)
-    return 0
 
 
 # ------------------------------------------------------------------ 재료 지식 카탈로그(단계 22 K1)
@@ -1513,11 +1473,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp = leaf(coh, "compare", _cmd_cohesive_compare, "돌린 결과(binout*·glstat)를 기댓값과 비교(최대 응력·파괴 에너지·일 곡선 "
                                                        "2 %%, 초기 강성 5 %%)")
     sp.add_argument("folder")
-
-    bend = group("bend", "단일 재료 굽힘(솔버 없이 계산)")
-    sp = leaf(bend, "plastic", _cmd_bend_plastic, "3점 굽힘 하중-처짐에서 탄성계수·경화식 계수·소성 표를 찾기(검증 전)")
-    sp.add_argument("input", help="시편 치수와 곡선 파일을 적은 JSON(docs/contracts/stage38-bend-plastic.md)")
-    sp.add_argument("--table", default=None, help="소성 표를 쓸 새 CSV 파일")
 
     kn = group("knowledge", "재료 종류별 참고값표·물리 타당성")
     sp = leaf(kn, "families", _cmd_knowledge_families, "재료 종류 목록(참고값표 합본) 또는 한 재료 종류 상세 + 참고값표 층 상태")
