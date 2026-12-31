@@ -59,6 +59,12 @@ _CONTINUABLE = (RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS, RunStatu
 REPICK_NEEDS_REVIEW = "다시 고른 결과는 자동으로 승인하지 않습니다. 6번 탭에서 검토하고 승인하세요"
 
 
+def _to(label: str) -> str:
+    """따옴표로 묶은 이름에 받침에 맞는 '으로/로'를 붙인다."""
+    tail = (ord(label[-1]) - ord("가")) % 28 if "가" <= label[-1] <= "힣" else 0
+    return f"'{label}'{'로' if tail in (0, 8) else '으로'}"               # 8 = ㄹ 받침
+
+
 def _reviewed(publish: PublishSpec) -> PublishSpec:
     """사람이 검토하고 승인하는 내보내기 설정(내보낼 것은 그대로)."""
     return replace(publish, approval_mode="manual", preauthorization_policy=None)
@@ -125,7 +131,7 @@ class RepickPreview:
     stage_id: str
     goal: str                                # 새 목표의 이름(`FitGoal.key`)
     used: int                                # 다시 계산하는 후보 수(새 해석 0회)
-    skipped: int                             # 해석 결과가 없어 뺀 후보 수
+    skipped: int                             # 해석 결과가 없거나 읽을 수 없어 뺀 후보 수
     before: repick.PickedCandidate | None    # 지금 최적 후보(없던 실행이면 None)
     after: repick.PickedCandidate            # 새 목표로 고른 후보
     next_stages: tuple[str, ...]             # 새 확정값으로 이어서 해석하는 뒤 단계
@@ -692,9 +698,9 @@ class RunService:
                                                        "실행하세요")
         before = repick.picked(next((e for e in scored if e.candidate_id == past.best_id), None))
         carried = self._carried(run_id, pplan, pplan, pst)
-        notes: tuple[str, ...] = (f"목표를 '{goal.label}'로 바꿈",)
+        notes: tuple[str, ...] = (f"목표를 {_to(goal.label)} 바꿈",)
         if past.skipped:
-            notes += (f"해석 결과가 없어 뺀 후보 {past.skipped}개",)
+            notes += (f"해석 결과가 없거나 읽을 수 없어 뺀 후보 {past.skipped}개",)
         if carried:
             notes += (self._carried_note(carried),)
         new = replace(pst, objective=objective, gate=gate, optimizer_ref=REPLAY_REF, max_evaluations=len(past.candidates))

@@ -42,7 +42,7 @@ class RunAdvice:
     current: PickedCandidate | None  # 지금 최적 후보(없던 단계면 None)
     better: PickedCandidate | None   # 다시 고르면 뽑히는 후보(기울기를 계산한 후보가 없으면 None)
     used: int                        # 다시 잰 후보 수
-    skipped: int                     # 해석 결과가 없어 뺀 후보 수
+    skipped: int                     # 해석 결과가 없거나 읽을 수 없어 뺀 후보 수
 
 
 class GoalAdvisor:

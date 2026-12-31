@@ -229,6 +229,28 @@ def test_earlier_stages_are_carried_over(tmp_path: Path) -> None:
     assert result(fx, again)["best_candidate_id"] == result(fx, parent)["best_candidate_id"]
 
 
+def test_candidates_with_a_damaged_result_file_are_left_out(tmp_path: Path) -> None:
+    fx = broken_project(tmp_path)
+    app = fx.app()
+    parent = submit_and_run(app, RECIPE_PATH)
+    first = app.run_service.preview_repick(parent, STAGE)
+    assert first.notes[0] == "목표를 '기울기와 강도'로 바꿈"
+    assert app.run_service.preview_repick(parent, STAGE, "slope").notes[0] == "목표를 '기울기만'으로 바꿈"
+    better = first.after.candidate_id
+    other = next(c["candidate_id"] for c in result(fx, parent)["candidates"] if c["candidate_id"] != better)
+
+    def file_of(candidate: str) -> Path:
+        return next((fx.root / "runs" / parent / "jobs" / f"{STAGE}.{candidate}.bend_a_front").rglob("simulation_result.json"))
+    file_of(better).write_text(file_of(better).read_text(encoding="utf-8").replace("normal", "norma1"), encoding="utf-8")
+    file_of(other).write_bytes(b"")
+    app = fx.app()
+    pv, advice = app.run_service.preview_repick(parent, STAGE), app.goal_advisor.after(parent, STAGE)
+    assert (pv.used, pv.skipped) == (22, 2) == (advice.used, advice.skipped) and "뺀 후보 2개" in pv.notes[1]
+    child = repick(app, parent)
+    assert solved(fx, child) == [] and result(fx, child)["best_candidate_id"] == pv.after.candidate_id
+    assert not {better, other} & {c["candidate_id"] for c in result(fx, child)["candidates"]}
+
+
 def test_candidates_without_a_result_file_are_left_out(tmp_path: Path) -> None:
     fx = broken_project(tmp_path)
     app = fx.app()
@@ -247,13 +269,20 @@ def test_candidates_without_a_result_file_are_left_out(tmp_path: Path) -> None:
     assert len(ids) == 22 and not {better, gone} & set(ids)
 
 
-def test_damaged_result_fails_that_candidate_only(tmp_path: Path) -> None:
+def test_result_damaged_during_the_run_fails_that_candidate_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """후보를 고른 뒤에 깨진 결과: 해석을 새로 내지 않고 그 후보만 실패로 남긴다."""
     fx = broken_project(tmp_path)
     app = fx.app()
     parent = submit_and_run(app, RECIPE_PATH)
     child = app.run_service.repick_run(parent, STAGE)
-    for f in (fx.root / "runs" / parent / "jobs" / f"{STAGE}.c0003.bend_a_front").rglob("simulation_result.json"):
-        f.write_text("{}", encoding="utf-8")
+    real = pipeline.repick.past_stage
+
+    def then_damage(*a):
+        past = real(*a)
+        for f in (fx.root / "runs" / parent / "jobs" / f"{STAGE}.c0003.bend_a_front").rglob("simulation_result.json"):
+            f.write_text("{}", encoding="utf-8")
+        return past
+    monkeypatch.setattr(pipeline.repick, "past_stage", then_damage)
     assert app.worker.run_once() == child and solved(fx, child) == []
     by_id = {c["candidate_id"]: c for c in result(fx, child)["candidates"]}
     assert len(by_id) == 24 and by_id["c0003"]["status"] == "not_evaluated"
