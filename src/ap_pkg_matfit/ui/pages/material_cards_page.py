@@ -25,6 +25,7 @@ from ap_pkg_matfit.application.material_card_library import LIBRARY_DAMAGED, car
 from ap_pkg_matfit.application.matnexus_import import PUBLISHED, header_notes
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.local_time import seoul_text
 from ap_pkg_matfit.domain.material_cards import ELASTIC_EROSION_MODE
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.view_models import describe_error
@@ -111,8 +112,8 @@ def source_text(entry: Any) -> str:
 
 
 def imported_day(utc: str) -> str:
-    """가져온 날 `MM-DD`(전체 시각은 툴팁)."""
-    return utc[5:10] if len(utc) >= 10 else "-"
+    """가져온 날 `MM-DD`(서울 날짜, 전체 시각은 툴팁)."""
+    return seoul_text(utc, "%m-%d", utc[5:10]) if len(utc) >= 10 else "-"
 
 
 def color_chip(it: QTableWidgetItem, key: str) -> None:
@@ -737,7 +738,7 @@ class MaterialCardsPanel(QWidget):
                 used = self.usage_text(usage.get(e.card_id, []), verify.get(e.card_id, ()))
                 cells = (name, _ro_item(list_keyword(e), tip=True), kind, _ro_item(source_text(e), tip=True),
                          _ro_item(imported_day(e.imported_utc)), _ro_item(used, tip=True))
-                cells[4].setToolTip(e.imported_utc)
+                cells[4].setToolTip(seoul_text(e.imported_utc))
                 for c, it in enumerate(cells):
                     if e.hidden:
                         it.setForeground(QBrush(QColor(theme.TEXT_FAINT)))
@@ -799,7 +800,8 @@ class MaterialCardsPanel(QWidget):
             ", ".join(str(c) for c in e.curves) if e.curves else "없음")
         self.mid_label.setText(f"{e.source_mid} · 함께 보관: {kept}")
         self.unit_label.setText(e.unit_system)
-        self.source_label.setText(f"{source_text(e)} · {e.imported_utc[:10]} 가져옴 · {e.card_id}")
+        self.source_label.setText(f"{source_text(e)} · {seoul_text(e.imported_utc, '%Y-%m-%d', e.imported_utc[:10])} 가져옴 · "
+                                  f"{e.card_id}")
         origin = getattr(e, "origin", None)
         self.origin_label.setVisible(origin is not None)
         self.origin_label.setText("" if origin is None else "\n".join(
