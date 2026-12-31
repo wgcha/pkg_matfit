@@ -162,6 +162,8 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         for k, v in cm.TIP_SHAPES.items():
             self.tip_shape_combo.addItem(v, k)
         self._shape_memory: dict[str, dict[str, float]] = {}     # 유형을 바꾸기 전 값(되돌아오면 다시 채운다)
+        self.pkg_mesh_label = QLabel("")
+        self.pkg_mesh_label.setWordWrap(True)
         self.tip_mesh_label = QLabel("-")
         self.tip_mesh_label.setWordWrap(True)
         self.tip_mesh_label.setToolTip("팁 곡면(타격면)이 매끄럽도록 원주·반경 분할을 '곡면 요소'·'곡면 각도' 중 "
@@ -259,6 +261,7 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
             if gk == "tip":
                 form.addRow("계산 질량", self.tip_mass_label)
             if gk == "mesh":
+                form.addRow(self.pkg_mesh_label)
                 form.addRow(self.tip_mesh_label)
             self.groups[gk], self._forms[gk] = box, form
             cols[_GROUP_COLUMN[gk]].addWidget(box)
@@ -548,6 +551,14 @@ class ChitPanel(RecipeLibraryActions, ComboLinkState, TestPanelFrame):
         cases = {p: st.cases for p, st in mine.items()}
         self.applies.load(self._packages, m.applies_to if m is not None else (), mine, previews, errors, cases,
                           enabled=m is not None)
+        self._show_pkg_mesh(m)
+
+    def _show_pkg_mesh(self, m: Any) -> None:
+        """메쉬 크기 칸 아래: 대상 PKG의 요소 수 어림과 경고(3점굽힘과 같은 글)."""
+        on = set(m.applies_to) if m is not None else set()
+        text, warned = cm.pkg_mesh_text(self.values(), [p for p in self._packages if p.package_id in on])
+        self.pkg_mesh_label.setText(text)
+        theme.set_tone(self.pkg_mesh_label, "warning" if warned else "")
 
     def _after_save(self) -> None:
         """바로 저장한 뒤(적용 PKG·시험기 역할·인터페이스): 표·단계만 다시(폼 미저장 편집은 그대로)."""

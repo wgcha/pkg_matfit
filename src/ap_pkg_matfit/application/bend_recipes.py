@@ -25,6 +25,8 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.friction import friction_issues, normalize_friction
 from ap_pkg_matfit.domain.geometry import package_test_issue, setup_warnings, validate_setup
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash
+from ap_pkg_matfit.domain.pkg_mesh import DEFAULT_PKG_MESH, PkgMesh, own_values, pkg_mesh_issues, resolve_mesh
+from ap_pkg_matfit.domain.pkg_mesh_estimate import check_bend_size
 from ap_pkg_matfit.domain.specimens import BendLine, CaseSpec, JigMaterial
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.domain.labels import internal_error
@@ -86,6 +88,8 @@ class BendRecipe:
     conditions: tuple[BendCondition, ...]       # case_id 정렬
     # 조합 확정본(단계 18)의 시험 레시피(방법) ID. recipe_id = "<method_id>--<package_id>". 해시 밖, 기본값이면 저장에서 빠진다
     method_id: str = field(default="", metadata=_OMIT)
+    # 확정할 때의 패키지 메쉬 크기(표시·케이스 비교용). 해시에는 이것을 얹은 메쉬 설정(`mesh_spec_hash`)으로 들어간다
+    pkg_mesh: PkgMesh = field(default=DEFAULT_PKG_MESH, metadata=_OMIT)
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +126,8 @@ class BendMethod:
     friction_static: float = field(default=0.0, metadata=_OMIT)
     friction_dynamic: float | None = field(default=None, metadata=_OMIT)
     friction_decay: float = field(default=0.0, metadata=_OMIT)
+    # 패키지 메쉬 크기: 메쉬 설정(mesh_id)에서 바꾼 칸만. 모든 조건에 같이 쓴다(계약 pkg-mesh-size)
+    pkg_mesh: PkgMesh = field(default=DEFAULT_PKG_MESH, metadata=_OMIT)
     note: str = field(default="", metadata=_OMIT)
     # 시험 레시피 라이브러리 버전 참조 `<recipe_id>@<rev>:<sha 앞 12자>`(단계 25). 확정 해시·조합 상태에 들어가지 않는다
     library_ref: str = field(default="", metadata=_OMIT)
@@ -258,7 +264,7 @@ def _own_friction(cond: BendMethodCondition) -> bool:
 
 
 def case_from_condition(method: BendMethod, key: str, base: CaseSpec) -> CaseSpec:
-    """방법 조건의 사본 칸(시험·지그 프로필·덮어쓰기·방향·굽힘선·스팬 이동·지그 재질·마찰)과 condition_id를 쓴 케이스.
+    """방법 조건의 사본 칸(시험·지그 프로필·덮어쓰기·방향·굽힘선·스팬 이동·지그 재질·마찰·패키지 메쉬 크기)과 condition_id를 쓴 케이스.
     나머지(케이스 ID·시편·데이터·역할·하중·연결·종료 시간)는 base 그대로. 덮어쓰기는 키 정렬·float, 스팬 이동 -0.0 → 0.0."""
     cond = method_condition(method, key)
     overrides = cond.jig_overrides if cond.jig_overrides is not None else method.jig_overrides
@@ -269,7 +275,7 @@ def case_from_condition(method: BendMethod, key: str, base: CaseSpec) -> CaseSpe
         bend_line=cond.bend_line, span_offset_mm=float(cond.span_offset_mm) + 0.0,
         support_material=cond.support_material or method.support_material,
         punch_material=cond.punch_material or method.punch_material,
-        friction_static=fs, friction_dynamic=fd, friction_decay=dc,
+        friction_static=fs, friction_dynamic=fd, friction_decay=dc, pkg_mesh=method.pkg_mesh,
         condition_id=f"{method.method_id}{CONDITION_SEP}{cond.key}")
 
 
@@ -292,8 +298,11 @@ def mismatch(registry: Registry, recipe: BendRecipe, case: CaseSpec, package: "P
     """케이스·패키지·메쉬 스펙이 확정 때와 다르면 사유(한국어 한 줄), 같으면 None."""
     if package is not None and package_geometry_hash(package) != recipe.package_geometry_hash:
         return f"패키지 {package.package_id} 형상이 확정 때와 다르다"
-    if mesh is not None and mesh_spec_hash(mesh) != recipe.mesh_spec_hash:
-        return "메쉬 설정이 확정 때와 다르다"
+    if mesh is not None:
+        if mesh_spec_hash(resolve_mesh(mesh, case.pkg_mesh)) != recipe.mesh_spec_hash:
+            return "메쉬 설정이나 패키지 메쉬 크기가 확정 때와 다르다"
+    elif case.pkg_mesh != recipe.pkg_mesh:
+        return "패키지 메쉬 크기가 확정 때와 다르다"
     try:
         same = setup_hash(registry, case) in {c.setup_hash for c in recipe.conditions}
     except MatfitError as e:
@@ -320,7 +329,8 @@ class BendRecipeLink(RecipeLink):
         return load_bend_recipe(files, recipe_id, recipe_hash)
 
     def stale(self, env: LinkEnv) -> dict[str, str]:
-        """확정 때와 PKG 형상이나 지그·위치 조건이 달라진 굽힘 케이스 → 사유(메쉬 설정은 컴파일 검사가 본다)."""
+        """확정 때와 PKG 형상이나 지그·위치 조건·패키지 메쉬 크기가 달라진 굽힘 케이스 → 사유(메쉬 설정 파일은 컴파일
+        검사가 본다)."""
         assert env.registry is not None
         m = env.project
         out: dict[str, str] = {}
@@ -473,8 +483,8 @@ class BendRecipeService:
         return ref
 
     def check_method(self, method: BendMethod) -> BendMethod:
-        """`save_method`가 쓸 방법(쓰기 없음): 저장 검사를 모두 하고 적용 PKG·마찰·지그 덮어쓰기를 정리한 값. 어기면
-        INVALID_INPUT."""
+        """`save_method`가 쓸 방법(쓰기 없음): 저장 검사를 모두 하고 적용 PKG·마찰·지그 덮어쓰기·패키지 메쉬 크기(메쉬
+        설정과 같은 값은 비움)를 정리한 값. 어기면 INVALID_INPUT."""
         mid = method.method_id
         check_method_id(mid)
         bad = [i for i in self._structure_issues(method) if i.severity == "error"]
@@ -487,7 +497,10 @@ class BendRecipeService:
         applies = check_applies_to(BEND_LINK, self._project(), mid,
                                    old.applies_to if old is not None else (), method.applies_to)
         _fs, fd, _dc = normalize_friction(method.friction_static, method.friction_dynamic, method.friction_decay)
-        return dataclasses.replace(method, applies_to=applies, friction_dynamic=fd,     # μd = μs → 비움(D2)
+        size = method.pkg_mesh
+        if self._catalog is not None:
+            size = own_values(self._mesh(method.mesh_id), size)
+        return dataclasses.replace(method, applies_to=applies, pkg_mesh=size, friction_dynamic=fd,     # μd = μs → 비움(D2)
                                    jig_overrides=tuple(sorted((str(k), float(v)) for k, v in method.jig_overrides)))
 
     def delete_method(self, method_id: str) -> BendMethod:
@@ -607,7 +620,7 @@ class BendRecipeService:
         pkg = self._project().package(package_id)
         if pkg is None:
             raise _invalid(f"알 수 없는 패키지: {package_id}", "package_id")
-        mesh = self._mesh(m.mesh_id)
+        mesh = self._method_mesh(m)
         bad = [i for i in self._structure_issues(m) if i.severity == "error"]
         if not m.conditions:
             bad.append(Issue(ErrorCode.INVALID_INPUT, "conditions", f"시험 레시피 {method_id}에 조건이 없다"))
@@ -615,13 +628,14 @@ class BendRecipeService:
         if bad:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"PKG별 시험 모델 {rid} 확정 불가 ({len(bad)}건): {bad[0].message}",
                               issues=tuple(bad))
+        check_bend_size(pkg, mesh)
         conds = self._conditions([condition_case(m, c.key) for c in m.conditions], pkg, mesh)
         pgh = package_geometry_hash(pkg)
         msh = mesh_spec_hash(mesh)
         h = bend_recipe_hash(pgh, msh, [c.setup_hash for c in conds])
         return self._write(rid, BendRecipe(recipe_id=rid, recipe_hash=h, package_id=package_id,
                                            package_geometry_hash=pgh, mesh_spec_hash=msh, conditions=conds,
-                                           method_id=method_id))
+                                           method_id=method_id, pkg_mesh=m.pkg_mesh))
 
     def preview_combo(self, method_id: str, package_id: str,
                       keys: Sequence[str] | None = None) -> tuple["BuiltModel", ...]:
@@ -641,8 +655,9 @@ class BendRecipeService:
                 method_condition(m, k)               # 없는 조건 → NOT_FOUND
             want = set(keys)
             conds = tuple(c for c in m.conditions if c.key in want)
-        builder = ModelBuilder(self._registry, pkg, self._mesh(m.mesh_id),
-                               package_mesh=package_mesh_loader(self._files))
+        mesh = self._method_mesh(m)
+        check_bend_size(pkg, mesh)
+        builder = ModelBuilder(self._registry, pkg, mesh, package_mesh=package_mesh_loader(self._files))
         return tuple(builder.build(condition_case(m, c.key)) for c in conds)
 
     def apply_condition(self, condition_id: str, case: CaseSpec) -> CaseSpec:
@@ -692,7 +707,7 @@ class BendRecipeService:
                 ok = setup_hash(self._registry, c) in stored
             except MatfitError:
                 continue
-            if ok:
+            if ok and c.pkg_mesh == snapshot.pkg_mesh:
                 ids.append(c.case_id)
         if ids:
             self._projects.link_recipe(BEND_LINK.kind, ids, snapshot.recipe_id, snapshot.recipe_hash)
@@ -775,6 +790,10 @@ class BendRecipeService:
             raise MatfitError(ErrorCode.INVALID_STATE, internal_error("솔버 실행 설정 목록이 연결되지 않아 메쉬 설정을 읽을 수 없음"))
         return self._catalog.mesh(mesh_id)
 
+    def _method_mesh(self, m: BendMethod) -> "MeshSpec":
+        """방법의 메쉬 설정에 패키지 메쉬 크기를 얹은 값(모델·확정 해시가 쓰는 메쉬)."""
+        return resolve_mesh(self._mesh(m.mesh_id), m.pkg_mesh)
+
     def _orphan(self, method_id: str) -> bool:
         """목록(index.json `methods`)에 없는 method.json이 있는가."""
         return self._files.exists(method_path(method_id)) and method_id not in self.methods()
@@ -807,7 +826,7 @@ class BendRecipeService:
                            "그 케이스의 조건을 바꾸거나 케이스를 지운 뒤 다시", "conditions")
 
     def _expected_hash(self, m: BendMethod, pkg: "PackageSpec") -> str:
-        return bend_recipe_hash(package_geometry_hash(pkg), mesh_spec_hash(self._mesh(m.mesh_id)),
+        return bend_recipe_hash(package_geometry_hash(pkg), mesh_spec_hash(self._method_mesh(m)),
                                 method_setup_hashes(self._registry, m))
 
     def _structure_issues(self, m: BendMethod) -> list[Issue]:
@@ -828,6 +847,7 @@ class BendRecipeService:
                 self._catalog.mesh(m.mesh_id)
             except MatfitError as e:
                 bad("mesh_id", e.message, e.code)
+        issues += pkg_mesh_issues(m.pkg_mesh)
         # 마찰(단계 18 D2): 방법 값 한 번(오류·경고). 조건 칸이 있는 조건만 그 조건 경로로 다시 본다
         issues += friction_issues(m.friction_static, m.friction_dynamic, m.friction_decay, "friction")
         seen: set[str] = set()
@@ -843,8 +863,8 @@ class BendRecipeService:
                 continue
             seen.add(c.key)
             for i in test.validate(condition_case(m, c.key)):  # type: ignore[attr-defined]
-                if i.path == "friction":
-                    continue            # 마찰 값 검사는 위(방법)·아래(조건 칸) — 같은 오류를 조건마다 되풀이하지 않는다
+                if i.path == "friction" or i.path.startswith("pkg_mesh"):
+                    continue            # 마찰·메쉬 크기 검사는 위(방법)·아래(조건 칸) — 같은 오류를 조건마다 되풀이하지 않는다
                 bad(f"conditions.{c.key}.{i.path}", f"조건 {c.key}: {i.message}", i.code)
             if _own_friction(c):
                 fpath = f"conditions.{c.key}.friction"

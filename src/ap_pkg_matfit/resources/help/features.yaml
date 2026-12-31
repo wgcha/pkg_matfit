@@ -921,8 +921,29 @@ tabs:
     - id: BendMethodEditor.mesh_label
       title: 메쉬 설정
       hide_own: true
-      text: 이 시험 레시피가 쓰는 메쉬 방식입니다. 시험 레시피마다 정해져 있어 바꿀 수 없습니다.
+      text: 메쉬를 만드는 방식입니다. 요소 크기는 아래 '패키지 메쉬 크기'에서 바꿉니다.
       ex: 층 경계에 절점을 맞춘 육면체 메쉬
+    - id: [BendMethodEditor.mesh_spins.target_size_x_mm, BendMethodEditor.mesh_spins.target_size_y_mm]
+      title: 패키지 평면 요소 크기
+      text: 받침 사이(스팬) 방향과 지그 축 방향의 요소 크기입니다. 두 배로 키우면 그 방향 요소 수가 절반이 됩니다. 바꾸면 [시험 레시피 확정]을 다시 눌러야 합니다.
+      ex: 처음 값은 스팬 0.25, 지그 축 0.5 mm. 요소가 많으면 0.5와 1.0부터 해 보세요.
+    - id: BendMethodEditor.mesh_spins.max_size_z_mm
+      title: 패키지 두께 방향 최대 크기
+      text: 층을 두께 방향으로 나눌 때 요소의 최대 높이입니다. 얇은 층은 '층당 최소 요소 수'가 줄 수를 정합니다.
+      ex: 0.3 mm 층에 0.1 mm면 3줄
+    - id: [BendMethodEditor.mesh_spins.min_elements_per_layer, ChitPanel.spins.mesh.min_elements_per_layer]
+      title: 층당 최소 요소 수
+      text: 아무리 얇은 층도 두께 방향으로 적어도 이만큼 나눕니다. 얇은 층이 많은 PKG는 이 값이 요소 수를 정합니다. 층이 적은 PKG에서 1로 줄이면 굽힘강성이 낮게 계산될 수 있습니다.
+      ex: 8층 PKG에서 2를 1로 바꾸면 얇은 층마다 1줄씩 줄어듦
+    - id: [BendMethodEditor.mesh_spins.max_aspect_ratio, ChitPanel.spins.mesh.max_aspect_ratio]
+      title: 종횡비 한도
+      text: 요소의 긴 변 ÷ 짧은 변이 이 값을 넘으면 메쉬 검사에서 막습니다. 한도를 올리면 더 납작한 요소를 받아들입니다.
+      ex: 0.03 mm 층을 1줄, 평면 1 mm로 나누면 종횡비 33이라 한도를 40으로
+    - id: [BendMethodEditor.mesh_note, ChitPanel.pkg_mesh_label]
+      title: 패키지 요소 수
+      hide_own: true
+      text: 지금 크기로 만들어질 대상 PKG의 요소 수(어림)입니다. 메쉬 검사에서 막힐 크기거나 굽힘강성이 낮게 계산될 크기면 알려 줍니다.
+      ex: 요소 수를 보면서 크기를 고른 뒤 [미리보기]로 확인하세요.
     - id: [BendMethodEditor.spins.support_span_mm, JigEditor.spins.support_span_mm]
       title: 지지 스팬
       text: 두 받침 사이의 거리입니다. 0으로 두면 표준 지그 값을 씁니다.
@@ -1468,7 +1489,7 @@ tabs:
       ex: 지그 1, PCB 0.5, 패키지 0.25 mm
     - id: ChitPanel.spins.mesh.pkg_max_size_n_mm
       title: 패키지 두께 방향 최대 크기
-      text: 층을 두께 방향으로 나눌 때 요소의 최대 높이입니다. 층마다 적어도 2줄은 나눕니다.
+      text: 층을 두께 방향으로 나눌 때 요소의 최대 높이입니다. 얇은 층은 '패키지 층당 최소'가 줄 수를 정합니다.
       ex: 0.3 mm 층에 0.1 mm면 3줄
     - id: ChitPanel.spins.mesh.tip_axial_size_mm
       title: 팁 축 방향 크기

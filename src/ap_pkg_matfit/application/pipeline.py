@@ -29,6 +29,7 @@ from ap_pkg_matfit.domain.objectives import (
 from ap_pkg_matfit.domain.optimization import (
     Candidate, CandidateEvaluation, Optimizer, OptimizerFactory, OptimizerState, aggregate_candidate,
 )
+from ap_pkg_matfit.domain.pkg_mesh import resolve_mesh
 from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.domain.results import SimulationResult, StageResult
 from ap_pkg_matfit.domain.run_view import box_of, last_optimizer_state
@@ -562,7 +563,7 @@ class RunExecutor:
             own = builder.snapshot_for(built.case).package if link is not None and link.by_materials else plan.package
             summary = {
                 "model_id": built.model_id, "fingerprint": built.fingerprint, "case": built.case,
-                "setup": built.setup, "package": own, "mesh_spec": plan.mesh,
+                "setup": built.setup, "package": own, "mesh_spec": resolve_mesh(plan.mesh, built.case.pkg_mesh),
                 "mesh_fingerprint": _cached_mesh_fingerprint(mesh), "quality": mesh.quality, "checks": mesh.checks,
                 "parts": mesh.parts, "layer_z": built.geometry.layer_z, "jigs": built.geometry.jigs,
                 "flexure": built.geometry.flexure,
