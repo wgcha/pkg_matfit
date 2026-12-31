@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from ap_pkg_matfit.application.tape_fit import missing_coupon
+from ap_pkg_matfit.domain.material_modes import STRENGTH
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 _HARDENING = ("sigma_y", "etan", "swift_k", "swift_e0", "swift_n", "hs_sat", "hs_m", "hs_p", "hs_weight")
@@ -77,6 +78,9 @@ def key_caution(test: str, key: str) -> KeyCaution | None:
         if n == "dynamic_e":
             return KeyCaution("충격 압축의 처음 기울기는 하중계 떨림이 섞여 탄성계수를 정하기 어렵습니다")
     if kind.rate == "static":
+        if n == STRENGTH:                       # 취성 재료(탄성+파단)에서만 고를 수 있다
+            return KeyCaution("깨질 때까지 잰 데이터가 있어야 정해지고, 해석은 요소 가운데의 응력으로 깨짐을 판단해 요소 크기가 달라지면 "
+                              "값도 달라짐(결과를 쓸 해석과 요소 크기를 맞추세요)")
         if n in _RATE_FAIL:
             return KeyCaution("정적 굽힘으로는 변형률 속도·파손 변수를 정할 수 없음")
         if n in _HARDENING:

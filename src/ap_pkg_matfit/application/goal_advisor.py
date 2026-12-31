@@ -15,6 +15,7 @@ from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.fit_goals import FULL, SLOPE, STRENGTH, goal_of
 from ap_pkg_matfit.domain.goal_advice import GoalAdvice, advise_before, used_material_names
 from ap_pkg_matfit.domain.material_cards import effective_material_modes
+from ap_pkg_matfit.domain.material_modes import failure_keys
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from . import repick
@@ -94,7 +95,8 @@ class GoalAdvisor:
 
     def after(self, run_id: str, stage_id: str) -> RunAdvice | None:
         """끝난 실행의 '파손까지' 단계에서 지금 최적 후보의 기울기 오차가 기준을 넘거나 최적 후보가 없을 때의 제안. 다시 고르면 뽑히는
-        후보(손실이 가장 작은 후보)가 기준 안이면 `REPICK`, 아니면 `RERUN_SLOPE`. 그 밖은 None."""
+        후보(손실이 가장 작은 후보)가 기준 안이면 `REPICK`, 아니면 `RERUN_SLOPE`. 그 밖은 None. 파손값도 찾은 단계(취성 재료의 강도)는
+        기울기만 견주면 그 값이 정해지지 않아 제안하지 않는다."""
         key = (str(run_id), stage_id)
         with self._lock:
             if key in self._done:
@@ -114,7 +116,8 @@ class GoalAdvisor:
             return None
         st = next((s for s in plan.stages if s.stage_id == stage_id and s.kind == "fit"), None)
         kind = TEST_KINDS.match(st.test_id) if st is not None else None
-        if st is None or kind is None or st.objective is None or st.gate is None \
+        if st is None or kind is None or st.objective is None or st.gate is None or st.search is None \
+                or failure_keys(st.search.keys) \
                 or goal_of(kind.goals, st.objective.objective_id, st.gate.profile_id) != FULL:
             return None
         origin = stage_origin_run(self._files, self._store, run_id, stage_id) or run_id

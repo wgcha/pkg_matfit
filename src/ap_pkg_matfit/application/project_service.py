@@ -30,6 +30,7 @@ from ap_pkg_matfit.domain.impact_record import first_impact, from_first_load, re
 from ap_pkg_matfit.domain.material_cards import (
     MaterialCardLink, check_card_id, check_material_key, effective_material_modes, link_of,
 )
+from ap_pkg_matfit.domain.material_modes import BRITTLE, BRITTLE_UNUSED, is_static_strength, mode_uses
 from ap_pkg_matfit.domain.materials import ParameterSet, ParameterSpec
 from ap_pkg_matfit.domain.knowledge.catalog import BoundOrigin, MaterialFamily
 from ap_pkg_matfit.domain.search_bounds import KeyBounds, Limit, key_bounds
@@ -76,6 +77,8 @@ NO_YIELD_RATE = "항복 응력이 없는 재료는 탄성 카드라 속도 항�
 def law_key_conflict(name: str, mat: str, baseline: Mapping[str, float], mode: str) -> str:
     """후보 목록용 규칙 검사(키 하나): 기준값의 경화식 계수·재료 모드와 함께 쓸 수 없는 키면 이유, 아니면 "".
     (여러 키 조합 판정은 컴파일러가 `fit_key_conflicts`로 한다.)"""
+    if mode == BRITTLE and not mode_uses(mode, name):
+        return BRITTLE_UNUSED
     if mode == "plastic" and name in EROSION_PARAMS:
         return "plastic 모드 재료는 침식 키가 카드에 쓰이지 않음(PKG 재료 모드를 plastic_erosion으로)"
     sw = any(f"{mat}.{n}" in baseline for n in _SWIFT)
@@ -93,7 +96,8 @@ def fit_key_conflicts(model: object, baseline: ParameterSet, modes: Mapping[str,
                       probe: Mapping[str, float]) -> dict[str, str]:
     """탐색해도 소용없거나 실행에서 실패할 피팅 키 → 이유. 탐색 범위 계산과 무관한 판정 전용 검사다.
 
-    - plastic 모드 재료의 침식 키, 그 모드가 쓰지 않는 점착 요소 키(`uses_param`), 항복 값이 없는 재료의 속도 항 키:
+    - plastic 모드 재료의 침식 키, brittle(취성) 모드 재료의 항복·경화·파단변형률 키, 그 모드가 쓰지 않는 점착 요소
+      키(`uses_param`), 항복 값이 없는 재료의 속도 항 키:
       카드에 쓰이지 않는다(규칙 검사).
     - 기준값에 후보 값(`probe`: 기준값 또는 범위 가운데)을 넣어 재료 모델로 한 번 해석해, 그 키 자체가 원인인
       오류(예: 경화식 재료의 sigma_y·etan)가 나면 그 메시지. 기준값만으로도 나는 오류는 키 탓으로 보지 않는다.
@@ -104,6 +108,8 @@ def fit_key_conflicts(model: object, baseline: ParameterSet, modes: Mapping[str,
         if not uses_param(modes.get(mat, "auto"), name):
             out[k] = ("점착 요소(cohesive) 재료의 카드에 쓰이지 않는 값" if modes.get(mat) == COHESIVE
                       else "점착 요소(cohesive) 재료에만 쓰는 값")
+        elif modes.get(mat) == BRITTLE and not mode_uses(BRITTLE, name):
+            out[k] = BRITTLE_UNUSED
         elif modes.get(mat) == "plastic" and name in EROSION_PARAMS:
             out[k] = "plastic 모드 재료는 침식 키가 카드에 쓰이지 않음(PKG 재료 모드를 plastic_erosion으로)"
         elif name in RATE_KEYS and modes.get(mat) != "elastic":     # elastic 모드는 컴파일러가 따로 막는다
@@ -1347,7 +1353,8 @@ class ProjectService:
     def fit_key_options(self, role: str, package_id: str | None = None, test: str | None = None) -> tuple["FitKeyOption", ...]:
         """4번 피팅 키 목록: 시험 조합과 무관하게 항상 PKG 재료(적층 층·가져온 모델 연결) × 재료 모델의 모든 파라미터.
         재료 모델·재료 키를 바꾸면 바로 갱신된다. 이 단계(role = static|dynamic|joint)에서 탐색할 수 없는 키는 빼지 않고
-        `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드·plastic 모드 침식 키·경화식과 충돌). 점착 요소 `coh_*`는
+        `reason`을 붙인다(고정 물성·다른 단계 role·탄성 모드·plastic 모드 침식 키·취성 모드가 안 쓰는 키·경화식과 충돌).
+        취성 재료의 강도(`tens_stress`)는 정적 단계에서도 찾는다(`material_modes.is_static_strength`). 점착 요소 `coh_*`는
         cohesive 재료에만, 속도 항 `cs_c`·`cs_p`는 기준값에 그 재료의 값이 있거나 단계의 시험(`test`)이 그 키를 속도 값
         (`TestKind.rate_params`)으로 쓸 때만 낸다. joint = 함께 맞춤 단계(확정값 없이 정적 값과 그 시험의 속도 값을 함께 찾음,
         `speed_plan.stage_role`): static 키와 그 시험의 속도 값을 찾을 수 있다. 범위 = 탐색 범위 또는 모델 한계. `package_id`를
@@ -1377,6 +1384,7 @@ class ProjectService:
         rates = set(kind.rate_params) if kind is not None else set()
         joint = rates if role == "joint" and kind is not None and kind.rate_base == "joint" else set()
         raw_names = {lk.material: self._card_name(lk) for lk in m.material_cards if lk.kind == "raw"}
+        family = kind.family if kind is not None else ""
         for mat in sorted(mats):
             for name, spec in specs.items():
                 if not uses_param(modes.get(mat, "auto"), name):
@@ -1390,9 +1398,12 @@ class ProjectService:
                 elif modes.get(mat) == "elastic":
                     why = ("시편의 판은 탄성으로 계산해 탐색하지 않음" if all(is_tape(p) for p in pkgs) else
                            "탄성 모드 재료는 탐색 불가(PKG에서 재료 모델을 탄소성으로)")
+                elif modes.get(mat) == BRITTLE and not mode_uses(BRITTLE, name):
+                    why = BRITTLE_UNUSED
                 elif sr == "fixed":
                     why = "고정 물성(기준값으로만 씀)"
-                elif sr != role and not (role == "joint" and (sr == "static" or name in joint)):
+                elif (sr != role and not (role == "joint" and (sr == "static" or name in joint))
+                      and not (role == "static" and is_static_strength(modes.get(mat, "auto"), name, family))):
                     why = f"{stage_ko.get(sr, sr)}에서 탐색"
                 else:
                     why = ""

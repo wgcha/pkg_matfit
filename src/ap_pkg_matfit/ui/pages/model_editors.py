@@ -19,6 +19,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (MAX_BLOCKS, MAX_LAYERS, Block, Layer, PackageSpec, block_centers,
                                            block_layer_indices, block_z_ranges, material_modes, mold_indices,
                                            package_height, validate_package)
+from ap_pkg_matfit.domain.material_modes import BRITTLE, MODE_KO
 from ap_pkg_matfit.domain.pkg_mesh import (
     DEFAULT_PKG_ELEMENT, PKG_ELEMENT_LABELS, PKG_MESH_LABELS, PKG_MESH_LIMITS, PkgMesh, own_values, resolve_mesh,
 )
@@ -31,7 +32,7 @@ from ap_pkg_matfit.ui.pkg_mesh_note import mesh_note
 from ap_pkg_matfit.ui.pkg_preview import fmt_mm, overlap_targets
 from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable  # noqa: E402 - 예전 import 경로 호환
 
-MODE_LABELS = {"auto": "자동", "elastic": "탄성 MAT_001", "plastic": "탄소성 MAT_024",
+MODE_LABELS = {"auto": "자동", "elastic": "탄성 MAT_001", BRITTLE: MODE_KO[BRITTLE], "plastic": "탄소성 MAT_024",
                "plastic_erosion": "탄소성+파단(요소 삭제)"}
 IMPACTOR_LABELS = {"rigid": "강체", "steel": "Steel", "aluminum": "Al", "urethane": "Urethane", "custom": "사용자"}
 DEFAULT_TEXT = "기본(솔버 실행 설정)"
@@ -295,7 +296,8 @@ class PackageEditor(QWidget):
         lay.setSpacing(8)
         lay.addLayout(self.form)
         lay.addWidget(self.block_box)
-        hint = QLabel("재료 모델: 자동은 재료 계수로 결정, 탄성은 *MAT_001, 탄소성은 *MAT_024, "
+        hint = QLabel("재료 모델: 자동은 재료 계수로 결정, 탄성은 *MAT_001, 탄성+파단(취성)은 소성 없이 "
+                      "인장 파단응력에 닿으면 깨지는 모델(*MAT_001 + *MAT_ADD_EROSION), 탄소성은 *MAT_024, "
                       "탄소성+파단(요소 삭제)은 *MAT_024 + *MAT_ADD_EROSION. 같은 재료 이름의 층은 같은 모델이어야 합니다.")
         hint.setWordWrap(True)
         theme.muted(hint)

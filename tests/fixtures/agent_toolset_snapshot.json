@@ -922,6 +922,7 @@
          "enum": [
           "auto",
           "elastic",
+          "brittle",
           "plastic",
           "plastic_erosion"
          ],
@@ -1966,5 +1967,5 @@
    "tier": "R2"
   }
  },
- "toolset_version": "0.17.0"
+ "toolset_version": "0.18.0"
 }
