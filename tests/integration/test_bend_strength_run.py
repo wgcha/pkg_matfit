@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from ap_pkg_matfit.application.bend_strength import AVERAGED, NO_BEST, NO_DATA, NO_LOCK, SCATTER_CURVE, BendStrengthService
+from ap_pkg_matfit.application.bend_strength import AVERAGED, NO_BEST, NO_DATA, NO_LOCK, SCATTER_CURVE, UNREADABLE, BendStrengthService
 from ap_pkg_matfit.domain.bend_strength import GATE_MISSED, NO_DROP
 from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -172,6 +172,14 @@ def test_notes_and_refusals_from_the_run(copy):
     assert {c.reason for c in _cases(app, run).values()} == {NO_BEST}
     result.unlink()                                                       # 아직 끝나지 않은 단계는 빠진다
     assert app.bend_strength.read(run) == ()
+
+
+@pytest.mark.parametrize("name,text", [("gate.json", "{"), ("gate.json", "[]"), ("stage_result.json", "{")])
+def test_a_damaged_result_file_only_empties_its_stage(copy, name, text):
+    fx, run = copy
+    app = fx.app()
+    _result(fx, run, name).write_text(text, encoding="utf-8")
+    assert {k: (c.reason, c.layers) for k, c in _cases(app, run).items()} == {k: (UNREADABLE, ()) for k in (FRONT, REAR)}
 
 
 def test_reading_never_blocks_publishing(copy):

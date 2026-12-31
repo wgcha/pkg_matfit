@@ -40,6 +40,7 @@ NO_BEST = "이 단계에서 최적 후보를 정하지 못해 탄성계수가 �
 NO_LOCK = "앞 단계에서 확정한 값을 읽지 못해 계산하지 않았습니다."
 NO_DATA = "시험 데이터를 읽지 못해 계산하지 않았습니다."
 NO_LOAD = "시험 곡선에 하중이 없어 계산하지 않았습니다."
+UNREADABLE = "이 단계의 결과 파일을 읽지 못해 계산하지 않았습니다."
 FAILED = "계산하지 못했습니다. 프로그램 기록(로그)에 까닭이 있습니다."
 AVERAGED = ("반복 시험의 원래 곡선을 읽지 못해 평균 곡선으로 구한 참고값입니다. 반복마다 파손 시점이 달라 평균 곡선의 최대 하중은 "
             "실제보다 낮습니다.")
@@ -56,7 +57,7 @@ def _break_load(name: str, curve: CurveSeries, drop: float) -> BreakLoad:
 
 
 class BendStrengthService:
-    """`read`는 어떤 케이스에서 실패해도 까닭만 남기고 나머지를 돌려준다(강도가 없어도 리포트와 물성 카드는 나온다)."""
+    """`read`는 어떤 단계나 케이스에서 실패해도 까닭만 남기고 나머지를 돌려준다(강도가 없어도 리포트와 물성 카드는 나온다)."""
 
     def __init__(self, files: ProjectFiles, store: RunStore, registry: Registry, catalog: ProfileCatalog,
                  knowledge: KnowledgeService) -> None:
@@ -76,8 +77,13 @@ class BendStrengthService:
         out = []
         for st in stages:
             rel = f"{run_dir(run_id)}/{st.result_dir}/stage_result.json"
-            if self._files.exists(rel):
+            if not self._files.exists(rel):
+                continue
+            try:
                 out.append(self._stage(run_id, plan, st, self._files.read_json(rel), chosen.get(st.stage_id, {}), ranges))
+            except Exception as e:  # noqa: BLE001 - 결과 파일이 깨진 단계만 비우고 다른 단계는 보인다
+                _log.warning("층별 강도 %s/%s: %s", run_id, st.stage_id, e)
+                out.append(StageStrength(st.stage_id, tuple(CaseStrength(c.case_id, reason=UNREADABLE) for c in st.cases)))
         return tuple(out)
 
     def choose(self, run_id: str, stage_id: str, case_id: str, layer: int | None) -> None:
@@ -189,4 +195,5 @@ def _ranges_of(basis: KnowledgeBasis | None, materials: Iterable[str]) -> dict[s
     return {m: (float(e.range[0]), float(e.range[1])) for m, e in entries.items() if e is not None and not e.ratio_to}
 
 
-__all__ = ["AVERAGED", "CHOICE_FILE", "NO_BEST", "NO_DATA", "NO_LOCK", "SCATTER_CURVE", "BendStrengthService", "choice_path"]
+__all__ = ["AVERAGED", "CHOICE_FILE", "NO_BEST", "NO_DATA", "NO_LOCK", "SCATTER_CURVE", "UNREADABLE", "BendStrengthService",
+           "choice_path"]
