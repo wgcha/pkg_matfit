@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from ap_pkg_matfit.application.recipe_combos import split_combo
@@ -18,6 +18,7 @@ from ap_pkg_matfit.application.recipe_links import link_of_kind
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.combo_model import step_titles
+from ap_pkg_matfit.ui.widgets import ElideBadge
 
 DONE, TODO, REDO = "done", "todo", "redo"
 _MARK = {DONE: "✓", TODO: "○", REDO: "⚠"}
@@ -27,61 +28,23 @@ UNCONFIRMED, REDO_MARK = "미확정", "⚠ 재확정 필요"          # 3·4번 
 COMBO_TITLES = step_titles()            # 방법·조합 화면(단계 18 E, 굽힘·CHIT): 배지 두 줄. 테이프는 step_titles("시편")
 
 
-class _Step(QLabel):
+class _Step(ElideBadge):
     """단계 배지. 한 줄 = "✓ ① 제목: 상태", 두 줄(방법·조합 화면) = 1줄 "✓ ① 제목" · 2줄 상태 글 — 1280 폭에서도 상태 글
     ("통과 a/n · 실패 b", "확정 k/n …")이 보이게. 폭이 모자라면 줄마다 끝을 '…'로 줄인다(`text()`·툴팁 = 전체 글 한 줄)."""
     pressed = Signal()
 
     def __init__(self, two_line: bool = False) -> None:
         super().__init__()
-        self._full = ""
         self._two = two_line
-        self._lines: tuple[str, ...] = ("",)
 
     def show_text(self, head: str, status: str) -> None:
         """head = "✓ ① 제목", status = 상태 글(없으면 "")."""
-        self._full = head + (f": {status}" if status else "")
-        self._lines = (head, status or " ") if self._two else (self._full,)
-        QLabel.setText(self, "\n".join(self._lines))
-        self.updateGeometry()
-        self._fit()
+        full = head + (f": {status}" if status else "")
+        self._set_lines(full, (head, status or " ") if self._two else (full,))
 
     def setText(self, text: str) -> None:  # noqa: N802 (Qt 이름)
         head, sep, status = text.partition(": ")
         self.show_text(head, status if sep else "")
-
-    def text(self) -> str:
-        return self._full
-
-    def displayed(self) -> str:
-        """지금 배지에 보이는 글(두 줄이면 줄바꿈, 줄인 줄은 '…')."""
-        return QLabel.text(self)
-
-    def _widest(self, text: str) -> int:
-        fm = self.fontMetrics()
-        return max(fm.horizontalAdvance(line) for line in text.split("\n"))
-
-    def _pad(self) -> int:
-        return super().sizeHint().width() - self._widest(QLabel.text(self))
-
-    def sizeHint(self) -> QSize:  # noqa: N802 (Qt 이름)
-        s = super().sizeHint()
-        return QSize(self._pad() + max(self.fontMetrics().horizontalAdvance(t) for t in self._lines), s.height())
-
-    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt 이름)
-        return QSize(self._pad() + self.fontMetrics().horizontalAdvance("✓ ①…"), super().minimumSizeHint().height())
-
-    def _fit(self) -> None:
-        fm = self.fontMetrics()
-        room = self.width() - self._pad()
-        shown = "\n".join(t if fm.horizontalAdvance(t) <= room else fm.elidedText(t, Qt.ElideRight, room)
-                          for t in self._lines)
-        if shown != QLabel.text(self):
-            QLabel.setText(self, shown)
-
-    def resizeEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
-        super().resizeEvent(event)
-        self._fit()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
         self.pressed.emit()

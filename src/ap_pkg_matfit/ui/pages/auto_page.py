@@ -85,7 +85,8 @@ class AutoPage(QWidget):
     def _fit_columns(self) -> None:
         hh = self.run_table.horizontalHeader()
         hh.setStretchLastSection(True)
-        for c, w in ((C_TIME, 88), (C_RECIPE, 104), (C_MODE, 64)):
+        # 시작 시각은 글이 다 보이게. 상태(마지막 칸)는 여기 적은 폭에서 남은 만큼 늘어난다
+        for c, w in ((C_TIME, max(88, self.run_table.sizeHintForColumn(C_TIME))), (C_RECIPE, 104), (C_MODE, 64), (C_STATUS, 72)):
             hh.resizeSection(c, w)
 
     def run_ids(self) -> list[str]:

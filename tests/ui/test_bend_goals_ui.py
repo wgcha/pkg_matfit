@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 from PySide6.QtCore import QThread
+from PySide6.QtWidgets import QScrollArea
 
 from ap_pkg_matfit.application.goal_advisor import REPICK, RERUN_SLOPE, RunAdvice
 from ap_pkg_matfit.application.repick import PickedCandidate
@@ -16,6 +17,7 @@ from ap_pkg_matfit.domain.fit_goals import FULL, SLOPE, STRENGTH
 from ap_pkg_matfit.domain.test_kinds import COMPRESSION_IMPACT
 from ap_pkg_matfit.ui.pages import run_panel as RP
 from ap_pkg_matfit.ui.pages import stage_page as SP
+from ap_pkg_matfit.ui.pages.auto_page import C_TIME
 from ap_pkg_matfit.ui.pages.repick_dialog import NO_CURRENT, RepickDialog, preview_lines
 from ap_pkg_matfit.ui.widgets import UNTIL_TEXT
 from tests.fixtures.broken_bend import broken_project, register_broken, set_baseline, write_recipe
@@ -237,6 +239,42 @@ def test_advice_opens_a_new_run_without_solving(make_window, ended, pump, monkey
     assert panel.params.candidate_id == pv.better.candidate_id and panel.params.rows[0].key == E
     assert panel.search_label.text().startswith(f"{STAGE}: 다시 고르기: ") and "이전 해석 재사용" in panel.log.toPlainText()
     assert pump(lambda: panel._goal_asked == child) and not pump(lambda: panel.repick_row.isVisible(), 0.3)
+
+
+def _room(win) -> tuple[int, QScrollArea]:
+    """5번 탭이 옆으로 넘친 폭과 그 스크롤 영역."""
+    w = win.pages["auto"]
+    while not isinstance(w, QScrollArea):
+        w = w.parentWidget()
+    return w.horizontalScrollBar().maximum(), w
+
+
+@pytest.mark.parametrize("size", [(1280, 800), (1440, 900)])
+def test_demo_run_with_a_long_status_fits_the_window(make_window, ended, pump, size):
+    """예제 표시·긴 '합격 기준 미달' 배지·제안이 함께 있어도 화면이 옆으로 넘치지 않고 단추와 시작 시각이 다 보인다."""
+    _fx, app, run = ended
+    win, panel = _watch(make_window, app, run, pump)
+    win.resize(*size)
+    assert pump(lambda: panel.repick_row.isVisible() and win.width() == size[0])
+    pump(lambda: False, 0.3)
+    over, area = _room(win)
+    btn, view = panel.repick_btn, area.viewport()
+    corner = btn.mapTo(view, btn.rect().bottomRight())
+    assert over == 0 and view.rect().contains(corner) and view.rect().contains(btn.mapTo(view, btn.rect().topLeft()))
+
+    banner, badge = panel.demo_banner, panel.status_label
+    assert banner.isVisible() and banner.width() == panel.width() and banner.y() > badge.geometry().bottom()
+    assert banner.height() < 2 * banner.fontMetrics().height() + 8                       # 한 줄
+    assert "합격 기준 미달" in badge.displayed() and badge.toolTip() == badge.text() and "GATE_FAILED" in badge.text()
+    table = win.pages["auto"].run_table
+    assert table.columnWidth(C_TIME) >= table.sizeHintForColumn(C_TIME) and table.horizontalScrollBar().maximum() == 0
+    assert table.viewport().width() > table.columnWidth(C_TIME)
+
+    top = panel.repick_row.y()                                                           # 예제가 아니면 줄 자체가 없다
+    gone = banner.height() + panel.layout().spacing()
+    banner.setVisible(False)
+    pump(lambda: False, 0.1)
+    assert panel.repick_row.y() == top - gone
 
 
 def test_run_without_advice_shows_nothing(make_window, tmp_path, pump):
