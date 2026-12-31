@@ -1,0 +1,14 @@
+{
+  "curve": "force_displacement",
+  "metrics": [
+    {"name": "stiffness", "weight": 1.0, "required_pct": 10.0, "challenge_pct": 5.0}
+  ],
+  "r2_weight": 0.2,
+  "failure_weight": 0.0,
+  "failure_required": false,
+  "min_overlap_fraction": 0.5,
+  "stiffness_fraction": 0.2,
+  "failure_rule": {"drop_fraction": 0.2},
+  "compare_range": "before_failure",
+  "stiffness_range": [0.1, 0.5]
+}
