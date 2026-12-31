@@ -434,6 +434,26 @@ def load_observation(files: ProjectFiles, meta_rel: str, expect_sha256: str | No
     )
 
 
+def load_replicates(files: ProjectFiles, meta_rel: str, expect_sha256: str | None = None) -> tuple[CurveSeries, ...]:
+    """정규화 데이터셋의 반복 곡선(curves.csv)을 등록한 순서대로. `load_observation`이 주는 곡선은 이것들의 평균이다."""
+    import json
+
+    meta = json.loads(files.read_bytes(meta_rel, expect_sha256))
+    base = meta_rel.rsplit("/", 1)[0]
+    _, rows = _parse_csv(files.read_bytes(f"{base}/curves.csv", meta["curves_sha256"]))
+    groups: dict[str, list[tuple[float, float]]] = {}
+    for r in rows:
+        groups.setdefault(r[0], []).append((float(r[1]), float(r[2])))
+    x_kind = AxisKind(meta["x_kind"])
+    out = []
+    for name in meta["replicates"]:
+        pts = np.array(groups.get(name, ()), dtype=float).reshape(-1, 2)
+        out.append(CurveSeries(pts[:, 0], pts[:, 1], x_kind, AxisKind.FORCE, meta["x_unit"], meta["y_unit"],
+                               source_sha256=meta["curves_sha256"], synthetic=bool(meta["synthetic"]),
+                               label=name))
+    return tuple(out)
+
+
 class ProjectService:
     def __init__(self, files: ProjectFiles, importer: CurveImporter, catalog: ProfileCatalog,
                  registry: Registry, *, lock: ProjectLock | None = None) -> None:
@@ -715,28 +735,12 @@ class ProjectService:
 
     def dataset_curves(self, case_id: str) -> tuple[CurveSeries, ...]:
         """케이스 데이터셋의 반복 곡선(curves.csv)을 replicate 순서대로 돌려준다."""
-        import json
-
         case = self.load().case(case_id)
         if case is None:
             raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 케이스: {case_id}")
         if case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
             raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 시험 데이터 없음")
-        meta_rel = dataset_meta_path(case.dataset_id)
-        meta = json.loads(self._files.read_bytes(meta_rel))
-        base = meta_rel.rsplit("/", 1)[0]
-        _, rows = _parse_csv(self._files.read_bytes(f"{base}/curves.csv", meta["curves_sha256"]))
-        groups: dict[str, list[tuple[float, float]]] = {}
-        for r in rows:
-            groups.setdefault(r[0], []).append((float(r[1]), float(r[2])))
-        x_kind = AxisKind(meta["x_kind"])
-        out = []
-        for name in meta["replicates"]:
-            pts = np.array(groups.get(name, ()), dtype=float).reshape(-1, 2)
-            out.append(CurveSeries(pts[:, 0], pts[:, 1], x_kind, AxisKind.FORCE, meta["x_unit"], meta["y_unit"],
-                                   source_sha256=meta["curves_sha256"], synthetic=bool(meta["synthetic"]),
-                                   label=name))
-        return tuple(out)
+        return load_replicates(self._files, dataset_meta_path(case.dataset_id))
 
     def dataset_shared_from(self, case_id: str) -> str | None:
         """케이스 데이터셋이 다른 케이스에 등록된 것(케이스 복제로 공유)이면 그 케이스 ID, 아니면 None."""

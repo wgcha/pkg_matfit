@@ -319,6 +319,26 @@ def _notes(beam: BeamStress, case: CaseStrength, gate_passed: bool) -> list[str]
     return out
 
 
+def spread_text(mean: float, std: float | None) -> str:
+    """평균 ± 표준편차(반복이 하나면 평균만). 평균을 세 자리까지 적고 표준편차는 같은 소수 자리로 맞춘다."""
+    digits = max(0, 2 - math.floor(math.log10(mean))) if mean > 0 else 0
+    return f"{mean:.{digits}f}" if std is None else f"{mean:.{digits}f} ± {std:.{digits}f}"
+
+
+def stress_text(layer: LayerStrength) -> str:
+    """표의 인장응력 칸. 압축인 층은 "-"."""
+    return "-" if layer.mean is None else spread_text(layer.mean, layer.std)
+
+
+def load_text(case: CaseStrength) -> str:
+    """응력을 구한 하중: 반복 몇 개의 첫 파손 하중인지."""
+    forces = [ld.force_n for ld in case.loads]
+    if not forces:
+        return ""
+    text = f"{spread_text(float(np.mean(forces)), float(np.std(forces, ddof=1)) if len(forces) > 1 else None)} N"
+    return f"평균 곡선의 최대 하중 {text}" if case.averaged else f"반복 시험 {len(forces)}개의 첫 파손 하중 {text}"
+
+
 def bend_strength_csv(stages: Sequence[StageStrength]) -> str:
     """반복·층마다 한 줄. 층 번호는 PKG 층 표와 같다(1 = 맨 아래). 압축인 층과 평균 곡선의 참고값은 넣지 않는다."""
     buf = io.StringIO()
@@ -342,5 +362,5 @@ def has_values(stages: Sequence[StageStrength]) -> bool:
 __all__ = [
     "AT_LEAST", "AT_PEAK", "BEND_RATIO_MIN", "COMPRESSION", "CSV_HEADER", "DEFLECTION_MAX", "MEANING_KO", "REFERENCE",
     "SPAN_RATIO_MIN", "STRENGTH", "SURFACE_NOTE", "BeamStress", "BreakLoad", "CaseStrength", "LayerFactor", "LayerStrength",
-    "StageStrength", "beam_stress", "bend_strength_csv", "case_strength", "has_values",
+    "StageStrength", "beam_stress", "bend_strength_csv", "case_strength", "has_values", "load_text", "spread_text", "stress_text",
 ]

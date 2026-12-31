@@ -3,9 +3,9 @@
 
 - 대상: 종료 상태(`events.TERMINAL`)이고 `publish/report.html`이 있는 recipe 실행. 없는 실행 = NOT_FOUND, 끝나지 않았거나
   발행 리포트가 없거나 모델 생성·가상검증 실행 = INVALID_STATE(issue path `run_id`).
-- 파일: `publish/{report.html, parameters.csv, metrics.csv, specimen_load.csv}` 바이트 그대로 복사(report.html 말고는 있으면), `curves`면
-  케이스마다 `curves/<case>.csv`(`RunReader.case_curves`: 관측 대표 곡선 `obs`·최선 후보 해석 곡선 `sim`, 긴 형식
-  `stage_id,candidate_id,series,x,y,x_unit,y_unit`), 마지막에 `export.json` `{v, run_id, created_by, created_utc, files}`
+- 파일: `publish/{report.html, parameters.csv, metrics.csv, specimen_load.csv, bend_strength.csv}` 바이트 그대로 복사
+  (report.html 말고는 있으면), `curves`면 케이스마다 `curves/<case>.csv`(`RunReader.case_curves`: 관측 대표 곡선 `obs`·
+  최선 후보 해석 곡선 `sim`, 긴 형식 `stage_id,candidate_id,series,x,y,x_unit,y_unit`), 마지막에 `export.json` `{v, run_id, created_by, created_utc, files}`
   (출처 표시 §9.11). 승인 물성 카드(`material.k`)는 복사하지 않는다(발행·승인은 사람 일).
 - 번호 `NNNN`은 `export.json`이 없는 첫 번호(0001부터). 쓰기는 모두 `ProjectFiles.write_bytes_atomic`(임시 파일 →
   교체)이라 중간에 실패한 내보내기 폴더는 다음 내보내기가 같은 번호로 덮어 끝낸다.
@@ -31,7 +31,8 @@ __all__ = ["ExportFile", "ExportResult", "ResultExporter", "EXPORT_VERSION", "EX
 
 EXPORT_VERSION = 1
 EXPORTS_DIR = "exports"
-PUBLISH_FILES = ("report.html", "parameters.csv", "metrics.csv", "specimen_load.csv")     # 첫 파일(리포트)은 꼭 있어야 한다
+# 첫 파일(리포트)은 꼭 있어야 한다
+PUBLISH_FILES = ("report.html", "parameters.csv", "metrics.csv", "specimen_load.csv", "bend_strength.csv")
 MAX_EXPORTS = 9999
 CURVE_HEADER = ("stage_id", "candidate_id", "series", "x", "y", "x_unit", "y_unit")
 _UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")

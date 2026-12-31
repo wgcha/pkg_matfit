@@ -1,4 +1,5 @@
-"""자체 포함 HTML 리포트(인라인 SVG 오버레이)와 parameters.csv·metrics.csv·specimen_load.csv(소재 하중이 있을 때)."""
+"""자체 포함 HTML 리포트(인라인 SVG 오버레이)와 parameters.csv·metrics.csv, 있을 때만 specimen_load.csv(소재 하중)·bend_strength.csv(층별
+강도)."""
 from __future__ import annotations
 
 import html
@@ -7,12 +8,15 @@ from typing import Mapping, Sequence
 import numpy as np
 
 from ap_pkg_matfit.application.ports import ProjectFiles
-from ap_pkg_matfit.application.publish_service import SPECIMEN_LOAD, CurveOverlay, ReportData, StageReport
+from ap_pkg_matfit.application.publish_service import BEND_STRENGTH, SPECIMEN_LOAD, CurveOverlay, ReportData, StageReport
 from ap_pkg_matfit.application.specimen_loads import drawn, specimen_load_csv
 from ap_pkg_matfit.application.verify_service import CellCurve, VerifyRunResult
 from ap_pkg_matfit.application.virtual_test_service import DesignStudyResult
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain import labels as KO
+from ap_pkg_matfit.domain.bend_strength import (
+    MEANING_KO, SURFACE_NOTE, StageStrength, bend_strength_csv, has_values, load_text, stress_text,
+)
 from ap_pkg_matfit.domain.curves import ABSORBED_ENERGY, AxisKind, CurveBand, CurveSeries, MetricSummary
 from ap_pkg_matfit.domain.energy_check import FLAG_NOTES
 from ap_pkg_matfit.domain.objectives import Evaluation, judged_curves
@@ -128,6 +132,10 @@ _FILTERED_STYLE = {"obs-raw": "stroke:#9CA3AF;fill:none;stroke-width:.8", "sim-r
                    "obs": "stroke-width:2.6", "sim": "stroke-width:2.6"}
 
 
+UNTIL_TEXT = "여기까지 맞춤"
+_UNTIL_STYLE = "stroke:#7C3AED;stroke-width:1.4;stroke-dasharray:4 3"
+
+
 def _overlay_svg(ov: CurveOverlay, lowpass_hz: float = 0.0, scored: bool = True) -> str:
     if lowpass_hz and ov.observed is not None:
         obs, sim = judged_curves(ov.observed, ov.simulated or ov.observed, lowpass_hz)
@@ -136,15 +144,16 @@ def _overlay_svg(ov: CurveOverlay, lowpass_hz: float = 0.0, scored: bool = True)
         lines = [("obs-raw", ov.observed), ("sim-raw", ov.simulated),              # 점선인 시험을 해석 위에: 겹쳐도 둘 다 보인다
                  ("sim", sim if ov.simulated is not None else None), ("obs", obs)]
         return _plot_svg(ov.case_id, lines, ov.band, title=ov.case_id, names=names, styles=_FILTERED_STYLE)
-    return _plot_svg(ov.case_id, [("obs", ov.observed), ("sim", ov.simulated)], ov.band, title=ov.case_id)
+    return _plot_svg(ov.case_id, [("obs", ov.observed), ("sim", ov.simulated)], ov.band, title=ov.case_id, until=ov.compare_until)
 
 
 def _plot_svg(label: str, lines: Sequence[tuple[str, CurveSeries | None]], band: CurveBand | None,
-              title: str | None = None, names: Mapping[str, str] | None = None, styles: Mapping[str, str] | None = None) -> str:
+              title: str | None = None, names: Mapping[str, str] | None = None, styles: Mapping[str, str] | None = None,
+              until: float | None = None) -> str:
     """공용 오버레이 SVG: 제목·범례·옅은 그리드 + 밴드 polygon + 곡선 polyline(클래스별) + 축 눈금·단위.
 
     리포트·설계안 비교가 같이 쓴다. 관측은 회색 점선·밴드, 해석은 강조색 실선. `styles`(클래스 → CSS)를 주면 그 모양으로 그리고, 이름이
-    긴 범례를 한 줄에 둘씩 놓는다.
+    긴 범례를 한 줄에 둘씩 놓는다. `until`(견준 마지막 x)이 있으면 그 자리에 점선과 '여기까지 맞춤'을 그린다.
     """
     items = [(cls, (names or _LINE_NAMES).get(cls, cls)) for cls, c in lines if c is not None]      # 범례: 관측·해석 또는 설계안별
     if band is not None and band.x.size:
@@ -199,6 +208,11 @@ def _plot_svg(label: str, lines: Sequence[tuple[str, CurveSeries | None]], band:
     for cls, c in lines:
         if c is not None:
             out.append(f'<polyline {drawn(cls)} points="{pts(c.x, c.y)}"/>')
+    if until is not None and x0 <= until <= x1:
+        left = px(until) > bx + 90                            # 글은 곡선 아래의 빈 자리(점선 왼쪽)에, 좁으면 오른쪽에
+        out.append(f'<line x1="{px(until):.2f}" y1="{top}" x2="{px(until):.2f}" y2="{by}" style="{_UNTIL_STYLE}"/>')
+        out.append(f'<text class="lg" x="{px(until) + (-5 if left else 5):.2f}" y="{by - 8}" text-anchor="{"end" if left else "start"}">'
+                   f'{UNTIL_TEXT}</text>')
     out.append(f'<line class="axis" x1="{bx}" y1="{by}" x2="{bx + pw}" y2="{by}"/>')
     out.append(f'<line class="axis" x1="{bx}" y1="{top}" x2="{bx}" y2="{by}"/>')
     for t in xt:
@@ -365,7 +379,7 @@ def _head(title: str) -> list[str]:
 
 
 def _kpis(st: StageReport) -> str:
-    """첫 케이스의 5대 지표: 해석 값, 시험 값, 상대 오차 배지(5%/10% 기준)."""
+    """첫 케이스의 5대 지표: 해석 값, 시험 값, 상대 오차 배지(5%/10% 기준). 견주지 않은 지표는 오차 대신 그렇게 적는다."""
     cases = sorted({k.partition(":")[0] for k, _ in st.summaries})
     for cid in cases:
         o, s = _summary(st, cid, "observed"), _summary(st, cid, "simulated")
@@ -376,6 +390,8 @@ def _kpis(st: StageReport) -> str:
             e = _rel(ov, sv)
             kind = "neutral" if e is None else ("ok" if e <= 5.0 else ("warn" if e <= 10.0 else "bad"))
             et = "-" if e is None else f"{e:.1f}%"
+            if st.compared is not None and name not in st.compared:
+                kind, et = "neutral", "견주지 않음"
             cards.append(f'<div class="kpi"><div class="n">{_esc(_METRIC_KO[name])} '
                          f'<span class="badge {kind}">{et}</span></div><div class="v">{_cell(sv)} '
                          f'<small>{_esc(unit)}</small></div><div class="o">시험 {_cell(ov)}</div></div>')
@@ -434,6 +450,30 @@ def _loads_section(loads: Sequence[SpecimenLoad]) -> str:
     return "".join(h)
 
 
+_STRENGTH_FILE = BEND_STRENGTH.rpartition("/")[2]
+
+
+def _strength_section(strength: StageStrength | None) -> str:
+    """시험의 첫 파손 하중에서 구한 층별 인장응력(단계 38 §7): 케이스마다 하중, 표, 까닭과 알림."""
+    if strength is None or not strength.cases:
+        return ""
+    h = ["<h3>강도(시험 최대 하중에서 계산)</h3>"]
+    lines = [(c.case_id, load_text(c)) for c in strength.cases if c.layers and c.loads]
+    lines += [(c.case_id, t) for c in strength.cases for t in (c.reason, *c.notes) if t]
+    rows = [(c.case_id, la.title, la.material, stress_text(la), "-" if la.reference is None else
+             f"{la.reference[0]:g} ~ {la.reference[1]:g}", MEANING_KO[la.meaning]) for c in strength.cases for la in c.layers]
+    if rows:
+        h.append(_table(("케이스", "층", "재료", f"인장응력 [{U.STRESS}]", f"참고값표 범위 [{U.STRESS}]", "뜻"), rows, left=3))
+    h.append("<ul>" + "".join(f"<li><b>{_esc(cid)}</b>: {_esc(t)}</li>" for cid, t in lines) + "</ul>")
+    if rows:
+        picked = "" if any(c.chosen is not None for c in strength.cases) else (
+            " 파손한 층을 6번 탭의 '강도'에서 고르면 그 층의 값이 강도가 됩니다.")
+        saved = f" 반복마다의 값은 같은 폴더의 <code>{_STRENGTH_FILE}</code>에 있습니다." if has_values((strength,)) else ""
+        h.append('<p class="meta">층은 받침 쪽(인장이 큰 면)부터이고 번호는 PKG 층 표와 같습니다(1 = 맨 아래). 층마다 인장이 가장 큰 면의 값입니다.'
+                 f"{picked}{saved} {_esc(SURFACE_NOTE)}</p>")
+    return "".join(h)
+
+
 def _validation_section(data: ReportData) -> str:
     """검증 역할 케이스: 순위 비교, 최종 값으로 푼 곡선과 지표 오차."""
     h = ['<section class="card"><h2>검증 케이스 순위 비교</h2>'] if data.ranks else ['<section class="card"><h2>검증 케이스</h2>']
@@ -465,11 +505,13 @@ def _metrics_title(n: int) -> str:
 
 def _shown_metrics(st: StageReport, case_id: str, side: str, m: MetricSummary) -> list[tuple[str, str, float | None]]:
     """케이스 하나의 (지표, 단위, 값). 흡수 에너지로 평가한 케이스(테이프 정적 시험)는 이 시험에 없는 파괴 지표 셋 대신 그 값을
-    보인다. 요약에는 흡수 에너지가 없어 최적 후보의 평가 결과에서 읽는다."""
-    energy = [x for ev in (st.best.evaluations if st.best is not None else ()) if ev.case_id == case_id
-              for x in ev.metrics if x.name == ABSORBED_ENERGY]
+    보인다. 요약에는 흡수 에너지가 없어 최적 후보의 평가 결과에서 읽는다. 파손 전까지만 견준 단계의 견준 지표도 평가 결과의 값이다:
+    강성을 읽는 구간이 요약과 달라, 합격 판정에 쓴 값을 보여야 한다."""
+    judged = [x for ev in (st.best.evaluations if st.best is not None else ()) if ev.case_id == case_id for x in ev.metrics]
+    energy = [x for x in judged if x.name == ABSORBED_ENERGY]
     if not energy:
-        return [(name, _FIVE_UNITS[name], getattr(m, name)) for name in FIVE_METRICS]
+        own = {x.name: getattr(x, side) for x in judged} if st.compared is not None else {}
+        return [(name, _FIVE_UNITS[name], own.get(name, getattr(m, name))) for name in FIVE_METRICS]
     return [*((name, _FIVE_UNITS[name], getattr(m, name)) for name in FIVE_METRICS[:2]),
             *((x.name, x.unit, getattr(x, side, None)) for x in energy)]
 
@@ -587,6 +629,9 @@ def _report_html(data: ReportData) -> str:
             h.append(_table(("변수", "값"), [(k, _cell(v)) for k, v in sorted(st.best.parameters.values)]))
             h += [f'<p><span class="badge warn">주의</span> {_esc(ev.case_id)}: {_esc(FLAG_NOTES[n])}</p>'
                   for ev in st.best.evaluations for n in ev.notes if n in FLAG_NOTES]
+        if st.unchecked:
+            h.append(f'<p class="meta">물성 카드의 파손값({_esc(", ".join(st.unchecked))})은 재료 표의 값이고 이 단계에서 확인하지 않았습니다. '
+                     "이 단계는 첫 파손 전까지의 곡선만 맞춥니다.</p>")
         h.append(_kpis(st))
         shown = [(key, _shown_metrics(st, *key.partition(":")[::2], m)) for key, m in st.summaries]
         rows = [(_case_source(key), _METRIC_KO[name], unit, _cell(v)) for key, values in shown for name, unit, v in values]
@@ -597,6 +642,8 @@ def _report_html(data: ReportData) -> str:
             h.append("<h3>지표</h3>" + errors)
         if st.overlays:
             h.append("<h3>시험·해석 곡선 겹쳐 보기</h3>" + _overlay_figs([(ov, st.lowpass_hz) for ov in st.overlays]))
+        if strength := _strength_section(next((s for s in data.strengths if s.stage_id == st.stage_id), None)):
+            h.append(strength)
         if loads := _loads_section([ld for ld in data.loads if ld.stage_id == st.stage_id]):
             h.append(loads)
         h.append("</section>")
@@ -878,6 +925,9 @@ class HtmlReportRenderer:  # ReportRenderer
         if drawn(data.loads):
             out.append(self._files.write_bytes_atomic(f"{base}/{_LOAD_FILE}", specimen_load_csv(data.loads).encode("utf-8"),
                                                       kind="specimen_load_csv"))
+        if has_values(data.strengths):
+            out.append(self._files.write_bytes_atomic(f"{base}/{_STRENGTH_FILE}", bend_strength_csv(data.strengths).encode("utf-8"),
+                                                      kind="bend_strength_csv"))
         return out
 
     def render_study(self, result: DesignStudyResult, curves: Mapping[tuple[str, str], CurveSeries],
