@@ -1,4 +1,4 @@
-"""시편 라이브러리 서비스(단계 39): 목록·불러오기·상태·새 버전으로 바꾸기·등록.
+"""시편 라이브러리 서비스(단계 40): 목록·불러오기·상태·새 버전으로 바꾸기·등록.
 
 - 저장소는 시험 레시피 라이브러리의 것을 폴더만 바꿔 쓴다(`SPECIMEN_SPACE`). 여기서는 버전 내용(`LibrarySpecimen`)과 이 프로젝트의
   PKG·시편을 잇는다.
@@ -6,7 +6,7 @@
   `set_library_link`(등록)로만 쓴다.
 - 계획(`plan_*`)은 쓰지 않는다. 실행은 프로젝트 잠금 안에서 같은 계획 코드를 지금 상태로 다시 돌린 뒤 그 결과를 쓴다(계획 = 결과).
 
-계약: docs/contracts/stage39-specimen-library.md.
+계약: docs/contracts/stage40-specimen-library.md.
 """
 from __future__ import annotations
 

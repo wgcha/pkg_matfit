@@ -1,4 +1,4 @@
-"""시편 라이브러리의 기본 시편(단계 39 §2): 새 PKG·시편의 처음 치수에서 만든다. 공개해도 되는 예시 치수이고 재료 값은 없다."""
+"""시편 라이브러리의 기본 시편(단계 40 §2): 새 PKG·시편의 처음 치수에서 만든다. 공개해도 되는 예시 치수이고 재료 값은 없다."""
 from __future__ import annotations
 
 from collections.abc import Mapping

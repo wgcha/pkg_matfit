@@ -1,6 +1,6 @@
-"""시편 라이브러리(단계 39)의 표준 형식과 순수 계산: 종류, 재료 이름 바꾸기, 비교할 값, 치수 요약. IO 없음.
+"""시편 라이브러리(단계 40)의 표준 형식과 순수 계산: 종류, 재료 이름 바꾸기, 비교할 값, 치수 요약. IO 없음.
 
-계약: docs/contracts/stage39-specimen-library.md. '시편'은 시편 설계 탭에서 만드는 모든 것(PKG·가져온 PKG·테이프 시편·압축
+계약: docs/contracts/stage40-specimen-library.md. '시편'은 시편 설계 탭에서 만드는 모든 것(PKG·가져온 PKG·테이프 시편·압축
 시편)이다.
 """
 from __future__ import annotations

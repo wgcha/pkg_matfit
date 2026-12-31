@@ -1,4 +1,4 @@
-"""시편 라이브러리 화면의 Qt 없는 계산(단계 39, 계약 docs/contracts/stage39-specimen-library.md §6): 상태 줄 글, 바뀐 값의 표시 이름,
+"""시편 라이브러리 화면의 Qt 없는 계산(단계 40, 계약 docs/contracts/stage40-specimen-library.md §7): 상태 줄 글, 바뀐 값의 표시 이름,
 재료를 어떻게 넣는지 알리는 줄. 값 서식·버전 글·상태 줄 틀은 시험 레시피 라이브러리의 것(`recipe_library_model`)을 같이 쓴다.
 """
 from __future__ import annotations

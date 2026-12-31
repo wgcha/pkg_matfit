@@ -176,7 +176,7 @@ class App:
     project_files: ProjectFiles | None = None   # 단계 20 A2: 프로젝트 파일 접근(에이전트 실행 출처 runs/<id>/agent.json 등)
     knowledge: KnowledgeService | None = None   # 단계 22 K1: 재료 계열 카탈로그·물리 타당성 판정
     recipe_library: RecipeLibraryService | None = None  # 단계 25: 시험 레시피 전역 라이브러리(같은 루트의 test_recipes/)
-    specimen_library: SpecimenLibraryService | None = None  # 단계 39: 시편 전역 라이브러리(같은 루트의 specimens/)
+    specimen_library: SpecimenLibraryService | None = None  # 단계 40: 시편 전역 라이브러리(같은 루트의 specimens/)
     version_guard: ProjectVersionGuard | None = None   # 버전 기록·백업·더 새 버전 프로젝트 저장 막기
     example_loads: ExampleLoadService | None = None    # 기능을 시험해 볼 예제 하중·예제 시험 데이터(가상 곡선)
     matnexus_cards: MatNexusImport | None = None       # 단계 31: MatNexus 서버에서 해석 카드를 받아 재료카드 라이브러리에 등록
@@ -281,7 +281,7 @@ def _recipe_library_store(files: LocalProjectFiles, label: str, clock: Clock) ->
 
 
 def _specimen_library_store(files: LocalProjectFiles, label: str, clock: Clock) -> RecipeLibraryStore:
-    """시편 전역 라이브러리 저장소(단계 39). 만들 때 폴더를 읽거나 쓰지 않는다."""
+    """시편 전역 라이브러리 저장소(단계 40). 만들 때 폴더를 읽거나 쓰지 않는다."""
     return RecipeLibraryStore(files, OsProjectLock(files.root, label, SPECIMEN_SPACE.lock_rel), clock, builtin_specimens(),
                               SPECIMEN_SPACE)
 

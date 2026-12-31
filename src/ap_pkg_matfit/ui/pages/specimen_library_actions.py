@@ -1,4 +1,4 @@
-"""시편 설계 탭의 라이브러리 동작(단계 39, 계약 docs/contracts/stage39-specimen-library.md §7): `ModelPage`가 섞어 쓰는
+"""시편 설계 탭의 라이브러리 동작(단계 40, 계약 docs/contracts/stage40-specimen-library.md §7): `ModelPage`가 섞어 쓰는
 `SpecimenLibraryActions`. 상태 줄(`library_bar`)의 글·버튼 켜짐과 [불러오기]·[vN로 바꾸기]·[라이브러리에 등록]을 맡는다. 시험 탭의 시험
 레시피 라이브러리와 같은 모양·이름·순서다. 창은 `specimen_library_dialogs.py`, 글은 `ui/specimen_library_model.py`.
 

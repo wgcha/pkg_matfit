@@ -1,4 +1,4 @@
-"""단계 39: 시편 라이브러리 서비스 — 등록·불러오기·상태·새 버전으로 바꾸기(PKG·블록 PKG·가져온 PKG·테이프·압축 시편).
+"""단계 40: 시편 라이브러리 서비스 — 등록·불러오기·상태·새 버전으로 바꾸기(PKG·블록 PKG·가져온 PKG·테이프·압축 시편).
 
 프로젝트마다 폴더가 다르고 라이브러리 폴더만 같이 쓴다(= 같은 PC의 다른 프로젝트). 치수·값은 모두 예시다."""
 from __future__ import annotations
@@ -96,7 +96,7 @@ def test_imported_package_keeps_source_links_and_placement(pc):
     register(a, "imp")
     (blob,) = (pc.lib / "specimens" / "imp" / "files").iterdir()
     assert blob.name == f"{want.imported.source_sha256}.k" and blob.read_bytes() == synthetic_package_bytes("a")
-    shutil.rmtree(pc.tmp / "a")                                          # 등록한 프로젝트가 없어도 불러온다
+    shutil.rmtree(pc.tmp / "a" / "inputs")                               # 등록한 프로젝트의 원본이 없어도 불러온다
     b = pc.project("b", PKG, values=VALUES)
     (got,) = load(b, "imp", rename_materials=True)                       # 값이 없는 라이브러리 재료는 이름을 바꾸지 않는다
     assert got.package == want

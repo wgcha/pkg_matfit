@@ -4,7 +4,7 @@
 T2-1 · 압축 시편 `CompressionEditor`, 단계 29 C2 — 압축 시편을 받는 시험이 등록됐을 때만 단추·콤보 항목이 생긴다). 재료 표·저장 단추·안내 글을 함께 쓰고, PKG 쪽인지 시편 쪽인지는 `_specimen_side()`, 시편 쪽의 편집기는
 `_specimen_editor()`로 묻는다(시편 편집기는 같은 신호·메서드를 가진다). 한쪽을 떠날 때 저장 안 한 편집을 정리하므로(`_leave`)
 두 쪽이 함께 미저장일 수 없다. 시편이 있을 때만 [PKG | 시편 …] 단추가 보인다. 시험 탭은 한 쪽만 쓴다(`tab_side`): 그 쪽의
-상태·저장·열기를 `PanelContext`로 준다. 안내 글 아래 상태 줄로 시편 라이브러리(단계 39)에서 불러오고 등록한다
+상태·저장·열기를 `PanelContext`로 준다. 안내 글 아래 상태 줄로 시편 라이브러리(단계 40)에서 불러오고 등록한다
 (`SpecimenLibraryActions`).
 
 시험 탭 목록·이름 = `TEST_KINDS.model_tabs`, 탭 내용 = 그 탭 시험의 `TestKind.input_panel`로 고른 패널
@@ -286,7 +286,7 @@ class ModelPage(SpecimenLibraryActions, QWidget):
         theme.muted(self.pkg_message)
         pl.addWidget(self.pkg_message)
         pl.addWidget(self.card_hint)
-        self.init_library(getattr(app, "specimen_library", None))      # 시편 라이브러리 상태 줄(단계 39)
+        self.init_library(getattr(app, "specimen_library", None))      # 시편 라이브러리 상태 줄(단계 40)
         pl.addWidget(self.library_bar)
         srow = QHBoxLayout()
         srow.setSpacing(6)

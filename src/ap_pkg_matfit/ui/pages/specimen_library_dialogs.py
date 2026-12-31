@@ -1,4 +1,4 @@
-"""시편 라이브러리 창 3개(단계 39, 계약 docs/contracts/stage39-specimen-library.md §6). 표·고르기·등록의 틀은 시험 레시피 라이브러리와
+"""시편 라이브러리 창 3개(단계 40, 계약 docs/contracts/stage40-specimen-library.md §7). 표·고르기·등록의 틀은 시험 레시피 라이브러리와
 같다(`library_dialogs.py`).
 
 - `SpecimenLoadDialog` — 여러 개를 골라 불러온다: 시편 표(종류 거르기·버전·숨기기), 재료를 어떻게 넣는지, 초기값이 다를 때 고르기.

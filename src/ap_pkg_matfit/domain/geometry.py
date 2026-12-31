@@ -26,9 +26,9 @@ _MATERIAL_RE = re.compile(r"^[a-z0-9_]+$")
 _COUPON_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 # "cohesive"는 테이프 시편(kind="tape")의 파생 층에만 있다: 저장 파일을 읽을 수 있게 타입에만 둔다.
-MaterialMode = Literal["auto", "elastic", "plastic", "plastic_erosion", "cohesive"]
+MaterialMode = Literal["auto", "elastic", "brittle", "plastic", "plastic_erosion", "cohesive"]
 # 층 입력으로 받는 모드. 유효 모드(`material_cards.effective_material_modes`)에는 원본 재료카드 "card"가 더 있다(단계 18).
-LAYER_MATERIAL_MODES: tuple[str, ...] = ("auto", "elastic", "plastic", "plastic_erosion")
+LAYER_MATERIAL_MODES: tuple[str, ...] = ("auto", "elastic", "brittle", "plastic", "plastic_erosion")
 MATERIAL_MODES: tuple[str, ...] = (*LAYER_MATERIAL_MODES, "card")
 MAX_LAYERS: int = 10
 # 다단 블록(단계 16): 블록 수·PKG 전체 층 수 한도, 블록 이름 형식, 평면 비교 허용차

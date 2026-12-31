@@ -229,7 +229,7 @@ def test_recipe_library_service_does_not_name_kinds_or_method_fields():
 
 
 def test_library_store_and_specimen_format_stay_independent():
-    """단계 39: 공용 저장소는 시편도 모르고, 시편의 표준 형식(domain)은 저장소·서비스를 모른다. 프로젝트 서비스와 PKG 가져오기는
+    """단계 40: 공용 저장소는 시편도 모르고, 시편의 표준 형식(domain)은 저장소·서비스를 모른다. 프로젝트 서비스와 PKG 가져오기는
     라이브러리 서비스를 import하지 않는다(라이브러리가 그쪽을 부른다)."""
     library = f"{_APP}.specimen_library"
     v = _violations(lambda m: m == f"{_APP}.recipe_library_store",

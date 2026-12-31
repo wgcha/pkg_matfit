@@ -74,7 +74,8 @@ def test_searching_the_failure_value_needs_no_advice() -> None:
 
 def test_cases_are_named_and_other_ways_are_given() -> None:
     first, second = A.advise_before(THREE_POINT, FULL, E, {"sigma_y"}, {"a": fd(BROKEN), "b": fd(50 * X)})
-    assert "케이스 a의" in first.message and len(first.others) == 2 and "인장 파단변형률" in first.others[1]
+    assert "케이스 a의" in first.message and len(first.others) == 3 and "인장 파단변형률" in first.others[1]
+    assert "탄성+파단(취성)" in first.others[2] and "tens_stress" in first.others[2]
     assert "케이스 b " in second.message and second.others
 
 

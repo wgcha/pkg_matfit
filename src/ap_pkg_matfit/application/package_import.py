@@ -186,7 +186,7 @@ class PackageImportService:
         model = dataclasses.replace(pv.model, issues=pv.issues)
         self._files.write_json_atomic(f"{base}/{PACKAGE_MODEL_FILE}", model, kind="package_model")
 
-    # -------------------------------------------------------------- 라이브러리 시편(단계 39)
+    # -------------------------------------------------------------- 라이브러리 시편(단계 40)
 
     def source(self, pkg: PackageSpec) -> bytes:
         """가져온 PKG의 원본 바이트(sha 확인)."""
