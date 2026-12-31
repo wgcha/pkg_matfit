@@ -1,6 +1,6 @@
-"""LS-DYNA `binout`(LSDA 형식) 최소 판독기: rcforc·nodout 이력만 꺼낸다(이슈 #15).
+"""LS-DYNA `binout`(LSDA 형식) 최소 판독기: rcforc·secforc·nodout·rbdout 이력만 꺼낸다(이슈 #15).
 
-MPP 실행은 ASCII `rcforc`·`nodout`을 쓰지 않고 `binout0000`, `binout0001`, … 에만 쓴다. 외부 패키지 없이
+MPP 실행은 ASCII `rcforc`·`nodout`·`rbdout`을 쓰지 않고 `binout0000`, `binout0001`, … 에만 쓴다. 외부 패키지 없이
 LSDA 기호표(symbol table)를 읽어 `경로 → 배열`을 만든다.
 
 LSDA 구조(LSTC `lsda.py`와 같은 해석):
@@ -13,6 +13,8 @@ LSDA 구조(LSTC `lsda.py`와 같은 해석):
 rcforc: `/rcforc/metadata/ids`·`side`(0=slave, 그 외=master), `/rcforc/dNNNNNN/time`·`x_force`·`y_force`·`z_force`.
 secforc: `/secforc/metadata/ids`(단면 ID), `/secforc/dNNNNNN/time`·`x_force`·`y_force`·`z_force`(실파일 미검증).
 nodout: `/nodout/metadata/ids`, `/nodout/dNNNNNN/time`·`x_displacement`·`y_displacement`·`z_displacement`.
+rbdout: `/rbdout/metadata/ids`(강체 PID), `/rbdout/dNNNNNN/time`·`global_dx`·`global_dy`·`global_dz`(전역 좌표계 변위).
+변수 이름은 공개된 binout 판독 도구들의 이름과 맞춘 것이고 실파일로는 확인하지 않았다. 다르면 오류 글에 들어 있는 이름을 적는다.
 실파일(R16 MPP) 1건으로 rcforc `ids`에 센서·생성 접촉 ID가 들어 있는 것은 확인되었다(이슈 #15 검토). 힘 부호와
 nodout 변수 이름은 실파일로 다시 확인해야 한다.
 """
@@ -132,7 +134,8 @@ def _history(tree: dict[str, np.ndarray], top: str, comps: tuple[str, str, str])
         for i, c in enumerate(comps):
             cols[i].append(np.asarray(tree[base + c], dtype=float))
     if not t:
-        raise _bad(f"{top} 이력이 없다")
+        found = sorted({posixpath.basename(p) for d in dirs[:1] for p in tree if p.startswith(f"{pre}{d}/")})
+        raise _bad(f"{top} 이력이 없다" + (f"(필요한 이름 {', '.join(comps)}, 들어 있는 이름 {', '.join(found)})" if found else ""))
     order = np.argsort(np.asarray(t), kind="stable")
     return np.asarray(t)[order], [np.vstack(c)[order] for c in cols]
 
@@ -170,4 +173,15 @@ def binout_nodout(tree: dict[str, np.ndarray]) -> dict[int, np.ndarray]:
     t, (dx, dy, dz) = _history(tree, "nodout", ("x_displacement", "y_displacement", "z_displacement"))
     if dx.shape[1] != ids.size:
         raise _bad("nodout ids와 변위 배열 길이가 다르다")
+    return {int(i): np.column_stack((t, dx[:, j], dy[:, j], dz[:, j])) for j, i in enumerate(ids.tolist())}
+
+
+def binout_rbdout(tree: dict[str, np.ndarray]) -> dict[int, np.ndarray]:
+    """ASCII `parse_rbdout`와 같은 모양: 강체 PID → [[t, dx, dy, dz], …](전역 좌표계)."""
+    ids = tree.get("/rbdout/metadata/ids")
+    if ids is None:
+        raise _bad("rbdout 메타데이터(ids)가 없다")
+    t, (dx, dy, dz) = _history(tree, "rbdout", ("global_dx", "global_dy", "global_dz"))
+    if dx.shape[1] != ids.size:
+        raise _bad("rbdout ids와 변위 배열 길이가 다르다")
     return {int(i): np.column_stack((t, dx[:, j], dy[:, j], dz[:, j])) for j, i in enumerate(ids.tolist())}

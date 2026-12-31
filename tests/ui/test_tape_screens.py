@@ -126,7 +126,7 @@ def test_a_fast_loading_is_warned_once_for_both_cases(done, make_window):
     path.write_text(json.dumps(rows), encoding="utf-8")
     page.set_run(rid)
     assert page.tape_warning.isVisibleTo(page)
-    assert page.tape_warning.text() == "⚠ dcb_1, enf_1: 하중을 너무 빠르게 주어 정적 결과로 보기 어렵습니다 — 종료 시간을 늘리세요"
+    assert page.tape_warning.text() == "⚠ dcb_1, enf_1: 하중을 너무 빠르게 주어 정적 결과로 보기 어렵습니다 — 속도를 낮추거나 종료 시간을 늘리세요"
 
 
 def test_a_package_run_keeps_the_five_cards(make_window, project):

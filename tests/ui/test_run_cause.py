@@ -50,3 +50,13 @@ def test_late_events_and_a_finished_candidate(qapp, tmp_path):
         other.on_event(ev)
     other.on_summary(_summary(RunStatus.GATE_BLOCKED, "GATE_FAILED"))
     assert other.message_label.text() == ""                                      # 해석 결과가 있으면 진짜 미달
+
+
+def test_run_title_shows_seoul_start_time(qapp, tmp_path):
+    """실행 ID 속 숫자는 UTC(`Z`)라 제목 앞에 서울 시작 시각을 따로 보인다(2026-12-31 '9시간 느리다'). 시각이 없는 ID는 그대로."""
+    panel = _panel(tmp_path)
+    assert panel.run_label.text() == "실행 r1" and panel.run_label.toolTip() == "r1"
+    panel.set_run("run-20261231T090945Z-ab12cd")
+    assert panel.run_label.text() == "실행 12-31 18:09 · run-20261231T090945Z-ab12cd"
+    panel.set_run(None)
+    assert panel.run_label.text() == "실행 없음" and panel.run_label.toolTip() == ""

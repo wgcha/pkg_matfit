@@ -6,6 +6,8 @@
 `*DATABASE_NODOUT`, Hourglass 제어(`hourglass` 참, None이면 urethane만)는 `*HOURGLASS` hgid 1(ihq 6, qm 0.1).
 소형충격(`geometry.chit`)은 `chit_deck`, 테이프 정적 시험(`geometry.tape`)은 `tape_deck`, 테이프 고속 시험(`geometry.dupont`)과 고속
 전단 시험(`geometry.dupont_shear`)은 `dupont_deck`이 글을 만든다.
+굽힘(3점·4점)의 LS-DYNA 덱은 접촉이 `*CONTACT_AUTOMATIC_ONE_WAY_SURFACE_TO_SURFACE` + 옵션 카드 A·B·C이고, 층은
+완전 적분 요소(ELFORM -1)나 1점 적분 + 강성형 아워글래스 제어(IHQ 6)로 푼다. GPU Dyna 덱은 예전 카드 그대로다(계약 bend-deck-elements).
 """
 from __future__ import annotations
 
@@ -41,6 +43,9 @@ META_FILE = "deck_meta.json"
 JIG_MID_BASE = 1001
 STEEL = (7.85e-9, 2.1e5, 0.3)      # RO t/mm^3, E MPa, PR
 HOURGLASS = (1, 6, 0.1)            # hgid, ihq, qm (우레탄 임팩터; 사내 확정 전 임시값)
+BEND_STYLE = "bend-2"              # 굽힘 LS-DYNA 덱의 판. 카드를 바꾸면 올린다(model.k 공유 키에 들어감)
+BEND_CONTACT = "*CONTACT_AUTOMATIC_ONE_WAY_SURFACE_TO_SURFACE"
+FULL_ELFORM = -1                   # 완전 적분(S/R, 납작한 요소용). 2는 납작한 요소에서 굽힘이 뻣뻣하다
 _RUN_JOB_RE = re.compile(r"^(runs/[^/]+)/jobs/")
 
 
@@ -189,8 +194,40 @@ def _check_ids(mesh: MeshResult) -> None:
             raise MatfitError(ErrorCode.CARD_INVALID, f"{name} ID가 {width}자 필드에 들어가지 않는다")
 
 
-def _model_text(case: SimulationCase, request: OutputRequest) -> str:
-    """`model.k` 본문(골든 고정 키워드 순서). 재료 MID는 `card_context.mid_map`."""
+def is_bending(case: SimulationCase) -> bool:
+    """굽힘 3점·4점(처방 속도로 누르는 지그 시험)인가. 간이 소형충격은 아니다."""
+    return case.setup.load.kind == "prescribed_velocity" and case.setup.jig.kind != "compact_impact"
+
+
+def _hourglass_card() -> list[str]:
+    return ["*HOURGLASS", _hdr(("hgid", "ihq", "qm", "ibq", "q1", "q2", "qb", "qw")),
+            _row((HOURGLASS[0], HOURGLASS[1], HOURGLASS[2], 0, 1.5, 0.06, 0.1, 0.1))]
+
+
+def _contact_abc() -> list[str]:
+    """접촉 옵션 카드 A·B·C: SOFT 1(강성 차이가 큰 접촉), IGNORE 1(초기 관통을 한꺼번에 밀어내지 않음), 나머지는 기본값."""
+    return [_hdr(("soft", "sofscl", "lcidab", "maxpar", "sbopt", "depth", "bsort", "frcfrq")),
+            _row((1, 0.1, 0, 1.025, 2.0, 2, 0, 1)),
+            _hdr(("penmax", "thkopt", "shlthk", "snlog", "isym", "i2d3d", "sldthk", "sldstf")),
+            _row((0.0, 0, 0, 0, 0, 0, 0.0, 0.0)),
+            _hdr(("igap", "ignore", "dprfac", "dtstif")), _row((1, 1, 0.0, 0.0))]
+
+
+def punch_kinetic(case: SimulationCase) -> float:
+    """처방 속도로 끌려가는 압자의 운동 에너지 mJ(정적인지와 무관해 에너지 점검에서 뺀다)."""
+    lay, nodes = _Layout(case), np.asarray(case.mesh.nodes)
+    mass = 0.0
+    for j in lay.jigs:
+        if j.role == "punch":
+            ro = JIG_DENSITY.get(getattr(j, "material", "rigid"), STEEL[0])
+            mass += ro * float(_hexa_volumes(nodes, _part_node_index(case.mesh, lay.jig_pid[j.name])).sum())
+    return 0.5 * mass * case.setup.load.velocity_mm_s ** 2
+
+
+def _model_text(case: SimulationCase, request: OutputRequest, gpu: bool = False) -> str:
+    """`model.k` 본문(골든 고정 키워드 순서). 재료 MID는 `card_context.mid_map`. `gpu` = GPU Dyna가 푸는 카드만 쓴다."""
+    bend = is_bending(case) and not gpu
+    full = bend and case.setup.pkg_element == "full"
     mesh, setup, geo = case.mesh, case.setup, case.geometry
     lay = _Layout(case)
     mids = dict(case.card_context.mid_map)
@@ -211,6 +248,9 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
           _row((0.0, 0.9, 0, 0.0, dt2ms, 0, 0, 0))]
     for kw in ("*DATABASE_RCFORC", "*DATABASE_RBDOUT"):
         L += [kw, _hdr(("dt", "binary", "lcur", "ioopt")), _row((dt, 1, 0, 1))]
+    if bend:                     # 에너지 기록: 정적으로 볼 만한지(운동)·아워글래스가 큰지
+        L += ["*DATABASE_GLSTAT", _hdr(("dt", "binary", "lcur", "ioopt")), _row((dt, 1, 0, 1)),
+              "*CONTROL_ENERGY", _hdr(("hgen", "rwen", "slnten", "rylen")), _row((2, 2, 2, 2))]
     ejigs = elastic_jigs(case)
     ejig_names = {j.name for j in ejigs}
     track = None
@@ -231,18 +271,20 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
     L += ["*ELEMENT_SOLID", _hdr(("eid", "pid", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"), 8)]
     for eid, pid, conn in zip(mesh.element_ids.tolist(), mesh.element_part_ids.tolist(), mesh.elements.tolist()):
         L.append(_row((int(eid), int(pid), *(int(n) for n in conn)), 8))
-    L += ["*SECTION_SOLID", _hdr(("secid", "elform", "aet")), _row((1, 1, 0)), _row((2, 1, 0))]
-    hgid = 0
+    L += ["*SECTION_SOLID", _hdr(("secid", "elform", "aet")), _row((1, FULL_ELFORM if full else 1, 0)), _row((2, 1, 0))]
+    # 아워글래스 제어를 거는 파트: 우레탄 등 충격체, 굽힘의 층(1점 적분일 때)·탄성 지그
+    layer_hg = HOURGLASS[0] if bend and not full else 0
+    jig_hg = {j.name: HOURGLASS[0] for j in ejigs if bend}
     if elastic is not None and elastic[2]:
-        hgid = HOURGLASS[0]
-        L += ["*HOURGLASS", _hdr(("hgid", "ihq", "qm", "ibq", "q1", "q2", "qb", "qw")),
-              _row((HOURGLASS[0], HOURGLASS[1], HOURGLASS[2], 0, 1.5, 0.06, 0.1, 0.1))]
+        jig_hg["impactor"] = HOURGLASS[0]
+    if layer_hg or jig_hg:
+        L += _hourglass_card()
     part_hdr = _hdr(("pid", "secid", "mid", "eosid", "hgid", "grav", "adpopt", "tmid"))
     L.append("*PART")
     for p in lay.layer_parts:
-        L += ["$# title", p.name, part_hdr, _row((p.part_id, 1, mids[p.material], 0, 0, 0, 0, 0))]
+        L += ["$# title", p.name, part_hdr, _row((p.part_id, 1, mids[p.material], 0, layer_hg, 0, 0, 0))]
     for j in lay.jigs:
-        hg = hgid if j.name == "impactor" else 0
+        hg = jig_hg.get(j.name, 0)
         L += ["$# title", j.name, part_hdr, _row((lay.jig_pid[j.name], 2, lay.jig_mid[j.name], 0, hg, 0, 0, 0))]
     # 강체 지그(변형체 임팩터·탄성 지그는 아래 *MAT_ELASTIC)
     L.append("*MAT_RIGID")
@@ -285,19 +327,23 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
               _row((s.set_id, 0.0, 0.0, 0.0, 0.0)), _hdr(("n1", "n2", "n3", "n4"))]
         L += [_row(tuple(int(n) for n in seg)) for seg in np.asarray(s.segments).tolist()]
     # 접촉: 지그마다 (순번 = rcforc 접촉 ID). fs fd dc = 지그↔시편 마찰(단계 18 D2, 기본 0)
+    # one-way는 slave(지그) 절점이 master(시편)를 뚫는지만 본다. 거꾸로면 시편 절점 사이로 작은 롤러가 빠진다
     fric = friction_fields(setup.friction_static, setup.friction_dynamic, setup.friction_decay)
+    contact_kw = BEND_CONTACT if bend else "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE"
     for j in lay.jigs:
         slave = lay.sets.get(f"{j.name}_surface")
         master = lay.sets.get("specimen_bottom" if j.role == "support" else "specimen_top")
         if slave is None or master is None:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"접촉 세트 없음: {j.name}")
-        L += ["*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE", f"$# contact {lay.contact_id[j.name]}: {j.name}",
+        L += [contact_kw, f"$# contact {lay.contact_id[j.name]}: {j.name}",
               _hdr(("ssid", "msid", "sstyp", "mstyp", "sboxid", "mboxid", "spr", "mpr")),
               _row((slave.set_id, master.set_id, 0, 0, 0, 0, 0, 0)),
               _hdr(("fs", "fd", "dc", "vc", "vdc", "penchk", "bt", "dt")),
               _row((*fric, 0.0, 0.0, 0, 0.0, 0.0)),
               _hdr(("sfs", "sfm", "sst", "mst", "sfst", "sfmt", "fsf", "vsf")),
               _row((1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0))]
+        if bend:
+            L += _contact_abc()
     # 다단 블록 사이 TIED(단계 16): 항상 지그 접촉 뒤 — rcforc 지그 접촉 순번·출력 매핑 불변
     for b in geo.blocks[1:]:
         if b.mold >= 0:              # 몰딩 안 블록은 몰딩과 절점을 공유하고, 밑면은 몰딩의 TIED에 들어 있다
@@ -341,11 +387,13 @@ def _model_text(case: SimulationCase, request: OutputRequest) -> str:
     return "\n".join(L) + "\n"
 
 
-def _model_key(case: SimulationCase) -> str:
-    """model.k 공유 키: 셋업(케이스 ID 제외)·형상·메쉬 지문·MID 매핑."""
+def _model_key(case: SimulationCase, gpu: bool = False) -> str:
+    """model.k 공유 키: 셋업(케이스 ID 제외)·형상·메쉬 지문·MID 매핑. 굽힘 LS-DYNA 덱은 판도 넣는다 — 같은 실행에서
+    GPU 덱이나 업데이트 전 덱과 같은 파일을 나눠 쓰지 않게."""
+    style = {"deck": BEND_STYLE} if is_bending(case) and not gpu else {}
     return content_hash({"setup": dataclasses.replace(case.setup, case_id=""), "geometry": case.geometry,
                          "mesh": _cached_mesh_fingerprint(case.mesh), "mid_map": case.card_context.mid_map,
-                         "unit_system": case.card_context.unit_system})
+                         "unit_system": case.card_context.unit_system, **style})
 
 
 def _main_text(model_rel: str) -> str:
@@ -365,7 +413,7 @@ def _tape_input(case: SimulationCase) -> tape_deck.TapeDeckInput | None:
 
 
 class LsDynaDeckBuilder:  # DeckBuilder
-    """`gpu` = GPU Dyna로 풀 덱(테이프 요소를 지원하지 않아 테이프 시험을 거절한다)."""
+    """`gpu` = GPU Dyna로 풀 덱(굽힘은 지원하는 카드만 쓰고(ELFORM 1), 테이프 시험은 거절한다)."""
 
     def __init__(self, files: LocalProjectFiles, encoder: MaterialEncoder, gpu: bool = False) -> None:
         self._files = files
@@ -401,10 +449,10 @@ class LsDynaDeckBuilder:  # DeckBuilder
         if case.geometry.compression is not None:   # 압축(단계 29): 평판 두 장 + 처방 속도
             from . import compression_deck
             return compression_deck.build(self._files, case, bundle, request, target)
-        text = (_model_text(case, request) if tape is None else tape_deck.model_text(tape)).encode("utf-8")
+        text = (_model_text(case, request, self._gpu) if tape is None else tape_deck.model_text(tape)).encode("utf-8")
         if case.material.raw_cards:   # 원본 재료카드 곡선·표 ID가 덱 전체에서 유일한지(단계 18)
             check_curve_ids(bundle.text.encode("utf-8"), ((MODEL_FILE, text),))
-        key = _model_key(case) if tape is None else sha256_bytes(text)    # 테이프 model.k는 하중과 무관해 글이 같으면 나눠 쓴다
+        key = _model_key(case, self._gpu) if tape is None else sha256_bytes(text)    # 테이프 model.k는 하중과 무관해 글이 같으면 나눠 쓴다
         m = _RUN_JOB_RE.match(target.path)
         if m is not None:  # 잡 시도 폴더: 실행 안 models/<model_id>/model.k 공유
             shared = f"{m.group(1)}/models/m-{key[:12]}/{MODEL_FILE}"
@@ -431,6 +479,10 @@ class LsDynaDeckBuilder:  # DeckBuilder
             "test_id": case.setup.test_id, "impactor": to_jsonable(case.setup.impactor)}
         if tape is not None:     # 판독기의 에너지 점검용(있으면 테이프 정적 시험의 결과로 읽는다)
             meta |= {"tape_load": to_jsonable(tape.load), "carried_mass_t": carried_mass(tape.assembly, tape.mesh)}
+        elif is_bending(case) and not self._gpu:      # 같은 점검(굽힘): 닿고 나서 10 %가 지난 때부터 본다
+            load = case.setup.load
+            touch = min(case.setup.jig.initial_gap_mm / load.velocity_mm_s, load.end_time_s)
+            meta["static_check"] = {"start_s": touch + 0.1 * (load.end_time_s - touch), "carried_mj": punch_kinetic(case)}
         self._files.write_json_atomic(f"{target.path}/{META_FILE}", meta, kind="lsdyna_deck_meta")
         fp = content_hash({"main": main.sha256, "model": model_ref.sha256, "material": mat.sha256})
         return DeckRef(main, (model_ref, mat), _output_mapping(case) if tape is None else tape_deck.output_mapping(tape), fp)

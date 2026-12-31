@@ -14,6 +14,7 @@ from ap_pkg_matfit.application.events import TERMINAL, MessageCode, RunEvent, Ru
 from ap_pkg_matfit.application.ports import RunSummary
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.labels import APPROVAL_KO, ERROR_CODE_KO, MESSAGE_KO, RUN_STATUS_KO, SEVERITY_KO, error_text, label
+from ap_pkg_matfit.domain.local_time import SEOUL
 
 STATUS_LABELS: Mapping[str, str] = RUN_STATUS_KO
 APPROVAL_LABELS: Mapping[str, str] = APPROVAL_KO
@@ -35,12 +36,12 @@ def is_terminal(status: str) -> bool:
 
 
 def _local(utc_text: str, fmt: str) -> str:
-    """UTC 시각 글 → 현지 시각 글('12-11 18:00')."""
-    return datetime.strptime(utc_text + "+0000", fmt + "%z").astimezone().strftime("%m-%d %H:%M")
+    """UTC 시각 글 → 서울 시각 글('12-11 18:00'). PC 시간대 설정과 상관없이 서울 시간(`domain.local_time`)."""
+    return datetime.strptime(utc_text + "+0000", fmt + "%z").astimezone(SEOUL).strftime("%m-%d %H:%M")
 
 
 def run_time_text(utc: str, run_id: str) -> str:
-    """'2026-12-11T09:00:00...Z'(UTC) → 현지 시각 '12-11 18:00'. 없으면 run_id의 시각 부분. 읽지 못하면 UTC 그대로.
+    """'2026-12-11T09:00:00...Z'(UTC) → 서울 시각 '12-11 18:00'. 없으면 run_id의 시각 부분. 읽지 못하면 UTC 그대로.
     5번 실행 목록 두 모드와 6번 가상검증 실행 고르기가 같이 쓴다."""
     if len(utc) >= 16:
         try:

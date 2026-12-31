@@ -1172,7 +1172,7 @@ class RunExecutor:
         for case, o in zip(st.cases, outcomes):
             if o.status == "finished" and o.result is not None:
                 ev = evaluate(lv.obs[case.case_id], o.result, st.objective, lv.models[case.case_id].geometry.flexure)
-                marks = tuple(f for f in o.result.quality_flags if f in FLAG_NOTES)     # 정적인지 의심되는 해석(테이프만)
+                marks = tuple(f for f in o.result.quality_flags if f in FLAG_NOTES)     # 정적인지 의심되는 해석(테이프·굽힘)
                 why = lv.unmeasured(ev)
                 marks += (why,) if why else ()
                 evs.append(replace(ev, notes=ev.notes + marks) if marks else ev)

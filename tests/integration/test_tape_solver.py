@@ -152,7 +152,7 @@ def test_package_decks_are_untouched(files):
     case = small_case()
     dyna(files).deck_builder.build(case, REQUEST, WorkspaceRef("d"))
     assert set(files.read_json("d/deck_meta.json")) == {
-        "end_time_s", "model", "model_sha256", "material_sha256", "encoder_version", "test_id", "impactor"}
+        "end_time_s", "model", "model_sha256", "material_sha256", "encoder_version", "test_id", "impactor", "static_check"}
     deck = mock(files).deck_builder.build(case, REQUEST, WorkspaceRef("m"))
     assert "tape" not in files.read_json("m/deck.json") and {c.scale for c in deck.output_mapping.channels} == {1.0}
 
