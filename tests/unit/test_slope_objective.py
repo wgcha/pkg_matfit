@@ -34,9 +34,11 @@ def fd(y: np.ndarray, x: np.ndarray = X) -> CurveSeries:
 
 
 def run(y_obs: np.ndarray, y_sim: np.ndarray, spec: ObjectiveSpec, x_sim: np.ndarray = X,
-        failure: bool | None = True) -> Evaluation:
+        failure: bool | None = True, off: bool = False) -> Evaluation:
+    """`off` = 재료의 파손을 끄고 푼 해석."""
     obs = ObservationSet("ds", "c1", "fit", fd(y_obs), None, (), True, None, "mean")
-    return evaluate(obs, SimulationResult("c1", (("force_displacement", fd(y_sim, x_sim)),), failure, None, "normal"), spec)
+    return evaluate(obs, SimulationResult("c1", (("force_displacement", fd(y_sim, x_sim)),), failure, None, "normal",
+                                          failure_off=off), spec)
 
 
 def broken(residual: float = 0.0, k: float = K, at: float = BREAK) -> np.ndarray:
@@ -105,18 +107,31 @@ def ringing(size: float, decay: float | None = None) -> np.ndarray:
 
 @pytest.mark.parametrize("wave", [ringing(0.05), ringing(0.08), ringing(0.15, 0.12), ringing(0.24, 0.12)])
 def test_ringing_simulation_did_not_break(spec: ObjectiveSpec, wave: np.ndarray) -> None:
-    """해석 하중이 떨림으로 20 % 넘게 내려가도 시험의 파손 변위 전에 앞선 봉우리를 되찾으면 파손이 아니다."""
-    ev = run(broken(), K * X + wave, spec, failure=False)
+    """파손을 끄고 푼 해석: 하중이 떨림으로 20 % 넘게 내려가도 시험의 파손 변위 전에 앞선 봉우리를 되찾으면 파손이 아니다."""
+    ev = run(broken(), K * X + wave, spec, failure=False, off=True)
     assert ev.status == "evaluated" and ev.notes == () and ev.compare_until == pytest.approx(BREAK)
     assert ev.metrics[0].rel_error_pct is not None and ev.metrics[0].rel_error_pct < 6.0
 
 
+@pytest.mark.parametrize("off", [False, True])
 @pytest.mark.parametrize("residual", [0.0, 0.7])
-def test_ringing_simulation_that_breaks_is_still_found(spec: ObjectiveSpec, residual: float) -> None:
-    early = run(broken(), broken(residual, at=0.2) + ringing(0.03, 0.12), spec)
+def test_ringing_simulation_that_breaks_is_still_found(spec: ObjectiveSpec, residual: float, off: bool) -> None:
+    early = run(broken(), broken(residual, at=0.2) + ringing(0.02, 0.12), spec, off=off)
     assert (early.status, early.loss) == ("not_evaluated", None) and "sim_failed_early" in early.notes
-    later = run(broken(), broken(residual, at=0.4) + ringing(0.03, 0.12), spec)
+    later = run(broken(), broken(residual, at=0.4) + ringing(0.02, 0.12), spec, off=off)
     assert later.status == "evaluated" and later.compare_until == pytest.approx(0.4, abs=0.02)
+
+
+@pytest.mark.parametrize("ring", [0.0, 0.03, 0.05])
+@pytest.mark.parametrize("scale,left,share", [(1.48, 0.6, 0.45), (2.14, 0.7, 0.35)])
+def test_partly_broken_simulation_with_a_wrong_modulus_is_not_scored(spec: ObjectiveSpec, scale: float, left: float,
+                                                                     share: float, ring: float) -> None:
+    """파손을 켠 채 푼 해석에서 한 층만 먼저 깨지고 하중이 다시 봉우리를 넘는 곡선. 그 뒤까지 견주면 탄성계수가 1.5~2배인 후보의
+    기울기가 우연히 맞는다."""
+    y = scale * K * X * np.where(X <= share * BREAK, 1.0, left) + ringing(ring)
+    ev = run(broken(), y, spec)
+    assert (ev.status, ev.loss) == ("not_evaluated", None) and "sim_failed_early" in ev.notes
+    assert "먼저 파손" in unmeasured_reason(ev, spec)
 
 
 def test_short_simulation_cannot_be_scored(spec: ObjectiveSpec) -> None:

@@ -116,6 +116,14 @@ def test_load_of_a_noisy_curve_is_not_the_highest_spike() -> None:
     assert f.load == quiet.y[f.index]                   # 잡음이 작으면 원래 곡선의 최대점 그대로
 
 
+def test_solver_curves_are_read_without_a_noise_margin() -> None:
+    """해석 곡선의 떨림은 잡음이 아니다: 떨림이 있어도 한 층만 깨진 강하를 넘기지 않는다."""
+    y = 1.5 * X * np.where(X <= 0.2, 1.0, 0.7) + 0.03 * np.sin(2 * np.pi * X / 0.03)
+    f = first_failure(curve(y), noisy=False)
+    assert f.dropped and f.x == pytest.approx(0.2, abs=0.03)
+    assert first_failure(curve(y)).x > 0.3                          # 시험 곡선이면 잡음에 묻힌 작은 강하다
+
+
 def simple_rule(c: CurveSeries, drop: float) -> tuple[int, bool]:
     """잡음을 보지 않는 규칙: 앞선 최대에서 `drop` 이상 떨어진 첫 점."""
     top = np.maximum.accumulate(c.y)[:-1]

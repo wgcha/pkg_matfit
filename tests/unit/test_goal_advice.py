@@ -19,7 +19,7 @@ from ap_pkg_matfit.domain.refs import WorkspaceRef
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.deck import LsDynaDeckBuilder
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import Mat024ErosionEncoder
-from tests.fixtures.broken_bend import MODEL_BREAK_MM, broken_project, register_broken, set_baseline, write_recipe
+from tests.fixtures.broken_bend import KINEMATIC_BREAKING, MODEL_BREAK_MM, broken_project, register_broken, set_baseline, write_recipe
 from tests.fixtures.lsdyna_cases import BASE, small_case
 from tests.fixtures.make_project import RECIPE_PATH
 
@@ -186,17 +186,6 @@ def test_solver_deck_has_no_failure_card(tmp_path: Path) -> None:
     assert "*MAT_ADD_EROSION" in deck(case.material, "a")
     off = deck(without_failure(case.material), "b")
     assert "*MAT_ADD_EROSION" not in off and "*MAT_PIECEWISE_LINEAR_PLASTICITY_TITLE" in off
-
-
-KINEMATIC_BREAKING = """*KEYWORD
-*MAT_PLASTIC_KINEMATIC
-       301   2.33e-9  125000.0      0.28    5000.0       0.0       0.0
-       0.0       0.0       0.0
-*MAT_ADD_EROSION
-       301       0.0       0.0       0.0       0.0       0.0       1.0       1.0
-       0.0     500.0       0.0       0.0       0.0       0.0       0.0       0.0
-*END
-"""
 
 
 def test_raw_card_with_failure_is_told(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

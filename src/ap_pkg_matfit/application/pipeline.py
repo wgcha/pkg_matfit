@@ -1014,7 +1014,9 @@ class RunExecutor:
                                    case_card_context(cctx, case, snapshots),
                                    WorkspaceRef(ws),
                                    locked_keys=lock.keys if lock else (),
-                                   lock_static_hash=lock.static_hash if lock else None))
+                                   lock_static_hash=lock.static_hash if lock else None,
+                                   # 원본 카드는 글자 그대로 쓰므로 파손이 들었는지 다 알 수 없고 끌 수도 없다
+                                   failure_off=st.no_failure and not plan.raw_cards))
         return out
 
     def _check_outcomes(self, outcomes: list[EvalOutcome]) -> None:

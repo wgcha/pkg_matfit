@@ -38,7 +38,9 @@ class FirstFailure:
     dropped: bool
 
 
-def first_failure(curve: CurveSeries, drop: float = FIRST_DROP) -> FirstFailure:
+def first_failure(curve: CurveSeries, drop: float = FIRST_DROP, *, noisy: bool = True) -> FirstFailure:
+    """첫 파손. `noisy=False`는 측정 잡음이 없는 해석 곡선: 떨림을 잡음으로 보고 넘기면 한 층만 깨진 강하를 놓치므로 `NOISE_FACTOR`
+    조건을 보지 않는다."""
     x, y, drop = curve.x, curve.y, float(drop)
     run_max = np.maximum.accumulate(y)[:-1]
     floor = PEAK_FLOOR * float(y.max())
@@ -47,11 +49,11 @@ def first_failure(curve: CurveSeries, drop: float = FIRST_DROP) -> FirstFailure:
     k = max(1, 2 * ((int(HOLD_SPAN * to_peak) - 1) // 2) + 1)
     step = max(1, k // _WINDOW_POINTS)
     med = np.median(sliding_window_view(y, k)[::step, ::step], axis=1)          # med[r] = y[r·step]부터 k점의 가운뎃값
-    left = _noise(x[k // 2: k // 2 + y.size - k + 1: step], med, -(-k // step)) if to_peak >= _NOISE_POINTS else 0.0
+    left = _noise(x[k // 2: k // 2 + y.size - k + 1: step], med, -(-k // step)) if noisy and to_peak >= _NOISE_POINTS else 0.0
     at = _first_lasting(y, hits, k, step, med, drop, left)
     index = to_peak if at is None else int(np.argmax(y[:at]))
     load = float(y[index])
-    if k > 1 and NOISE_FACTOR * _noise(x, y, k) > HOLD_SHARE * drop * load:
+    if noisy and k > 1 and NOISE_FACTOR * _noise(x, y, k) > HOLD_SHARE * drop * load:
         load = min(load, float(med.max() if at is None else med[: (at - k) // step + 1].max()))
     return FirstFailure(index, float(x[index]), load, at is not None)
 

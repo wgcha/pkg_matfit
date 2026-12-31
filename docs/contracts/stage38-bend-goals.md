@@ -36,7 +36,7 @@ PEAK_FLOOR = 0.2      # 앞선 최대가 곡선 최대의 20 % 미만일 때의 
 HOLD_SPAN, HOLD_SHARE, NOISE_FACTOR = 0.02, 0.25, 6.0      # 떨어진 상태가 이어지는지 보는 폭과 두 조건
 @dataclass(frozen=True, slots=True)
 class FirstFailure: index: int; x: float; load: float; dropped: bool
-def first_failure(curve: CurveSeries, drop: float = FIRST_DROP) -> FirstFailure
+def first_failure(curve: CurveSeries, drop: float = FIRST_DROP, *, noisy: bool = True) -> FirstFailure     # 해석 곡선은 noisy=False
 def bend_ratio(curve, until: float) -> float | None    # (50~90 % 하중 구간 기울기) / (10~50 % 구간 기울기). 점이 모자라면 None
 ```
 `dropped`가 참이면 `index` = 떨어지기 직전의 최대점(원래 곡선의 점). 떨어지지 않으면 곡선의 최대점이고 `dropped=False`.
@@ -44,6 +44,7 @@ def bend_ratio(curve, until: float) -> float | None    # (50~90 % 하중 구간 
 - 잡음이 없는 곡선의 `index`·`x`·`load`는 이 확인을 더하기 전과 같다(단위 시험으로 고정). 최대 하중까지 점이 20개보다 적으면 잡음을 0으로 본다.
 - `load`는 그 점의 하중이다. 잡음의 6배가 위의 1/4 조건보다 크고 k가 3 이상이면 가운뎃값 곡선의 최대로 한다: 조밀한 곡선의 최대점은 위로 튄 값이라 잡음 3 %에서 하중이 평균 7 % 크게 읽힌다.
 - **한계**: 접촉 전 하중 0 구간이 파손 변위의 절반을 넘으면 곡선 전체를 견주는 값(R²) 때문에 기울기가 작게 나올 수 있다. 시험 파일에서 그 앞부분을 지우고 변위를 0부터 시작하게 고친 뒤 3번 탭에서 다시 넣는다(3번 탭은 끝점만 자른다).
+- **한계**: 첫 부분 파손까지 점이 적고(약 150개 이하) 잡음이 2 % 이상이면 작은 강하를 놓칠 수 있다. 겹쳐 보기의 '여기까지 맞춤' 선이 첫 강하에 있는지 확인한다.
 
 결과 지표의 파손 판정(`curves.detect_failure`: 50 % 급락, 봉우리는 곡선 최대의 5 % 초과)과는 따로 둔다. 20 % 바닥이 5 %보다 엄해서, 지표가 잡음으로 거르는 봉우리는 첫 파손으로도 잡히지 않는다.
 
@@ -55,7 +56,8 @@ def bend_ratio(curve, until: float) -> float | None    # (50~90 % 하중 구간 
 
 프로필: `bending_slope_v1` = 강성(가중치 1, 합격 10 %, 도전 5 %) + `r2_weight 0.2`, `stiffness_range [0.1, 0.5]`, `failure_rule.drop_fraction 0.2`. `bending_slope_strength_v1` = 같은 값 + `strength true`. 합격 기준 `bending_slope_qualification_v1` = 필수 지표 `stiffness`만, 10 %.
 - R² 가중치를 0.5가 아니라 0.2로 두는 까닭: 강성 오차는 절댓값, 1−R²은 제곱으로 자라, 초기 눌림이나 휨이 있는 곡선에서도 최적점이 기울기가 맞는 자리에서 움직이지 않게 한다. 단위 시험으로 고정한다(초기 눌림·휨이 있는 가상 곡선에서 손실 최소점의 강성 오차 1 % 이하).
-- 해석이 먼저 파손했다 = 해석 하중이 최대점에서 `drop_fraction` 이상 떨어진 뒤 시험의 첫 파손 변위까지 그 봉우리 하중을 되찾지 못했다. 누르개가 부딪히며 생긴 떨림은 하중이 계속 올라 곧 되찾으므로 파손이 아니다.
+- 해석이 먼저 파손했는지는 그 해석을 푼 조건으로 정한다. 파손을 켠 채 푼 해석은 `first_failure(noisy=False)`의 첫 강하(잡음 조건은 보지 않음)에서 자른다: 한 층만 먼저 깨졌다가 하중을 되찾은 후보는 탄성계수가 1.5~2배여도 기울기가 맞아 보인다. 파손을 모두 끄고 푼 해석(`SimulationResult.failure_off`)은 떨어진 뒤 시험의 첫 파손 변위까지 봉우리 하중을 되찾지 못할 때만 자른다: 되찾은 강하는 누르개가 부딪히며 생긴 떨림이다.
+- `SimulationResult.failure_off: bool = False`(OMIT_DEFAULT)는 `StagePlan.no_failure`이고 계획에 원본 재료카드가 하나도 없을 때만 참이다(원본 카드는 파손이 들었는지 다 알 수 없어 엄한 쪽으로 둔다). 해석 결과 파일에 적으므로 평가·결과 요약·다시 고르기·제안이 같은 답을 낸다.
 - 해석이 시험보다 먼저 파손해 `xb`를 못 덮으면 강성은 계산 못 함이고, `unmeasured_reason`이 그 까닭을 쉬운 말로 준다. `xb`는 덮지만 `compare_until` 앞에서 파손하면 R²은 해석이 파손하기 전까지로 잰다.
 - `Evaluation.compare_until: float | None`(OMIT_DEFAULT) = 견준 마지막 변위. 5·6번 탭 겹쳐 보기와 리포트가 그 자리에 점선과 '여기까지 맞춤'을 그린다. 시험 곡선은 전체를 보인다.
 - 결과 요약의 `CURVE_TRUNCATED`·`POST_PEAK_MISMATCH`·구간 오차는 이 목표에서 `compare_until`까지의 시험 곡선으로 잰다(해석을 일부러 거기까지만 푼다).
@@ -96,6 +98,7 @@ class GoalAdvice: code: str; message: str; recommend: str | None; others: tuple[
 - `Continuation.repick: bool = False`(OMIT_DEFAULT). `parent_candidate_id`는 이전 최적(없으면 ""). 앞 단계는 추가 탐색처럼 가져온다(같은 검사). 최적 후보가 없던 실행도 된다.
 - 최적화기 `replay@1`: 이전 `stage_result.json`의 후보(같은 id·값)를 순서대로 내놓는다. 상태에 후보 목록과 이전 탐색 상자를 담아 중단 뒤에도 이어진다(`box_of`가 읽는 이름).
 - 잡 결과는 이전 실행의 끝난 잡 결과를 입력 지문 비교 없이 그대로 쓴다(같은 동결 계획이므로 지문은 기록만). 결과 파일이 없거나 내용이 깨진 후보는 빼고 수를 알린다(미리보기·제안이 파일을 모두 읽어 확인한다). **절대로 해석을 새로 내지 않는다**: 쓸 수 없으면 그 후보만 실패로 둔다.
+- 파손 판정은 처음 푼 실행의 조건을 따른다(§3 `failure_off`가 옮긴 결과에 그대로 남는다). 다시 고른 실행을 또 다시 고르거나, 그 단계를 가져온 추가 탐색에서 `no_failure`로 다시 컴파일돼도 같다.
 - 뒤 단계(다음 차례)는 새 확정값으로 이어서 해석한다. 미리보기가 그 단계와 GPU의 LS-DYNA 검증이 있음을 알린다.
 - 승인 방식은 언제나 '검토 후 승인'(`manual`)이다. 결과를 보고 목표를 낮춘 실행이라, 원래 목표로 허가받은 자동 승인 기준을 쓰지 않는다. 스냅샷의 레시피도 같이 바꿔 이 실행에서 이어 가는 추가 탐색도 사람이 승인한다. 이전 계획이 자동 승인이었으면 미리보기의 `notes`가 알린다.
 - 스냅샷의 레시피에도 바뀐 목표를 적어 [추가 탐색…]이 새 목표로 이어진다. 프로젝트의 계획 파일은 바꾸지 않는다.

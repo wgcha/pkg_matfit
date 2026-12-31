@@ -22,6 +22,17 @@ from .make_project import (
 
 MODEL_BREAK_MM = BASELINE["emc.tens_strain"] * 10.0 ** 2 / (6 * 0.5)       # 해석이 깨지는 변위(스팬 10 mm, 두께 0.5 mm)
 
+# 파손 조건이 든 원본 재료카드(값은 지어낸 값)
+KINEMATIC_BREAKING = """*KEYWORD
+*MAT_PLASTIC_KINEMATIC
+       301   2.33e-9  125000.0      0.28    5000.0       0.0       0.0
+       0.0       0.0       0.0
+*MAT_ADD_EROSION
+       301       0.0       0.0       0.0       0.0       0.0       1.0       1.0
+       0.0     500.0       0.0       0.0       0.0       0.0       0.0       0.0
+*END
+"""
+
 
 def set_baseline(app: App, drop: Sequence[str] = (), **values: float) -> None:
     """재료 표의 값을 바꾼다(`emc_sigma_y=…`처럼 점 대신 밑줄 하나)."""

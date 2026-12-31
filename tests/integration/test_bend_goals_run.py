@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 import yaml
 
@@ -12,6 +14,7 @@ from ap_pkg_matfit.application import goal_advisor as GA
 from ap_pkg_matfit.application import pipeline
 from ap_pkg_matfit.application.events import MessageCode, RunStatus
 from ap_pkg_matfit.application.recipe_compiler import FAILURE_MARGIN, REPLAY_REF
+from ap_pkg_matfit.application.rig_library import LIBRARY_ENV
 from ap_pkg_matfit.application.run_service import REPICK_NEEDS_REVIEW, RunRequest
 from ap_pkg_matfit.bootstrap import App
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
@@ -19,7 +22,7 @@ from ap_pkg_matfit.domain.fit_goals import FULL, SLOPE, STRENGTH
 from ap_pkg_matfit.domain.hashing import to_jsonable
 from tests.fixtures.approval_helpers import make_preauthorized
 from tests.fixtures.broken_bend import (
-    MODEL_BREAK_MM, broken_project, register_broken, set_baseline, write_recipe,
+    KINEMATIC_BREAKING, MODEL_BREAK_MM, broken_project, register_broken, set_baseline, write_recipe,
 )
 from tests.fixtures.make_project import (
     RECIPE_PATH, TRUE_PARAMS, ProjectFixture, submissions, submit_and_run, write_config_profile,
@@ -287,6 +290,86 @@ def test_result_damaged_during_the_run_fails_that_candidate_only(tmp_path: Path,
     by_id = {c["candidate_id"]: c for c in result(fx, child)["candidates"]}
     assert len(by_id) == 24 and by_id["c0003"]["status"] == "not_evaluated"
     assert by_id["c0003"]["error_codes"] == [str(ErrorCode.OUTPUT_MISSING)]
+
+
+def one_layer_breaks(monkeypatch: pytest.MonkeyPatch, share: float, left: float, only: frozenset[str] | None = None) -> None:
+    """이전 실행의 해석 곡선을 '시험 파손 변위의 `share`에서 한 층만 깨져 하중이 `left`배가 된 뒤 다시 오르는' 곡선으로 바꿔 읽는다.
+    `only` = 바꿀 후보(None이면 모두)."""
+    real, at = pipeline.repick.past_result, share * 0.6 * MODEL_BREAK_MM
+
+    def read(files, record):
+        res = real(files, record)
+        if only is not None and record.job_id.split(".")[2] not in only:
+            return res
+        return replace(res, curves=tuple(
+            (n, replace(c, y=np.where(c.x <= at, c.y, left * c.y)) if n == "force_displacement" else c) for n, c in res.curves))
+    monkeypatch.setattr(pipeline.repick, "past_result", read)
+
+
+@pytest.mark.parametrize("share,left", [(0.45, 0.6), (0.35, 0.7)])
+def test_candidates_whose_layer_broke_first_are_not_repicked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, share: float,
+                                                             left: float) -> None:
+    """파손을 켠 채 푼 해석에서 한 층만 깨졌다가 하중을 되찾은 후보는 탄성계수가 틀려도 기울기가 맞아 보인다: 고르지 않는다."""
+    fx = broken_project(tmp_path)
+    app = fx.app()
+    true = TRUE_PARAMS["emc.static_e"]
+    app.project_service.set_search_bounds([("emc.static_e", 0.6 * true, 2.2 * true)])
+    parent = submit_and_run(app, RECIPE_PATH)
+    scale = {c["candidate_id"]: dict(c["parameters"]["values"])["emc.static_e"] / true for c in result(fx, parent)["candidates"]}
+    with monkeypatch.context() as mp:                                            # 탄성계수가 큰 후보만 먼저 깨짐: 맞는 후보를 고른다
+        one_layer_breaks(mp, share, left, frozenset(c for c, v in scale.items() if v > 1.2))
+        pv = app.run_service.preview_repick(parent, STAGE)
+        assert abs(scale[pv.after.candidate_id] - 1) < 0.1
+        child = repick(app, parent)
+        best = result(fx, child)
+        assert best["best_candidate_id"] == pv.after.candidate_id
+        assert best["best_evaluations"][0]["metrics"][0]["rel_error_pct"] == pv.after.error_pct
+    app = fx.app()
+    one_layer_breaks(monkeypatch, share, left)                                   # 모두 먼저 깨짐: 고를 것이 없다
+    advice = app.goal_advisor.after(parent, STAGE)
+    assert advice is not None and (advice.code, advice.better) == (GA.RERUN_SLOPE, None)
+    with pytest.raises(MatfitError, match="기울기를 계산하지 못했다"):
+        app.run_service.repick_run(parent, STAGE)
+
+
+def marks(fx: ProjectFixture, run_id: str) -> set[object]:
+    """실행 폴더의 해석 결과에 적힌 '파손을 끄고 풂' 표시. 칸이 없는 파일은 "없음"."""
+    files = (fx.root / "runs" / run_id / "jobs").glob(f"{STAGE}.*/*/simulation_result.json")
+    return {json.loads(f.read_bytes()).get("failure_off", "없음") for f in files}
+
+
+def test_results_remember_how_they_were_solved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """떨림으로 볼지 파손으로 볼지는 처음 푼 실행의 조건을 따른다: 다시 고른 실행, 그 실행에서 이어 간 추가 탐색, 거기서 또 다시 고른
+    실행까지. 목표가 '기울기만'인 계획으로 다시 컴파일돼도 바뀌지 않는다."""
+    fx = broken_project(tmp_path, stages=2)
+    app = fx.app()
+    parent = submit_and_run(app, RECIPE_PATH)
+    child = repick(app, parent)
+    assert marks(fx, parent) == marks(fx, child) == {"없음"}
+    more = app.run_service.continue_run(child, "impact_fit", 2)                 # 굽힘 단계는 가져오고 새 목표로 컴파일된다
+    assert app.worker.run_once() == more and app.run_service._frozen_plan(more).stages[0].no_failure is True
+    want = app.run_service.preview_repick(child, STAGE, "slope").after
+    assert app.run_service.preview_repick(more, STAGE, "slope").after == want
+    last = repick(app, more, "slope")
+    assert marks(fx, last) == {"없음"} and result(fx, last)["best_candidate_id"] == want.candidate_id
+    write_recipe(fx, "slope")
+    assert marks(fx, submit_and_run(app, RECIPE_PATH)) == {True}                # 파손을 끄고 새로 푼 단계
+    one_layer_breaks(monkeypatch, 0.45, 0.6)
+    for run, goal in ((parent, STRENGTH), (child, SLOPE), (more, SLOPE), (last, STRENGTH)):
+        with pytest.raises(MatfitError, match="기울기를 계산하지 못했다"):
+            app.run_service.preview_repick(run, STAGE, goal.key)
+
+
+def test_stage_with_a_raw_card_keeps_the_strict_rule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """원본 카드에 든 파손 조건은 끌 수 없다."""
+    monkeypatch.setenv(LIBRARY_ENV, str(tmp_path / "lib"))
+    fx = broken_project(tmp_path / "p", "slope", budgets=(3, 2))
+    (tmp_path / "die.k").write_text(KINEMATIC_BREAKING, encoding="utf-8")
+    app = fx.app()
+    (card,) = app.material_cards.commit(tmp_path / "die.k")
+    app.project_service.apply_material_card("die", card.card_id)
+    run = submit_and_run(app, RECIPE_PATH)
+    assert app.run_service._frozen_plan(run).stages[0].no_failure is True and marks(fx, run) == {"없음"}
 
 
 def test_repick_is_refused_when_it_cannot_help(tmp_path: Path) -> None:
