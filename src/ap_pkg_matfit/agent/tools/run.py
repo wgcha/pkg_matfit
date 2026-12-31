@@ -661,8 +661,8 @@ RESULT_EXPORT = ToolSpec(
                      "description": "곡선을 쓸 케이스(생략 = 계획 케이스 전부)"}}, ["run_id"]),
     hints=_hints(NOT_FOUND=("run_list",), INVALID_STATE=("run_wait",)),
     description=(
-        "화면: 6. 결과·리포트(R1). 끝난 최적화 실행의 리포트·결과 파일(report.html·parameters.csv·metrics.csv, 소재에 가해진 "
-        "하중 specimen_load.csv는 있으면)과 케이스 곡선 CSV(curves/<케이스>.csv: stage_id, candidate_id, series obs|sim, x, y, x_unit, y_unit)를 실행 폴더 안 새 "
+        "화면: 6. 결과·리포트(R1). 끝난 최적화 실행의 리포트·결과 파일(report.html·parameters.csv·metrics.csv, 있으면 소재에 가해진 "
+        "하중 specimen_load.csv·굽힘의 층별 강도 bend_strength.csv)과 케이스 곡선 CSV(curves/<케이스>.csv: stage_id, candidate_id, series obs|sim, x, y, x_unit, y_unit)를 실행 폴더 안 새 "
         "내보내기 폴더 runs/<id>/exports/<NNNN>/에 모으고 export.json(created_by = agent:<연결 ID>)을 남긴다. project.json은 "
         "바꾸지 않는다. 승인 물성 카드는 복사하지 않는다(물성 승인·내보내기는 사람 일). 끝나지 않았거나 리포트가 없는 "
         "실행·모델 생성·가상검증 실행은 INVALID_STATE. data: run_id, export_dir(프로젝트 상대), files[{path(내보내기 "
