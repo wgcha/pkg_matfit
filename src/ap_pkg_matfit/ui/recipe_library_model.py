@@ -52,6 +52,17 @@ class BarText:
     newer_rev: int | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class BarWords:
+    """상태 줄에서 라이브러리마다 다른 글: 고른 것이 없음 · 라이브러리에 없음 · 기본 항목이 프로그램과 함께 바뀜."""
+    empty: str
+    no_ref: str
+    new_builtin: str
+
+
+RECIPE_WORDS = BarWords(NO_METHOD_TEXT, NO_REF_TEXT, "기본 레시피가 새로 바뀜")
+
+
 def breakable(text: str) -> str:
     """긴 이름도 좁은 칸에서 줄이 바뀌게: `_`·`-` 뒤와 이어진 12글자마다 폭 없는 공백을 끼운다(보이는 글은 같다)."""
     return re.sub(r"([_-]|[^\s_-]{12}(?=[^\s_-]))", "\\1\u200b", text)
@@ -82,16 +93,18 @@ def register_error_text(exc: BaseException) -> str:
     return f"{error_text(exc)} — {COMPARED_AGAIN}" if reason == "newer_version" else error_text(exc)
 
 
-def bar_text(status: Any, has_method: bool, kind: str = "", error: str = "") -> BarText:
-    """상태(`LibraryStatus`) → 상태 줄. `error` = 라이브러리를 읽지 못한 사유(그때는 사유만 보인다)."""
+def bar_text(status: Any, has_method: bool, kind: str | Mapping[str, ValueLabel] = "", error: str = "",
+             words: BarWords = RECIPE_WORDS) -> BarText:
+    """상태(`LibraryStatus`·`SpecimenStatus`) → 상태 줄. `kind` = 바뀐 값의 이름표(시험 종류 또는 이름표), `error` = 라이브러리를 읽지
+    못한 사유(그때는 사유만 보인다)."""
     if error:
         text = f"라이브러리를 읽지 못했습니다 — {error}"
         return BarText(text, html.escape(text), "warning", text)
     if not has_method or status is None:
-        return BarText(NO_METHOD_TEXT, html.escape(NO_METHOD_TEXT))
+        return BarText(words.empty, html.escape(words.empty))
     ref = status.ref
     if ref is None or status.state == "none":
-        return BarText(NO_REF_TEXT, html.escape(NO_REF_TEXT))
+        return BarText(words.no_ref, html.escape(words.no_ref))
     name = f"{ref.recipe_id} v{ref.rev}"
     plain, rich, tone, tip = f"라이브러리 {name}", f"라이브러리 {_bold(name)}", "", ""
     if status.state == "changed":
@@ -107,7 +120,7 @@ def bar_text(status: Any, has_method: bool, kind: str = "", error: str = "") -> 
     newer = None
     if status.newer:
         newer = int(status.latest_rev)
-        new = f"새 버전 v{newer} 있음" if newer > ref.rev else "기본 레시피가 새로 바뀜"
+        new = f"새 버전 v{newer} 있음" if newer > ref.rev else words.new_builtin
         plain += f" · {new}"
         rich += f" · <b>{html.escape(new)}</b>"
         tone = "warning"
@@ -343,9 +356,9 @@ def change_line(labels: Mapping[str, ValueLabel], change: Any) -> ChangeLine:
     return ChangeLine(name, old, new)
 
 
-def change_lines(kind: str, changes: Iterable[Any]) -> tuple[ChangeLine, ...]:
-    """이 종류 방법 값의 바뀐 줄들."""
-    labels = VALUE_LABELS.get(kind, {})
+def change_lines(kind: str | Mapping[str, ValueLabel], changes: Iterable[Any]) -> tuple[ChangeLine, ...]:
+    """이 종류 방법 값의 바뀐 줄들(`kind` 대신 이름표를 바로 줘도 된다)."""
+    labels = VALUE_LABELS.get(kind, {}) if isinstance(kind, str) else kind
     return tuple(change_line(labels, c) for c in changes)
 
 
@@ -358,7 +371,7 @@ def line_text(line: ChangeLine) -> str:
     return f"{line.label}: {line.old} → {line.new}"
 
 
-def changes_tip(kind: str, changes: Sequence[Any]) -> str:
+def changes_tip(kind: str | Mapping[str, ValueLabel], changes: Sequence[Any]) -> str:
     lines = [line_text(c) for c in change_lines(kind, changes[:TIP_CHANGES])]
     more = len(changes) - len(lines)
     return "\n".join(["바뀐 값(라이브러리 → 지금)", *lines, *([f"… 그 밖에 {more}개"] if more > 0 else [])])
@@ -494,7 +507,7 @@ def load_summary(results: Sequence[Any]) -> tuple[str, str]:
     return text, ("success" if not bad else "warning" if ok else "danger")
 
 
-__all__ = ["ADD_RIG", "BUSY_WHY", "BarText", "COMPARED_AGAIN", "ChangeLine", "CheckText", "DAMAGED", "JIG_MATERIALS",
+__all__ = ["ADD_RIG", "BUSY_WHY", "BarText", "BarWords", "COMPARED_AGAIN", "ChangeLine", "CheckText", "DAMAGED", "JIG_MATERIALS",
            "LOAD_TIP", "LOCKED_TEXT", "NO_METHOD_TEXT", "NO_REF_TEXT", "NO_VALUE", "REGISTER_TIP", "RIG_LABELS",
            "TAPE_CHOICES", "UNKNOWN_TEXT", "UNREADABLE_TEXT", "UNSAVED_WHY", "VALUE_LABELS", "ValueLabel",
            "affected_text", "bar_text",

@@ -228,6 +228,18 @@ def test_recipe_library_service_does_not_name_kinds_or_method_fields():
     assert {"conditions", "chit", "mesh_id"} <= own and not bad, bad
 
 
+def test_library_store_and_specimen_format_stay_independent():
+    """단계 40: 공용 저장소는 시편도 모르고, 시편의 표준 형식(domain)은 저장소·서비스를 모른다. 프로젝트 서비스와 PKG 가져오기는
+    라이브러리 서비스를 import하지 않는다(라이브러리가 그쪽을 부른다)."""
+    library = f"{_APP}.specimen_library"
+    v = _violations(lambda m: m == f"{_APP}.recipe_library_store",
+                    lambda m, n: any(_hits(n, b) for b in (library, "ap_pkg_matfit.domain.specimen_library")))
+    v += _violations(lambda m: m in (f"{_APP}.project_service", f"{_APP}.package_import", f"{_APP}.recipe_library"),
+                     lambda m, n: _hits(n, library))
+    v += _violations(lambda m: m == "ap_pkg_matfit.domain.specimen_library", lambda m, n: _hits(n, _APP))
+    assert not v, v
+
+
 def test_standin_rig_id_is_written_in_one_place():
     """내장 대역 시험기 ID는 `domain/rig.py`의 상수 하나만 쓴다(화면·조립·템플릿·라이브러리가 import한다)."""
     from ap_pkg_matfit.domain.rig import STANDIN_RIG_ID

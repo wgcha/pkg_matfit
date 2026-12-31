@@ -370,6 +370,23 @@ tabs:
       title: 압축 시편 보기
       text: 위·아래 평판 사이에서 누르는 시편(원기둥·직육면체·원뿔대)의 치수와 재료를 고치는 화면을 엽니다. 저장하지 않은 편집이 있으면 먼저 묻습니다.
       ex: 원기둥 시편의 높이를 고칠 때
+  - title: 시편 라이브러리
+    items:
+    - id: SpecimenLibraryBar.load_btn
+      title: 라이브러리에서 불러오기
+      hide_own: true
+      text: 라이브러리에 있는 PKG나 시편을 골라 새 PKG·시편으로 가져옵니다. 형상과 재료 이름, 재료 초기값이 함께 들어오고 지금 있는 것은 바뀌지 않습니다.
+      ex: 다른 프로젝트에서 쓰던 DCB 시편을 새 프로젝트에서 그대로 쓰기
+    - id: SpecimenLibraryBar.register_btn
+      title: 라이브러리에 등록
+      hide_own: true
+      text: 저장한 PKG나 시편의 형상·재료 이름·재료 초기값을 라이브러리에 넣어 다른 프로젝트에서도 쓰게 합니다. 탐색 범위와 시험 레시피, 하중은 넣지 않습니다. 라이브러리는 이 PC에 있으며 밖으로 보내지 않습니다.
+      ex: 자주 쓰는 패키지 적층을 pkg_std로 등록
+    - id: SpecimenLibraryBar.update_btn
+      title: 새 버전으로 바꾸기
+      hide_own: true
+      text: 라이브러리에 더 새 버전이 있을 때만 보입니다. 바뀌는 값을 먼저 보여 주고, 확인하면 지금 PKG나 시편을 그 버전으로 바꿉니다.
+      ex: 몰드 두께가 고쳐진 v3로 바꾸기
   - title: PKG 고르기
     items:
     - id: ModelPage.pkg_combo
@@ -2519,4 +2536,91 @@ tabs:
     - id: RecipeUpdateDialog.update_btn
       title: 새 버전으로 바꾸기
       text: 시험 레시피의 값을 라이브러리 값으로 바꿉니다. 바뀐 시험 레시피를 쓰는 PKG는 다시 확정해야 합니다.
+      ex: 창에 나온 다시 확정할 목록을 먼저 확인하세요.
+  - title: 시편 불러오기
+    items:
+    - id: SpecimenLoadDialog.side_combo
+      title: 종류
+      text: PKG, 테이프 시편, 압축 시편 가운데 고른 종류만 목록에 보입니다. 다른 종류에서 이미 체크한 것은 남아 있습니다.
+      ex: PKG와 DCB 시편을 함께 가져오려면 '모두'
+    - id: SpecimenLoadDialog.table
+      title: 라이브러리의 시편
+      text: 불러올 PKG나 시편을 체크합니다. 여러 개를 한 번에 고를 수 있습니다.
+      ex: DCB와 ENF 시편을 함께 체크하면 테이프 재료를 같이 씁니다.
+      cols:
+        시편: {text: "라이브러리에 등록된 이름입니다. 불러오면 이 이름이 PKG·시편 ID가 되고, 같은 이름이 있으면 _2가 붙습니다."}
+        종류: {text: "PKG, 가져온 PKG(.k), DCB, ENF, 듀폰 프레임, 원기둥, 직육면체, 원뿔대 중 하나입니다."}
+        "치수 [mm]": {text: "최신 버전의 겉 치수입니다."}
+        재료: {text: "이 시편이 쓰는 재료 이름입니다."}
+        버전: {text: "불러올 버전입니다. 갱신할 때마다 번호가 올라가고 예전 버전도 남습니다.", ex: "v2"}
+        구분: {text: "프로그램에 들어 있던 기본인지, 직접 갱신·등록한 것인지입니다."}
+        프로젝트에 있음: {text: "이미 불러왔거나 여기서 등록했으면 프로젝트에서 쓰는 ID가 나옵니다."}
+    - id: SpecimenLoadDialog.hide_btn
+      title: 목록에서 숨기기
+      hide_own: true
+      text: 고른 줄의 시편을 목록에서 숨깁니다. 지우는 것은 아니며, 숨긴 줄을 고르면 [다시 보이기]로 바뀝니다.
+      ex: 쓰지 않는 기본 시편 정리
+    - id: SpecimenLoadDialog.hidden_check
+      title: 숨긴 시편도 보기
+      text: 켜면 숨긴 시편도 목록에 나옵니다.
+      ex: 숨긴 것을 다시 보이게 할 때
+    - id: SpecimenLoadDialog.material_table
+      title: 재료 초기값
+      text: 고른 시편의 재료를 이 프로젝트에 어떻게 넣는지 보여 줍니다. 처음 쓰는 이름이면 초기값과 함께 넣고, 같은 이름이 있으면 이 프로젝트의 재료를 같이 씁니다.
+      ex: 이 프로젝트의 emc와 E가 다르면 여기서 알려 줍니다.
+    - id: MaterialChoice.radios.keep
+      title: 이 프로젝트 값 쓰기
+      hide_own: true
+      text: 같은 이름의 재료가 있고 초기값이 다를 때 고릅니다. 재료 이름을 함께 쓰고 초기값은 이 프로젝트의 값을 그대로 둡니다.
+      ex: 이 프로젝트에서 이미 맞춘 값을 쓸 때
+    - id: MaterialChoice.radios.rename
+      title: 새 재료 이름으로 가져오기
+      hide_own: true
+      text: 값이 다른 재료를 새 이름으로 넣고 라이브러리의 초기값을 씁니다. 지금 있는 재료는 그대로입니다.
+      ex: emc가 있으면 emc_2로 들어옴
+    - id: SpecimenLoadDialog.load_btn
+      title: 불러오기
+      text: 체크한 것을 프로젝트에 새 PKG·시편으로 저장합니다. 괄호 안은 불러올 개수입니다.
+      ex: 불러온 뒤 그 시험 탭에서 [미리보기]와 [시험 레시피 확정]
+  - title: 시편 라이브러리에 등록
+    items:
+    - id: [SpecimenRegisterDialog.update_radio, SpecimenRegisterDialog.target_combo]
+      title: 있던 시편 갱신
+      text: 라이브러리에 있는 같은 종류의 시편에 새 버전을 더합니다. 예전 버전은 이력에 남습니다.
+      ex: v2에서 몰드 두께만 고쳐 v3로
+    - id: SpecimenRegisterDialog.new_radio
+      title: 새 시편으로 등록
+      text: 라이브러리에 새 이름으로 넣습니다.
+      ex: 처음 쓰는 패키지 적층
+    - id: SpecimenRegisterDialog.id_edit
+      title: 새 이름
+      hide_own: true
+      text: 라이브러리에서 쓸 이름입니다. 영문 소문자·숫자·_·-로 21자까지 적습니다. 다른 프로젝트에서 불러오면 PKG·시편 ID가 됩니다.
+      ex: dcb_w25
+    - id: SpecimenRegisterDialog.table
+      title: 바뀐 값
+      text: 라이브러리의 마지막 버전과 지금 저장된 PKG·시편에서 다른 값만 보여 줍니다. 재료 초기값도 견줍니다.
+      ex: 의도하지 않은 값이 바뀌지 않았는지 확인
+    - id: SpecimenRegisterDialog.note_edit
+      title: 메모
+      text: 무엇을 왜 바꿨는지 적어 둡니다. 비워도 됩니다.
+      ex: 두께 실측값으로 수정
+    - id: SpecimenRegisterDialog.register_btn
+      title: 등록
+      text: 라이브러리에 넣습니다. 값이 마지막 버전과 같으면 새 버전을 만들지 않고 그 버전에 연결만 합니다.
+      ex: 다른 프로젝트에서 [불러오기]로 쓸 수 있습니다.
+  - title: 시편 새 버전으로 바꾸기
+    items:
+    - id: SpecimenUpdateDialog.table
+      title: 바뀌는 값
+      text: 지금 값과 새 버전의 값을 나란히 보여 줍니다. ID·시험 레시피·하중은 바뀌지 않습니다.
+      ex: 몰드 두께 0.3 → 0.35 mm
+    - id: SpecimenUpdateDialog.values_check
+      title: 재료 초기값도 바꾸기
+      hide_own: true
+      text: 켜면 재료 초기값(재료 종류와 재료카드 포함)도 라이브러리 값으로 바꿉니다. 라이브러리에 없는 값은 지우지 않습니다. 끄면 이 프로젝트의 값을 그대로 둡니다. 같은 재료를 쓰는 다른 PKG·시편이 있으면 창에 이름이 나옵니다.
+      ex: 이 프로젝트에서 이미 맞춘 값이 있으면 끈 채로
+    - id: SpecimenUpdateDialog.update_btn
+      title: 새 버전으로 바꾸기
+      text: 지금 PKG나 시편을 라이브러리의 값으로 바꿔 저장합니다. 형상이 바뀌면 시험 레시피를 다시 확정해야 합니다.
       ex: 창에 나온 다시 확정할 목록을 먼저 확인하세요.
