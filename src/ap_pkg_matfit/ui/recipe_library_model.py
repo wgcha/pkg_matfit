@@ -20,7 +20,8 @@ from ap_pkg_matfit.application.dupont_layout import NORMAL, SHEAR, DupontLayout
 from ap_pkg_matfit.application.tape_recipes import TapeMethod
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.labels import DIRECT_CONTACT_KO
-from ap_pkg_matfit.domain.pkg_mesh import PKG_MESH_LABELS
+from ap_pkg_matfit.domain.local_time import seoul_text
+from ap_pkg_matfit.domain.pkg_mesh import PKG_ELEMENT_LABELS, PKG_MESH_LABELS
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import chit_model
 from ap_pkg_matfit.ui.view_models import describe_error
@@ -242,6 +243,7 @@ def _bend_labels() -> dict[str, ValueLabel]:
     out |= {f"jig_overrides.{k}": ValueLabel(lab, none="기본 지그 값") for k, lab in jig.items()}
     out |= {f"pkg_mesh.{k}": ValueLabel(f"패키지 메쉬 {lab}" + (" [mm]" if k.endswith("_mm") else ""), none="메쉬 설정 값")
             for k, lab in PKG_MESH_LABELS.items()}
+    out |= {"pkg_element": ValueLabel("요소 계산 방식", choices=PKG_ELEMENT_LABELS)}
     out |= {f"friction_{k}": ValueLabel(lab, none=none) for k, lab, none in _FRICTION}
     out |= {"conditions.*.orientation": ValueLabel("조건 {} 방향", choices=_SIDES, none="조건 없음"),
             "conditions.*.bend_line": ValueLabel("조건 {} 굽힘선", choices=_LINES, none="조건 없음"),
@@ -392,10 +394,11 @@ def origin_text(entry: Any) -> str:
 
 
 def version_text(version: Any) -> str:
-    """버전 콤보 목록 글: 'v2 · 2026-12-23 · 메모'(기본 레시피는 '기본')."""
+    """버전 콤보 목록 글: 'v2 · 2026-12-23 · 메모'(기본 레시피는 '기본'). 날짜는 등록한 서울 날짜."""
     if version.builtin:
         return f"v{version.rev} · 기본"
-    parts = [f"v{version.rev}", str(version.registered_utc)[:10], str(version.note).strip()]
+    reg = str(version.registered_utc)
+    parts = [f"v{version.rev}", seoul_text(reg, "%Y-%m-%d", reg[:10]), str(version.note).strip()]
     return " · ".join(p for p in parts if p)
 
 

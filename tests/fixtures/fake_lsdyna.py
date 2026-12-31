@@ -29,7 +29,7 @@ def _deck(main: Path) -> dict:
     for ln in data:
         if ln.startswith("*"):
             kw = ln.strip()
-            if kw == "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE":
+            if kw in ("*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE", "*CONTACT_AUTOMATIC_ONE_WAY_SURFACE_TO_SURFACE"):
                 contacts += 1
             continue
         if ln.startswith("$"):
@@ -62,7 +62,9 @@ def main(argv: list[str]) -> int:
     print(f"fake ls-dyna: input={inp} cwd={cwd}", flush=True)
     if "child" in flags:
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-        (cwd / "child.pid").write_text(str(child.pid), encoding="utf-8")
+        part = cwd / "child.pid.part"                       # 다 쓴 뒤 이름을 바꾼다: 기다리는 시험이 빈 파일을 읽지 않게
+        part.write_text(str(child.pid), encoding="utf-8")
+        part.replace(cwd / "child.pid")
     if "license-error" in flags or "license-exit0" in flags:
         print("*** LICENSE ERROR: feature LS-DYNA unavailable (all licenses in use)", flush=True)
         return 0 if "license-exit0" in flags else 1

@@ -950,12 +950,16 @@ tabs:
       ex: 0.3 mm 층에 0.1 mm면 3줄
     - id: [BendMethodEditor.mesh_spins.min_elements_per_layer, ChitPanel.spins.mesh.min_elements_per_layer]
       title: 층당 최소 요소 수
-      text: 아무리 얇은 층도 두께 방향으로 적어도 이만큼 나눕니다. 얇은 층이 많은 PKG는 이 값이 요소 수를 정합니다. 층이 적은 PKG에서 1로 줄이면 굽힘강성이 낮게 계산될 수 있습니다.
+      text: 아무리 얇은 층도 두께 방향으로 적어도 이만큼 나눕니다. 얇은 층이 많은 PKG는 이 값이 요소 수를 정합니다. 1점 적분 요소로 풀 때 층이 적은 PKG에서 1로 줄이면 굽힘강성이 낮게 계산될 수 있습니다.
       ex: 8층 PKG에서 2를 1로 바꾸면 얇은 층마다 1줄씩 줄어듦
     - id: [BendMethodEditor.mesh_spins.max_aspect_ratio, ChitPanel.spins.mesh.max_aspect_ratio]
       title: 종횡비 한도
       text: 요소의 긴 변 ÷ 짧은 변이 이 값을 넘으면 메쉬 검사에서 막습니다. 한도를 올리면 더 납작한 요소를 받아들입니다.
       ex: 0.03 mm 층을 1줄, 평면 1 mm로 나누면 종횡비 33이라 한도를 40으로
+    - id: BendMethodEditor.element_combo
+      title: 요소 계산 방식
+      text: "패키지 요소를 LS-DYNA가 푸는 방식입니다. 완전 적분(ELFORM -1)은 요소가 지그재그로 찌그러지지 않는 대신 오래 걸립니다. 1점 적분은 아워글래스 제어(IHQ 6)를 함께 걸어 더 빨리 풉니다. 바꾸면 [시험 레시피 확정]을 다시 눌러야 합니다. GPU Dyna는 이 값과 관계없이 1점 적분으로 풉니다."
+      ex: 후보를 많이 돌려 시간이 부담되면 1점 적분으로 바꿔 보세요.
     - id: [BendMethodEditor.mesh_note, ChitPanel.pkg_mesh_label]
       title: 패키지 요소 수
       hide_own: true
@@ -1876,7 +1880,7 @@ tabs:
       text: 최근 실행이 위에 있습니다. 고르면 오른쪽에 그 실행을 보여 줍니다.
       ex: 지난 실행을 골라 결과를 다시 볼 수 있습니다.
       cols:
-        시작(UTC)|시작 시각: {text: "실행을 시작한 시각입니다. UTC라서 한국 시간보다 9시간 이릅니다."}
+        시작(UTC)|시작 시각: {text: "실행을 시작한 시각(한국 시간)입니다."}
         레시피|계획 파일: {text: "어떤 계획으로 실행했는지입니다."}
         종류: {text: "물성을 찾는 최적화인지, 모델만 만든 실행인지입니다."}
         상태: {text: "실행 중·성공·실패·확정 대기 등 현재 상태입니다."}
@@ -1980,7 +1984,7 @@ tabs:
         상태: {text: "실행 중·성공·실패·취소 등 현재 상태입니다."}
         진행: {text: "끝난 해석 수 / 전체 해석 수입니다.", ex: "4/6"}
         설계안 × 케이스: {text: "이 실행에 든 설계안 수와 케이스 수입니다."}
-        시작: {text: "실행을 시작한 시각입니다. UTC라서 한국 시간보다 9시간 이릅니다."}
+        시작: {text: "실행을 시작한 시각(한국 시간)입니다."}
     - id: VerifyRunsPanel.cancel_btn
       title: 취소
       hide_own: true

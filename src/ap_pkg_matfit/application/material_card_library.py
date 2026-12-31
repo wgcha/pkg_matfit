@@ -41,6 +41,7 @@ from typing import Literal
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
+from ap_pkg_matfit.domain.local_time import seoul_text
 from ap_pkg_matfit.domain.material_cards import (
     CARD_MODE, ELASTIC_EROSION_MODE, VALUE_MODES, MaterialCardLink, check_card_id, check_card_name, safe_card_name,
 )
@@ -899,16 +900,16 @@ def _read_file(p: Path) -> bytes:
         raise MatfitError(ErrorCode.NOT_FOUND, f"파일 없음: {p}") from e
 
 
-_RUN_ID_RE = re.compile(r"^run-\d{4}(\d{4})T\d{6}Z-[0-9a-z]+$")
+_RUN_ID_RE = re.compile(r"^run-(\d{4}(\d{4})T\d{6}Z)-[0-9a-z]+$")
 
 
 def _run_mmdd(run_id: str) -> str:
-    """실행 ID(`run-YYYYMMDDTHHMMSSZ-xxxxxx`)의 MMDD. 형식이 다르면 INVALID_INPUT."""
+    """실행 ID(`run-YYYYMMDDTHHMMSSZ-xxxxxx`, 숫자는 UTC)를 낸 서울 날짜 MMDD. 형식이 다르면 INVALID_INPUT."""
     m = _RUN_ID_RE.fullmatch(str(run_id))
     if m is None:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"실행 ID 형식 오류: {run_id!r}",
                           issues=(Issue(ErrorCode.INVALID_INPUT, "run_id", "run-YYYYMMDDTHHMMSSZ-…"),))
-    return m.group(1)
+    return seoul_text(m.group(1), "%m%d", m.group(2))
 
 
 def _is_card_id(name: str) -> bool:

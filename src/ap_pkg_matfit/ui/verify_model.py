@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from dataclasses import replace as with_fields
 from typing import Any
 
+from ap_pkg_matfit.domain.local_time import id_stamp, seoul_text
 from ap_pkg_matfit.domain.verify import METRIC_UNITS, CardOverride, VerifyStudy, VerifyVariant
 
 G_PER_TON = 1.0e6
@@ -226,10 +227,11 @@ def run_labels(rows: Sequence[Any]) -> dict[str, str]:
 
 
 def _day(utc: str, run_id: str) -> str:
+    """제출한 날(서울 날짜 MMDD). 시각을 못 읽으면 글의 날짜 부분, 없으면 run_id의 날짜."""
     if len(utc) >= 10:
-        return utc[5:7] + utc[8:10]
+        return seoul_text(utc, "%m%d", utc[5:7] + utc[8:10])
     part = run_id.split("-")[1] if run_id.count("-") >= 2 else ""
-    return part[4:8] if len(part) >= 8 else "0000"
+    return seoul_text(id_stamp(run_id), "%m%d", part[4:8] if len(part) >= 8 else "0000")
 
 
 def cell_lines(cell: Any) -> tuple[str, str]:
@@ -252,9 +254,9 @@ def cell_tone(state: str) -> str:
 
 
 def cell_log_line(ev: Any, label: str) -> str:
-    """해석 기록 한 줄: "[hh:mm:ss] <메시지 이름> <detail>"(`label` = message_label)."""
+    """해석 기록 한 줄: "[hh:mm:ss] <메시지 이름> <detail>"(`label` = message_label). 시각은 서울 시간."""
     t = str(ev.time_utc)
-    hms = t[11:19] if len(t) >= 19 else t
+    hms = seoul_text(t, "%H:%M:%S", t[11:19] if len(t) >= 19 else t)
     return f"[{hms}] {label}" + (f" {ev.detail}" if ev.detail else "")
 
 
