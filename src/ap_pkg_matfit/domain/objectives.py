@@ -48,9 +48,15 @@ class ObjectiveSpec:
     onset_force_n: float | None = field(default=None, metadata={OMIT_DEFAULT: True})
     # 견주는 구간. "full" = 해석 곡선 전체에서 지표를 구한다. "observed" = 시험 데이터가 있는 시간까지만 견주고 R²도 데이터의 점
     # 수로 본다: 해석은 데이터보다 길게 풀어 하중이 남은 채 끝난 데이터에서는 충격량이 어긋난다.
-    compare_range: Literal["full", "observed"] = field(default="full", metadata={OMIT_DEFAULT: True})
+    # "before_failure"(하중–변위 전용) = 시험 곡선을 첫 파손(`failure_rule.drop_fraction` 강하)까지 자르고 해석도 그 변위까지만 견준다.
+    compare_range: Literal["full", "observed", "before_failure"] = field(default="full", metadata={OMIT_DEFAULT: True})
     # 이 주파수 [Hz] 위의 떨림을 시험·해석 양쪽에서 지운 뒤 지표와 R²을 구한다(0 = 거르지 않음). 시작점은 거르기 전 곡선에서 맞춘다.
     lowpass_hz: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
+    # 강성을 읽는 하중 구간(자른 시험 곡선의 최대 하중 비율, "before_failure"와 함께만). 시험에서 두 하중을 처음 넘는 변위 구간을 정하고
+    # 시험·해석 모두 그 구간의 최소제곱 기울기를 쓴다. None = 예전처럼 최대 하중의 `stiffness_fraction`까지의 점.
+    stiffness_range: tuple[float, float] | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    # 결과에 층별 강도 계산(시험 최대 하중과 찾은 탄성계수로, 해석 없음)을 붙인다.
+    strength: bool = field(default=False, metadata={OMIT_DEFAULT: True})
 
     def __post_init__(self) -> None:
         bad = []
@@ -58,8 +64,9 @@ class ObjectiveSpec:
             bad.append(f"time_align은 none 또는 onset: {self.time_align!r}")
         if self.time_align == "onset" and self.curve != "force_time":
             bad.append("time_align onset은 force_time 곡선에서만 쓴다")
-        if self.compare_range not in ("full", "observed"):
-            bad.append(f"compare_range는 full 또는 observed: {self.compare_range!r}")
+        if self.compare_range not in ("full", "observed", "before_failure"):
+            bad.append(f"compare_range는 full, observed 또는 before_failure: {self.compare_range!r}")
+        bad += self._before_failure_issues()
         if not (isinstance(self.onset_fraction, (int, float)) and 0.0 < self.onset_fraction < 1.0):
             bad.append(f"onset_fraction은 0과 1 사이: {self.onset_fraction!r}")
         f = self.onset_force_n
@@ -74,6 +81,27 @@ class ObjectiveSpec:
             bad.append("lowpass_hz는 compare_range observed와 함께 쓴다")
         if bad:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"목적함수 {self.objective_id}: " + "; ".join(bad))
+
+    def _before_failure_issues(self) -> list[str]:
+        """파손 전까지만 견주는 설정(`before_failure`·`stiffness_range`·`strength`)의 어긋남."""
+        out = []
+        before = self.compare_range == "before_failure"
+        if before and self.curve != "force_displacement":
+            out.append("compare_range before_failure는 force_displacement 곡선에서만 쓴다")
+        if before and (self.failure_required or self.failure_weight > 0 or judges_failure(self)):
+            out.append("compare_range before_failure에는 파손 지점의 지표·파손 일치를 넣을 수 없다")
+        r = self.stiffness_range
+        if r is not None:
+            if not before:
+                out.append("stiffness_range는 compare_range before_failure와 함께 쓴다")
+            if not (isinstance(r, tuple) and len(r) == 2 and all(isinstance(v, (int, float)) for v in r)
+                    and 0.0 <= r[0] < r[1] <= 1.0):
+                out.append(f"stiffness_range는 0과 1 사이의 커지는 두 수: {r!r}")
+        if not isinstance(self.strength, bool):
+            out.append(f"strength는 true 또는 false: {self.strength!r}")
+        elif self.strength and not before:
+            out.append("strength는 compare_range before_failure와 함께 쓴다")
+        return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +125,8 @@ class Evaluation:
     notes: tuple[str, ...] = ()
     # 시간 정렬로 해석 곡선을 앞으로 당긴 양 [s](해석 시작점 − 시험 시작점). 정렬 안 하면 None(JSON에서 빠짐).
     time_shift_s: float | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    # 파손 전까지만 견주는 목적함수(`compare_range` before_failure)가 견준 마지막 변위 [mm]. 다른 목적함수는 None(JSON에서 빠짐).
+    compare_until: float | None = field(default=None, metadata={OMIT_DEFAULT: True})
 
 
 _METRIC_UNITS = {

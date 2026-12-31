@@ -14,6 +14,7 @@ from typing import Literal
 
 from .curves import ABSORBED_ENERGY
 from .errors import ErrorCode, MatfitError
+from .fit_goals import BEND_GOALS, FitGoal
 
 # 종료 시간 공식: (x_first, x_last, velocity_mm_s, initial_gap_mm) -> 해석 종료 시간 [s]
 EndTimeRule = Callable[[float, float, float, float], float]
@@ -102,6 +103,9 @@ class TestKind:
     # 재는 하중이 곧 소재에 가해진 하중인가(누르개가 시편을 직접 누르는 시험). 시험기를 지나 센서에 닿는 시험은 끈다: 리포트의
     # '소재에 가해진 하중'이 시편에 닿은 면의 접촉력을 따로 읽어 센서 하중과 나란히 보인다(계약 stage33-specimen-load)
     load_at_specimen: bool = True
+    # 4번 탭에서 고르는 '맞출 목표'(목적함수와 합격 기준의 짝, 계약 stage38-bend-goals). 빈 튜플 = 고르지 않는다: `objective`·
+    # `gate_profile`만 쓴다. 있으면 `objective`·`gate_profile`과 같은 짝이 하나 들어 있어야 한다
+    goals: tuple[FitGoal, ...] = ()
 
     @property
     def family(self) -> str:
@@ -210,7 +214,7 @@ THREE_POINT = TestKind(
     jig_title="3점 굽힘 지그",
     jig_fields=(("support_span_mm", "지지 스팬 [mm]"), ("support_radius_mm", "지지 R [mm]"),
                 ("punch_radius_mm", "가압 R [mm]"), ("jig_length_mm", "지그 길이 [mm]")),
-    placement=True, elastic_jig=True, recipe_link="bend", mass_scaling=True, first_recipe="bend3_std",
+    placement=True, elastic_jig=True, recipe_link="bend", mass_scaling=True, first_recipe="bend3_std", goals=BEND_GOALS,
 )
 
 FOUR_POINT = TestKind(
@@ -222,7 +226,7 @@ FOUR_POINT = TestKind(
     jig_fields=(("support_span_mm", "지지 스팬 [mm]"), ("load_span_mm", "가압 스팬 [mm]"),
                 ("support_radius_mm", "지지 R [mm]"), ("punch_radius_mm", "가압 R [mm]"),
                 ("jig_length_mm", "지그 길이 [mm]")),
-    recipe_link="bend", mass_scaling=True,
+    recipe_link="bend", mass_scaling=True, goals=BEND_GOALS,
 )
 
 COMPACT_IMPACT = TestKind(
