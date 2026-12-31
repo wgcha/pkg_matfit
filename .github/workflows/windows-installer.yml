@@ -1,19 +1,12 @@
 # 설치 파일(AP_PKG_MatFit_Setup_<버전>.exe)을 Windows에서 만들고 설치·업데이트·되돌리기·제거를 실제로 해 본다.
-# 결과 파일은 이 실행의 Artifacts에 남는다(PR 14일, 손으로 돌린 배포용 90일).
-# publish_run을 넣고 손으로 돌리면 새로 만들지 않고, 시험을 통과한 그 실행의 설치 파일을 GitHub Release 초안에 올린다(공개는 사람이).
+# main에 들어간 버전(__version__)이 아직 GitHub Release에 없으면, 시험을 모두 통과한 그 파일을 바로 공개한다(손으로 누를 것 없음).
+# 그래서 버전을 올린 PR을 병합하는 것이 곧 공개다. PR과 손으로 돌린 실행은 시험만 하고 공개하지 않는다.
 name: windows-installer
 
 on:
+  push:
+    branches: [main]      # 이미 공개한 버전이면 plan에서 끝난다
   workflow_dispatch:
-    inputs:
-      previous_run:
-        description: "앞서 나눠 준 설치 파일을 만든 실행 번호(넣으면 그 버전에서 이 버전으로 올리고 되돌리는 시험도 한다)"
-        required: false
-        type: string
-      publish_run:
-        description: "Release 초안에 올릴 설치 파일을 만든 실행 번호(넣으면 새로 만들지 않는다)"
-        required: false
-        type: string
   pull_request:
     paths:
       - ".github/workflows/windows-installer.yml"
@@ -32,19 +25,40 @@ on:
 
 permissions:
   contents: read
-  actions: read      # 앞 실행의 설치 파일 내려받기
 
 concurrency:
   group: windows-installer-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}      # 공개하는 도중에 끊지 않는다
 
 env:
   PYTHONUTF8: "1"
   NEXT_VERSION: "99.0.0"      # 업데이트 시험용 가짜 다음 버전
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      unreleased: ${{ steps.version.outputs.unreleased }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Compare the version with the published releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^__version__ = "\([0-9.]*\)".*/\1/p' src/ap_pkg_matfit/__init__.py)
+          test -n "$version"
+          released=$(gh release list --exclude-drafts --limit 200 --json tagName --jq '.[].tagName')
+          if grep -Fxq "v$version" <<< "$released"; then unreleased=false; else unreleased=true; fi
+          echo "버전 $version, 아직 공개하지 않은 버전: $unreleased"
+          printf 'version=%s\nunreleased=%s\n' "$version" "$unreleased" >> "$GITHUB_OUTPUT"
+
   installer:
-    if: ${{ !inputs.publish_run }}
+    needs: plan
+    if: github.event_name != 'push' || needs.plan.outputs.unreleased == 'true'
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -102,12 +116,12 @@ jobs:
         with:
           name: AP_PKG_MatFit_Setup
           path: dist/installer/*.exe
-          retention-days: ${{ github.event_name == 'workflow_dispatch' && 90 || 14 }}
+          retention-days: 14
           if-no-files-found: error
 
   upgrade-from-previous:
-    if: inputs.previous_run != ''
-    needs: installer
+    needs: [plan, installer]
+    if: needs.plan.outputs.unreleased == 'true'      # 지금 공개된 버전에서 이 버전으로
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -123,12 +137,11 @@ jobs:
         with:
           name: AP_PKG_MatFit_Setup
           path: setup/new
-      - uses: actions/download-artifact@v4
-        with:
-          name: AP_PKG_MatFit_Setup
-          path: setup/previous
-          run-id: ${{ inputs.previous_run }}
-          github-token: ${{ github.token }}
+      - name: Download the setup file people use now
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download --pattern 'AP_PKG_MatFit_Setup_*.exe' --dir setup/previous
       - name: Install the previous version, update to this one, roll back, uninstall
         shell: pwsh
         run: |
@@ -144,43 +157,26 @@ jobs:
           path: ${{ runner.temp }}/shots
           retention-days: 14
 
-  release-draft:
-    if: inputs.publish_run != ''
+  publish:
+    needs: [plan, installer, upgrade-from-previous]      # 하나라도 실패하거나 건너뛰면 공개하지 않는다
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.unreleased == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write      # Release 초안 만들기
-      actions: read
+      contents: write      # Release 만들기
     env:
       GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      RUN: ${{ inputs.publish_run }}
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - name: Check that the run passed every test and its code is in main
-        run: |
-          set -euo pipefail
-          read -r path event result sha < <(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq '[.path, .event, .conclusion, .head_sha] | join(" ")')
-          echo "$path $event $result $sha"
-          test "$path" = ".github/workflows/windows-installer.yml"
-          test "$event" = "workflow_dispatch"
-          test "$result" = "success"
-          state=$(gh api "repos/$GH_REPO/compare/main...$sha" --jq .status)
-          echo "main 기준: $state"
-          test "$state" = "behind" || test "$state" = "identical"
-          echo "SHA=$sha" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           name: AP_PKG_MatFit_Setup
           path: setup
-          run-id: ${{ inputs.publish_run }}
-          github-token: ${{ github.token }}
-      - name: Create the draft release
+      - name: Publish the tested setup file
         run: |
           set -euo pipefail
-          file=$(ls setup/AP_PKG_MatFit_Setup_*.exe)
-          version=${file#setup/AP_PKG_MatFit_Setup_}; version=${version%.exe}
-          git fetch -q --depth=1 origin "$SHA"
-          git show "$SHA:src/ap_pkg_matfit/__init__.py" | grep -F "__version__ = \"$version\""
+          file="setup/AP_PKG_MatFit_Setup_$VERSION.exe"
+          test -f "$file"
           { cat packaging/release_notes.md; echo; echo "SHA-256: \`$(sha256sum "$file" | cut -d' ' -f1)\`"; } > notes.md
-          gh release create "v$version" "$file" --draft --target "$SHA" --title "AP PKG MatFit $version" --notes-file notes.md
+          gh release create "v$VERSION" "$file" --latest --target "$GITHUB_SHA" --title "AP PKG MatFit $VERSION" --notes-file notes.md
