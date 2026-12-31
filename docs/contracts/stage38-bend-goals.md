@@ -33,12 +33,18 @@ def judges_before_failure(goal) -> bool                          # SLOPE·STRENG
 ```python
 FIRST_DROP = 0.2      # 앞선 최대의 20 % 이상 떨어지면 첫 파손
 PEAK_FLOOR = 0.2      # 앞선 최대가 곡선 최대의 20 % 미만일 때의 강하는 접촉 초기 잡음으로 본다
+HOLD_SPAN, HOLD_SHARE, NOISE_FACTOR = 0.02, 0.25, 6.0      # 떨어진 상태가 이어지는지 보는 폭과 두 조건
 @dataclass(frozen=True, slots=True)
 class FirstFailure: index: int; x: float; load: float; dropped: bool
 def first_failure(curve: CurveSeries, drop: float = FIRST_DROP) -> FirstFailure
 def bend_ratio(curve, until: float) -> float | None    # (50~90 % 하중 구간 기울기) / (10~50 % 구간 기울기). 점이 모자라면 None
 ```
-`dropped`가 참이면 `index` = 떨어지기 직전의 최대점. 떨어지지 않으면 곡선의 최대점이고 `dropped=False`.
+`dropped`가 참이면 `index` = 떨어지기 직전의 최대점(원래 곡선의 점). 떨어지지 않으면 곡선의 최대점이고 `dropped=False`.
+- **떨어진 상태가 이어질 때만 파손이다**: 20 % 떨어진 점마다 앞과 뒤에서 이웃한 k점(최대 하중까지의 점 수 × 2 %, 홀수, 최소 1)의 가운뎃값을 구한다. 뒤의 값이 앞의 최대보다 `drop`의 1/4과, 가운뎃값 곡선에 남은 잡음(이웃 두 점을 이은 직선에서 벗어난 크기의 가운뎃값으로 구한 표준편차)의 6배만큼 모두 낮아야 한다. 점이 조밀하면 잡음 1 %로도 어딘가에서 20 %가 떨어지기 때문이다. 기록이 파손 직후에 끝나면 남은 점으로 본다.
+- 잡음이 없는 곡선의 `index`·`x`·`load`는 이 확인을 더하기 전과 같다(단위 시험으로 고정). 최대 하중까지 점이 20개보다 적으면 잡음을 0으로 본다.
+- `load`는 그 점의 하중이다. 잡음의 6배가 위의 1/4 조건보다 크고 k가 3 이상이면 가운뎃값 곡선의 최대로 한다: 조밀한 곡선의 최대점은 위로 튄 값이라 잡음 3 %에서 하중이 평균 7 % 크게 읽힌다.
+- **한계**: 접촉 전 하중 0 구간이 파손 변위의 절반을 넘으면 곡선 전체를 견주는 값(R²) 때문에 기울기가 작게 나올 수 있다. 3번 탭에서 앞부분을 잘라 넣는다.
+
 결과 지표의 파손 판정(`curves.detect_failure`: 50 % 급락, 봉우리는 곡선 최대의 5 % 초과)과는 따로 둔다. 20 % 바닥이 5 %보다 엄해서, 지표가 잡음으로 거르는 봉우리는 첫 파손으로도 잡히지 않는다.
 
 ## 3. 목적함수 (`domain/objectives.py`, `resources/profiles`)
