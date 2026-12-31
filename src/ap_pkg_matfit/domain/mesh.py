@@ -14,7 +14,7 @@ import numpy as np
 from .errors import ErrorCode, MatfitError
 from .geometry import BlockGeom, Geometry, RigidCylinder
 from .hashing import canonical_json
-from .overmold import Solid, coincident_nodes, molded_mesh
+from .overmold import Solid, close_edges, coincident_nodes, molded_mesh
 from .units import REQUIRED_UNIT_SYSTEM
 
 # 반원 분할·셸 두께·gap/관통/대칭 허용차는 geo.jig(사용한 JigProfile)에서 읽는다.
@@ -404,6 +404,20 @@ def _solid(bg: BlockGeom) -> Solid:
     return Solid(bg.x0, bg.x1, bg.y0, bg.y1, tuple(bg.layer_z), tuple(bg.part_ids))
 
 
+def molded_close_edges(blocks: Sequence[tuple[str, int, int, Solid]], plane: tuple[float, float], max_aspect: float,
+                       axes: tuple[str, str]) -> str:
+    """요소가 얇아 검사에 실패했을 때: 오버몰드 묶음마다 엣지·층 경계가 아주 가까운 두 블록을 찾은 안내(없으면 ""). `blocks` =
+    (이름, 인덱스, 몰딩 인덱스, 격자용 블록), `plane` = 평면 요소 크기. `max_aspect` = inf면 평면 폭 기준만 본다."""
+    thin = max(plane) / max_aspect
+    for m in sorted({mold for _n, _k, mold, _s in blocks if mold >= 0}):
+        group = [(name, s) for name, k, mold, s in blocks if m in (k, mold)]
+        text = close_edges(group, (max(thin, MIN_INPLANE_FRACTION * plane[0]), max(thin, MIN_INPLANE_FRACTION * plane[1]),
+                                   thin), axes, max_aspect)
+        if text:
+            return text
+    return ""
+
+
 def _face_rects(nodes: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, ...]:
     p = nodes[faces]
     return p[:, :, 0].min(axis=1), p[:, :, 0].max(axis=1), p[:, :, 1].min(axis=1), p[:, :, 1].max(axis=1)
@@ -682,9 +696,11 @@ def check_mesh(mesh: MeshResult, geo: Geometry, spec: MeshSpec) -> tuple[CheckRe
         min_sj, max_ar, n_bad = float("nan"), float("nan"), -1
     out.append(_res("jacobian_positive", n_bad == 0, min_sj, f"> {spec.min_scaled_jacobian}",
                     f"bad_elements={n_bad}"))
-    out.append(_res("aspect_ratio",
-                    math.isfinite(max_ar) and max_ar <= spec.max_aspect_ratio * (1.0 + _AR_REL_TOL),
-                    max_ar, f"<= {spec.max_aspect_ratio}"))
+    ar_ok = math.isfinite(max_ar) and max_ar <= spec.max_aspect_ratio * (1.0 + _AR_REL_TOL)
+    close = "" if ar_ok else molded_close_edges(
+        [(b.name, b.index, b.mold, _solid(b)) for b in geo.blocks], (spec.target_size_x_mm, spec.target_size_y_mm),
+        spec.max_aspect_ratio, ("x", "y"))
+    out.append(_res("aspect_ratio", ar_ok, max_ar, f"<= {spec.max_aspect_ratio}", close))
 
     layer_parts = [p for p in mesh.parts if p.role == "layer"]
     layer_parts.sort(key=lambda p: p.part_id)
@@ -815,7 +831,9 @@ def check_mesh(mesh: MeshResult, geo: Geometry, spec: MeshSpec) -> tuple[CheckRe
                     ",".join(empty)))
     if geo.blocks:              # 블록 경로에만 있는 항목(블록 없는 결과 목록은 그대로)
         out.append(_check_tied(mesh, geo, idx, sets))
-        out.append(_check_inplane(mesh, geo, spec, idx))
+        out.append(_check_inplane(mesh, geo, spec, idx, hint=molded_close_edges(
+            [(b.name, b.index, b.mold, _solid(b)) for b in geo.blocks], (spec.target_size_x_mm, spec.target_size_y_mm),
+            math.inf, ("x", "y")) or _INPLANE_HINT))
     return tuple(out)
 
 

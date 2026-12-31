@@ -12,7 +12,7 @@ import pytest
 from chit_block_helpers import assemble, deep, mesh_for, mid_map, side3, sim_case, spec_for, standin_bundle, tower
 from chit_q2_helpers import MOUNT_PID, fixed_parts, package
 from test_overmold import ALL as OVERMOLDS
-from test_overmold import CAP, DIE, _part_volumes, _want_volumes, full, om
+from test_overmold import CAP, DIE, _part_volumes, _want_volumes, full, om, tied_names
 from test_tip_pin import FINE, PIN
 
 from ap_pkg_matfit.application import method_fields as mf
@@ -100,13 +100,12 @@ def test_touching_face_is_the_whole_package_face(side):
 @pytest.mark.parametrize("name", sorted(OVERMOLDS))
 @pytest.mark.parametrize("side", SIDES)
 def test_overmolded_package_mesh(name, side):
-    """오버몰드(단계 34)와 함께: 몰딩과 다이가 절점을 공유한 채 바로 놓이고, 기판과의 TIED는 하나다."""
+    """오버몰드(단계 34)와 함께: 몰딩과 다이가 절점을 공유한 채 바로 놓이고, 몰딩의 TIED는 하나다."""
     pkg = OVERMOLDS[name]()
     mesh, _ids, _asm, _spec = mesh_for(pkg, "direct", side)
     assert mesh.ok, [c for c in mesh.checks if not c.passed]
     assert _part_volumes(mesh) == pytest.approx(_want_volumes(pkg), rel=1e-6)
-    mold = next(b.name for b in pkg.blocks if b.overmold)
-    assert [s.name for s in mesh.segment_sets if s.name.startswith("tied_")] == [f"tied_{mold}_slave", f"tied_{mold}_master"]
+    assert [s.name for s in mesh.segment_sets if s.name.startswith("tied_")] == tied_names(pkg)
 
 
 @pytest.mark.parametrize("pkg", [package(), tower(), om(DIE)], ids=["layers", "tower", "exposed"])
