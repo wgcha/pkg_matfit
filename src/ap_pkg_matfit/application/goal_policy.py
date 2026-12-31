@@ -1,8 +1,11 @@
 """에이전트의 '맞출 목표' 규칙(계약 docs/contracts/stage38-bend-goals.md §9): 계획 초안에서 고를 수 있는 목표와 거절하는 까닭.
 
 합격 기준은 사람만 낮춘다. 에이전트가 고를 수 있는 것은 찾는 변수의 기본 목표, 실행 전 제안(`GoalAdvisor.before`)이 권한 목표, 더 엄한
-목표('파손까지')이고, '기울기만'을 고를 수 있으면 합격 기준이 같은 '기울기와 강도'도 고를 수 있다. 같은 케이스를 '파손까지'로 이미 풀어
-끝낸 실행이 있으면 기본 목표라도 낮추지 않는다(결과를 보고 기준을 바꾸지 않게). 판정만 하고 아무것도 쓰지 않는다."""
+목표('파손까지')이고, '기울기만'을 고를 수 있으면 합격 기준이 같은 '기울기와 강도'도 고를 수 있다. 케이스의 가장 최근 결과가 '파손까지'로 푼
+것이면 기본 목표라도 낮추지 않는다(결과를 보고 기준을 바꾸지 않게). 사람이 다시 고르기나 4번 탭에서 낮춰 푼 뒤에는 그 목표를 이어 쓴다.
+
+실행 요청은 막지 않고 `GOAL_LOWERED:<단계>`로 알린다(`lowered_flags`). 에이전트 초안을 4번 탭에서 그대로 저장하면 바이트까지 같고 만든 이도
+남아(`StageModel.to_recipe`), 그 목표를 사람이 정했는지 계획 파일이나 감사 기록으로 가릴 수 없다. 판정만 하고 아무것도 쓰지 않는다."""
 from __future__ import annotations
 
 import json
@@ -10,6 +13,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from ap_pkg_matfit.domain.digest import GOAL_LOWERED
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.fit_goals import BEND_GOALS, FULL, SLOPE, STRENGTH, FitGoal, goal_of, judges_before_failure
 from ap_pkg_matfit.domain.goal_advice import GoalAdvice
@@ -29,7 +33,7 @@ ASK_HUMAN = ("목표를 낮춰야 하면 request_human_action(kind change_accept
              "부탁하세요")
 
 Advise = Callable[[int], "tuple[GoalAdvice, ...]"]        # 단계 번호 → '파손까지'로 둘 때의 제안
-Solved = Callable[[str, "Sequence[str]"], str]            # (시험, 케이스) → '파손까지'로 풀어 끝낸 실행 ID, 없으면 ""
+Solved = Callable[[str, "Sequence[str]"], str]            # (시험, 케이스) → 가장 최근 결과인 '파손까지' 실행의 ID, 없으면 ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +64,7 @@ class GoalStage:
 
 @dataclass(frozen=True, slots=True)
 class GoalRefusal:
-    """에이전트가 쓸 수 없는 목표. `index` = 단계 번호, `run_id` = 이미 푼 실행(RESULT_SEEN일 때만)."""
+    """에이전트가 쓸 수 없는 목표. `index` = 단계 번호, `run_id` = 가장 최근의 '파손까지' 실행(RESULT_SEEN일 때만)."""
     index: int
     stage_id: str
     goal: str
@@ -129,7 +133,7 @@ def refusals(stages: Sequence[GoalStage], advise: Advise, solved: Solved) -> tup
         if run_id := solved(s.test_id, s.case_ids):
             out.append(GoalRefusal(
                 i, s.stage_id, goal.key, "RESULT_SEEN",
-                f"{name}: 에이전트가 고를 수 없습니다. 같은 케이스를 '{FULL.label}'로 이미 풀어 끝낸 실행({run_id})이 있어, 결과를 본 뒤에 "
+                f"{name}: 에이전트가 고를 수 없습니다. 이 케이스의 가장 최근 결과가 '{FULL.label}'로 푼 실행({run_id})이라, 결과를 본 뒤에 "
                 f"합격 기준을 낮추는 일이 됩니다. goal: \"{FULL.key}\"로 두면 이전 목표가 그대로입니다. {ASK_HUMAN}", run_id))
         elif goal not in allowed_goals(s.default, [a.recommend for a in advise(i) if a.recommend]):
             out.append(GoalRefusal(
@@ -139,16 +143,26 @@ def refusals(stages: Sequence[GoalStage], advise: Advise, solved: Solved) -> tup
     return tuple(out)
 
 
+def lowered_flags(stages: Sequence[GoalStage], solved: Solved) -> tuple[str, ...]:
+    """실행 요청에 붙이는 알림: 가장 최근 결과가 '파손까지'인 케이스를 더 낮은 목표로 맞추는 단계마다 `GOAL_LOWERED:<단계>`."""
+    return tuple(f"{GOAL_LOWERED}{s.stage_id}" for s in stages if judges_before_failure(s.goal) and solved(s.test_id, s.case_ids))
+
+
 def solved_past_failure(reader: "RunReader", test_id: str, case_ids: Sequence[str]) -> str:
-    """같은 시험의 케이스를 하나라도 '파손까지'(파손 뒤의 곡선도 견주는 목적함수)로 풀어 결과를 낸, 끝난 실행의 ID(최신 먼저). 없으면 "".
-    저장된 계획을 읽지 못하는 실행은 건너뛴다."""
-    wanted = set(case_ids)
+    """케이스마다 결과가 있는 가장 최근에 끝난 피팅을 보고, 하나라도 '파손까지'(파손 뒤의 곡선도 견주는 목적함수)면 그 실행의 ID, 아니면 "".
+    그 뒤에 사람이 낮은 목표로 다시 푼 케이스는 세지 않는다. 저장된 계획을 읽지 못하는 실행은 건너뛴다."""
+    left = set(case_ids)
     for run_id in reader.finished_runs():
+        if not left:
+            break
+        done: set[str] = set()
         for st in reader.plan(run_id).get("stages") or ():
-            if isinstance(st, Mapping) and st.get("kind") == "fit" and st.get("test_id") == test_id \
-                    and wanted & _case_ids(st) and _past_failure(st) \
+            if isinstance(st, Mapping) and st.get("kind") == "fit" and st.get("test_id") == test_id and (mine := left & _case_ids(st)) \
                     and reader.read_json(f"{run_dir(run_id)}/{st.get('result_dir')}/stage_result.json") is not None:
-                return run_id
+                if _past_failure(st):
+                    return run_id
+                done |= mine
+        left -= done
     return ""
 
 
@@ -162,4 +176,4 @@ def _past_failure(stage: Mapping[str, Any]) -> bool:
 
 
 __all__ = ["GoalStage", "GoalRefusal", "stages_of_rows", "stages_of_plan", "received_keys", "advise_stage", "allowed_goals",
-           "refusals", "solved_past_failure"]
+           "refusals", "lowered_flags", "solved_past_failure"]

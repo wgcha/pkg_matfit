@@ -7,7 +7,10 @@ from types import SimpleNamespace
 import pytest
 
 from ap_pkg_matfit.application import goal_policy as GP
+from ap_pkg_matfit.application.events import MessageCode, RunEvent, RunStatus
 from ap_pkg_matfit.application.plan_builder import StageDraft, StageRow, draft_recipe, plan_optimizers, stage_defaults
+from ap_pkg_matfit.application.ports import RunSummary
+from ap_pkg_matfit.application.run_reader import RunReader
 from ap_pkg_matfit.domain import digest as D
 from ap_pkg_matfit.domain.fit_goals import BEND_GOALS, FULL, SLOPE, STRENGTH, goal_by_key
 from ap_pkg_matfit.domain.goal_advice import GoalAdvice
@@ -104,6 +107,40 @@ def test_solved_past_failure_needs_a_result_and_reads_on() -> None:
     assert GP.solved_past_failure(reader(plans), BEND, ("c1",)) == "r2"
     assert GP.solved_past_failure(reader(plans, ("r2",)), BEND, ("c1",)) == "r1"      # 결과 없이 멈춘 실행은 건너뛴다
     assert GP.solved_past_failure(reader(plans, ("r1", "r2")), BEND, ("c1",)) == ""
+
+
+def test_the_latest_result_of_each_case_decides() -> None:
+    """사람이 낮은 목표로 다시 푼 케이스는 그 목표를 이어 쓴다. 하나라도 최신이 '파손까지'면 막는다."""
+    low = frozen(compare_range="before_failure")
+    assert GP.solved_past_failure(reader({"r2": low, "r1": frozen()}), BEND, ("c1",)) == ""            # 낮춰 푼 것이 최신
+    assert GP.solved_past_failure(reader({"r3": frozen(), "r2": low}), BEND, ("c1",)) == "r3"          # 그 뒤 '파손까지'를 또 풀었다
+    plans = {"r2": low, "r1": frozen(cases=("c1", "c2"))}
+    assert GP.solved_past_failure(reader(plans), BEND, ("c1",)) == ""
+    assert GP.solved_past_failure(reader(plans), BEND, ("c1", "c2")) == "r1"                           # c2의 최신은 '파손까지'
+    assert GP.solved_past_failure(reader(plans, ("r2",)), BEND, ("c1",)) == "r1"                       # 결과가 없으면 최신이 아니다
+    both = {"stages": [*low["stages"], *frozen()["stages"]]}
+    assert GP.solved_past_failure(reader({"r1": both}), BEND, ("c1",)) == "r1"                         # 한 실행에 둘 다면 엄한 쪽
+
+
+def test_lowered_flags_name_each_stage() -> None:
+    stages = [stage("slope", cases=("c1",), sid="a"), stage("slope_strength", cases=("c2",), sid="b"),
+              stage("full", cases=("c1",), sid="c"), stage(None, ("emc.dynamic_e",), ("c1",), IMPACT, "d")]
+    assert GP.lowered_flags(stages, lambda test, cases: "r1" if "c1" in cases else "") == ("GOAL_LOWERED:a",)
+    assert GP.lowered_flags(stages, NOT_SOLVED) == ()
+
+
+def test_finished_runs_are_ordered_by_the_finish() -> None:
+    """함께 돈 실행은 먼저 만든 것이 나중에 끝날 수 있다. 끝난 뒤의 승인 기록은 순서를 바꾸지 않는다."""
+    def ev(code, at, seq):
+        return RunEvent("r", seq, at, None, None, "x", 0, None, code, "")
+    events = {"r1": [ev(MessageCode.RUN_FINISHED, "2026-01-01T09", 1)],
+              "r2": [ev(MessageCode.RUN_FINISHED, "2026-01-01T05", 1), ev(MessageCode.APPROVAL_RECORDED, "2026-01-02T00", 2)],
+              "r3": [ev(MessageCode.RUN_STARTED, "2026-01-01T06", 1)], "r4": [], "r5": [ev(MessageCode.RUN_CANCELLED, "2026-01-01T09", 1)]}
+    status = {"r3": "running", "r5": "cancelled"}
+    runs = [RunSummary(r, RunStatus(status.get(r, "succeeded")), "none", None, 0, None, len(e), None, "2026-01-01T01" if r == "r4" else "2026-01-03")
+            for r, e in events.items()]
+    store = SimpleNamespace(list_runs=lambda: runs, events=lambda r, after, limit: [e for e in events[r] if e.seq > after][:limit])
+    assert RunReader(SimpleNamespace(), store).finished_runs() == ["r5", "r1", "r2", "r4"]
 
 
 def test_received_keys_come_from_the_earlier_stage() -> None:

@@ -58,6 +58,8 @@ DETAIL_JOB = 160
 DETAIL_SHIFT = 200
 DETAIL_GOAL = 300
 DETAIL_NOTE = 200
+FINISH_TAIL = 100                                   # 끝난 이벤트를 찾는 마지막 이벤트 수(그 뒤에는 승인·내보내기 기록뿐이다)
+_FINISHED = (MessageCode.RUN_FINISHED, MessageCode.RUN_CANCELLED)
 _READ_ERRORS = (MatfitError, OSError, ValueError, KeyError, TypeError)       # 덧붙이는 칸: 못 읽으면 그 칸만 빠진다
 _log = logging.getLogger(__name__)
 _ACTIVE = (RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.WAITING_LICENSE, RunStatus.INTERRUPTED,
@@ -294,9 +296,16 @@ class RunReader:
 
     # -------------------------------------------------------------- 목록·상태
 
-    def finished_runs(self) -> Iterator[str]:
-        """끝난 실행의 ID(최신 먼저)."""
-        return (s.run_id for s in reversed(list(self._store.list_runs())) if RunStatus(str(s.status)) in TERMINAL)
+    def finished_runs(self) -> list[str]:
+        """끝난 실행의 ID(나중에 끝난 것부터, 같은 때면 나중에 만든 것부터). 함께 돈 실행은 만든 차례와 끝난 차례가 다를 수 있다."""
+        done = [(self._finished_utc(s), i, s.run_id) for i, s in enumerate(self._store.list_runs())
+                if RunStatus(str(s.status)) in TERMINAL]
+        return [run_id for *_, run_id in sorted(done, reverse=True)]
+
+    def _finished_utc(self, s: RunSummary) -> str:
+        """실행이 끝난 시각. `updated_utc`는 승인·내보내기 때도 바뀌어 끝난 이벤트를 본다(뒤쪽에 없으면 `updated_utc`)."""
+        tail = self._store.events(s.run_id, max(s.last_seq - FINISH_TAIL, 0), FINISH_TAIL)
+        return next((e.time_utc for e in reversed(tail) if e.message_code in _FINISHED), s.updated_utc)
 
     def run_list(self, limit: int = 10) -> list[dict[str, Any]]:
         """실행 목록(최신순, 최대 limit개)."""
@@ -594,8 +603,20 @@ class RunReader:
         return s, plan, _Checkpoints(self, run_id, last), jobs, self._event_facts(self.events(run_id, 0))
 
     def frozen_flags(self, run_id: str) -> dict[str, Any] | None:
-        """제출 때 동결한 `NONDEFAULT_*`(`snapshot/nondefault.json`, §9.7.2). 없거나 못 읽으면 None(예전 실행)."""
-        return read_nondefault(self._files, run_id)
+        """제출 때 동결한 `NONDEFAULT_*`(`snapshot/nondefault.json`, §9.7.2)와, 에이전트가 제출한 실행이면 그때 적은 `GOAL_LOWERED:<단계>`
+        (`agent.json`의 `flags`). 둘 다 없거나 못 읽으면 None(예전 실행)."""
+        frozen = read_nondefault(self._files, run_id)
+        rec = self.read_json(f"{run_dir(run_id)}/agent.json")
+        raw = rec.get("flags") if isinstance(rec, Mapping) else None
+        lowered = [f for f in (raw if isinstance(raw, list) else ()) if isinstance(f, str) and f.startswith(D.GOAL_LOWERED)]
+        if not lowered:
+            return frozen
+        out = {"flags": [], "stages": {}, **(frozen or {})}
+        stages = dict(out["stages"])
+        for f in lowered:
+            sid = f[len(D.GOAL_LOWERED):]
+            stages[sid] = [*stages.get(sid, ()), f]
+        return {**out, "flags": [*out["flags"], *lowered], "stages": stages}
 
     # -------------------------------------------------------------- 식별성 표본(단계 22 K3)
 

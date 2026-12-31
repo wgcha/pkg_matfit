@@ -12,10 +12,14 @@ import yaml
 from ap_pkg_matfit.agent.spec import AgentSession, Mode, ToolContext
 from ap_pkg_matfit.agent.tools.common import size_of
 from ap_pkg_matfit.agent.toolset import build_toolset
+from ap_pkg_matfit.application.plan_builder import StageModel
 from ap_pkg_matfit.application.run_reader import _strength_json
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.domain.bend_strength import SURFACE_NOTE, CaseStrength
 from ap_pkg_matfit.domain.fit_goals import BEND_GOALS, FULL, SLOPE, STRENGTH, goal_by_key
+from ap_pkg_matfit.ui.view_models import dump_recipe
+from tests.fixtures.agent_host import make_host
+from tests.fixtures.agent_project import AgentWorld
 from tests.fixtures.broken_bend import broken_project, set_baseline, write_recipe
 from tests.fixtures.make_project import RECIPE_PATH, ProjectFixture, submit_and_run
 from tests.fixtures.strength_project import strength_project
@@ -130,6 +134,82 @@ def test_lowering_after_seeing_a_full_result_is_for_people(copy) -> None:
     assert _draft(app, {**BEND, "cases": REAR})["ok"]                  # 풀어 본 적 없는 케이스
     (fx.root / AGENT_REL).unlink()
     _refused(_draft(app, {**BEND, "cases": f"{REAR}, {FRONT}"}), "RESULT_SEEN", "slope", fx)        # 하나라도 겹치면
+
+
+def test_the_goal_a_person_lowered_can_be_kept(copy) -> None:
+    """사람이 [기울기로 다시 고르기]로 낮춘 뒤에는 그 목표를 이어 쓴다. 그 뒤 '파손까지'를 또 풀면 다시 사람만 낮춘다."""
+    fx, run = copy
+    app = fx.app()
+    app.run_service.repick_run(run, STAGE, "slope_strength")
+    _refused(_draft(app, BEND), "RESULT_SEEN", "slope", fx)              # 아직 끝나지 않았다
+    app.worker.run_once()
+    for goal in ("slope", "slope_strength", None):
+        env = _draft(app, BEND if goal is None else {**BEND, "goal": goal})
+        assert env["ok"], env["error"]
+        assert not [f for f in env["data"]["flags"] if f.startswith("GOAL_LOWERED")]
+        (fx.root / AGENT_REL).unlink()
+    again = submit_and_run(app, RECIPE_PATH)
+    err = _refused(_draft(app, BEND), "RESULT_SEEN", "slope", fx)
+    assert err["detail"]["run_id"] == again != run
+
+
+# ---------------------------------------------------------------- 실행 요청
+
+@pytest.fixture
+def world(tmp_path, monkeypatch) -> AgentWorld:
+    hf = make_host(tmp_path, monkeypatch)
+    fx = broken_project(tmp_path / "a")
+    return AgentWorld(hf, hf.workspace(hf.host.open_project(fx.root)), fx)
+
+
+def _submit(w: AgentWorld, **extra) -> dict:
+    return w.ok("run_submit", {"expected_manifest_hash": w.hash(), "recipe_path": AGENT_REL, **extra})
+
+
+def _lowered(flags: list[str]) -> list[str]:
+    return [f for f in flags if f.startswith("GOAL_LOWERED")]
+
+
+def test_a_draft_made_before_the_result_is_marked_when_submitted(world) -> None:
+    """초안을 먼저 만들고 '파손까지'의 결과를 본 뒤 제출: 막지 않고 제출 응답·계획 검사·실행 요약에 알린다."""
+    w = world
+    draft = w.ok("plan_draft", {"expected_manifest_hash": w.hash(), "recipe_id": "t1", "stages": [BEND]})
+    assert _lowered(draft["flags"]) == [] == _lowered(w.ok("plan_validate", {"recipe_path": AGENT_REL})["flags"])
+    submit_and_run(w.app, RECIPE_PATH)
+    mark = ["GOAL_LOWERED:s1"]
+    assert _lowered(w.ok("plan_validate", {"recipe_path": AGENT_REL})["flags"]) == mark
+    out = _submit(w)
+    assert _lowered(out["flags"]) == mark
+    run = out["run_id"]
+    assert w.run_once() == run and _lowered(w.agent_json(run)["flags"]) == mark
+    digest = w.ok("result_run_digest", {"run_id": run})
+    assert _lowered(digest["flags"]) == mark == _lowered(digest["stages"][0]["flags"])
+    assert _lowered(w.ok("result_stage_digest", {"run_id": run, "stage_id": "s1"})["flags"]) == mark
+    more = w.ok("run_continue", {"expected_manifest_hash": w.hash(), "run_id": run, "stage_id": "s1", "budget": 6})
+    assert _lowered(more["flags"]) == mark                               # 같은 목표로 이어지는 탐색
+    assert w.run_once() == more["run_id"]
+    assert _lowered(_submit(w)["flags"]) == []                           # 이제 가장 최근 결과가 그 목표다
+
+
+def test_a_plan_saved_by_a_person_can_be_submitted(world) -> None:
+    """거절이 권하는 길: 사람이 4번 탭에서 목표를 낮춰 저장한 계획은 제출할 수 있다. 그대로 저장한 초안과는 가릴 수 없어 알리기만 한다."""
+    w = world
+    submit_and_run(w.app, RECIPE_PATH)
+    args = {"expected_manifest_hash": w.hash(), "recipe_id": "t1", "stages": [BEND]}
+    assert w.err("plan_draft", args)["detail"]["why"] == "RESULT_SEEN"
+    w.ok("plan_draft", {**args, "stages": [{**BEND, "goal": "full"}]})
+    path = w.root / AGENT_REL
+    model = StageModel.from_recipe(yaml.safe_load(path.read_text(encoding="utf-8")))
+    assert dump_recipe(model.to_recipe()).encode("utf-8") == path.read_bytes()        # 그대로 저장: 바이트까지 같다
+    model.rows[0].set_goal("slope")
+    w.app.project_service.save_recipe(AGENT_REL, dump_recipe(model.to_recipe()))
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["created_by"].startswith("agent:")       # 만든 이도 그대로 남는다
+    assert _lowered(_submit(w, mode="model_only")["flags"]) == []                     # 해석하지 않는다
+    w.run_once()
+    out = _submit(w)
+    assert _lowered(out["flags"]) == ["GOAL_LOWERED:s1"] and out["policy"]["verdict"] == "allowed"
+    assert w.run_once() == out["run_id"]
+    assert w.ok("plan_draft", {**args, "expected_manifest_hash": w.hash(), "recipe_id": "t2"})["valid"]       # 이제 이어 쓴다
 
 
 def test_unfinished_or_unreadable_runs_do_not_block(tmp_path: Path, copy) -> None:

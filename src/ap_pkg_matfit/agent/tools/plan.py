@@ -4,7 +4,7 @@
 - `fit_key_options`: 4. 해석 계획 › 최적화 피팅 키 후보(`ProjectService.fit_key_options`) + 키별 `nondefault`(§9.7.2 BOUNDS).
 - `plan_validate`: `RunService.compile_plan`(제출과 같은 컴파일) → Stage 요약·비용 추정(`agent_policy.plan_jobs`·
   `estimate`, 원문 `plan_estimate`를 대신)·정책 미리보기(`agent_policy.evaluate`, 잠금·장부 기록 없음)·플래그
-  (`NONDEFAULT_*` + `STALE_RECIPE:<case>`). 컴파일 실패는 오류가 아니라 `valid: false` + `issues`.
+  (`NONDEFAULT_*` + `STALE_RECIPE:<case>` + 굽힘의 `GOAL_LOWERED:<단계>`). 컴파일 실패는 오류가 아니라 `valid: false` + `issues`.
 - `bounds_set`: 사용자 탐색 범위·절대 한계를 지금 값에 **병합**(clear 먼저, 그다음 덮어쓰기)해 `set_search_bounds`·
   `set_search_limits`(전체 교체 서비스). 쓰기 전에 `check_bounds`로 전부 검사(하나라도 틀리면 아무것도 쓰지 않음).
 - `plan_draft`: `plan_builder.draft_recipe`로 `recipes/agent_<recipe_id>.yaml`을 만든다(게이트·목적함수·발행 칸은 입력에
@@ -137,6 +137,11 @@ def _add_goals(app: Any, rows: Sequence[dict[str, Any]], stages: Sequence[GP.Goa
                          for a in GP.advise_stage(app.goal_advisor, app.project_files, stages, i, package_id)])
 
 
+def goal_flags(app: Any, plan: Any) -> list[str]:
+    """`GOAL_LOWERED:<단계>`(판정은 `goal_policy.lowered_flags`). 사람이 4번 탭에서 정한 목표일 수 있어 막지 않고 알린다."""
+    return list(GP.lowered_flags(GP.stages_of_plan(plan), lambda test, cases: GP.solved_past_failure(app.run_reader, test, cases)))
+
+
 def stale_flags(app: Any, plan: Any) -> list[str]:
     links = getattr(app, "recipe_links", None)
     if links is None:
@@ -203,7 +208,7 @@ def _compile_summary(ctx: ToolContext, app: Any, rel: str, *, profile_id: str | 
     if with_policy:
         data["policy"] = policy_preview(ctx, app, profile, cost, P.stage_evaluations(plan), mode == "model_only")
     report = rs.plan_flags(plan)
-    data["flags"] = sorted({*report.flags, *stale_flags(app, plan)})
+    data["flags"] = sorted({*report.flags, *stale_flags(app, plan), *goal_flags(app, plan)})
     data["flags_error"] = report.error
     return data
 
@@ -572,7 +577,8 @@ PLAN_VALIDATE = ToolSpec(
         "기록이 없으면 null·basis no_history)}, policy{verdict: allowed|needs_approval|denied, reasons}(에이전트 허용 "
         "기준 미리보기 — needs_approval이면 run_submit이 사람 승인을 요청한다), flags(NONDEFAULT_GATE·"
         "NONDEFAULT_OBJECTIVE·NONDEFAULT_END_TIME:<case>·NONDEFAULT_BOUNDS:<key> = 기본값과 다른 설정, STALE_RECIPE:<case>"
-        " = 시험 레시피를 다시 확정해야 함). valid=false는 오류가 아니다: issues를 보고 plan_draft·bounds_set 등으로 고친 뒤 "
+        " = 시험 레시피를 다시 확정해야 함, GOAL_LOWERED:<단계> = '파손까지'로 푼 결과가 나온 케이스를 더 낮은 "
+        "목표로 맞춤). valid=false는 오류가 아니다: issues를 보고 plan_draft·bounds_set 등으로 고친 뒤 "
         "다시 부른다. 합격 기준·목적함수 플래그는 사람이 바꾼 합격 기준이라는 뜻(에이전트가 바꿀 수 없음)."))
 
 
@@ -774,7 +780,7 @@ _STAGE_ITEM = {
                  "description": "굽힘(3점·4점) 단계의 맞출 목표: slope 기울기만(시험이 파손하기 전까지의 탄성계수), slope_strength 기울기와 "
                                 "강도(같은 기준 + 시험의 최대 하중에서 층별 강도 계산, 해석 수 같음), full 파손까지. 생략 = 기본(찾는 변수가 "
                                 "모두 static_e면 slope, 아니면 full). 고를 수 있는 것: 기본 목표, goal_advice의 recommend가 권한 목표, "
-                                "full, 그리고 slope가 되면 slope_strength도. 그 밖과, 같은 케이스를 full로 이미 풀어 끝낸 실행이 있는데 "
+                                "full, 그리고 slope가 되면 slope_strength도. 그 밖과, 케이스의 가장 최근 결과가 full로 푼 것인데 "
                                 "낮추는 것(생략한 기본값 포함)은 POLICY_DENIED HUMAN_ONLY — full로 두거나 request_human_action으로 사람에게 "
                                 "4. 해석 계획 탭의 '맞출 목표'를 부탁한다"},
         "lock_confirmation": {"type": "string", "enum": ["auto", "manual"],

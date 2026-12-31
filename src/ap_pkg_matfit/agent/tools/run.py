@@ -33,7 +33,7 @@ from ap_pkg_matfit.application.nondefault import read_nondefault
 from ap_pkg_matfit.application.result_export import ResultExporter
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.domain.continuation import plain_note
-from ap_pkg_matfit.domain.digest import clip_text, sig4
+from ap_pkg_matfit.domain.digest import GOAL_LOWERED, clip_text, sig4
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO
 
@@ -43,7 +43,7 @@ from ..spec import Tier, ToolContext, ToolSpec
 from .common import (
     HASH_KEY, fit_budget, id_prop, invalid, object_schema, recipe_rel, with_approval,
 )
-from .plan import policy_preview, stale_flags
+from .plan import goal_flags, policy_preview, stale_flags
 
 SINCE = "0.5.0"
 MAX_CASE_IDS = 50
@@ -189,7 +189,7 @@ def _run_submit(ctx: ToolContext, args: Mapping[str, Any]) -> object:
                 hint=HUMAN_HINT, detail=(("reason", "HUMAN_ONLY"), ("path", rel), ("project_root", guard.root_of(app))))
         _warn(ctx, warnings)
         report = rs.plan_flags(plan)
-        flags = sorted({*report.flags, *stale_flags(app, plan)})
+        flags = sorted({*report.flags, *stale_flags(app, plan), *(goal_flags(app, plan) if mode == "recipe" else ())})
         cases = list(dict.fromkeys(c.case_id for st in plan.stages for c in st.cases))
         req = guard.CostRequest("run_submit", args, profile, P.plan_jobs(plan, profile, lsdyna_verify),
                                 P.stage_evaluations(plan), flags=tuple(flags), profile_only=mode == "model_only",
@@ -408,7 +408,8 @@ def _run_continue(ctx: ToolContext, args: Mapping[str, Any]) -> object:
             charge.bind(new_id)
     _warn(ctx, rs.last_warnings)
     frozen = read_nondefault(app.project_files, new_id)
-    flags = list((frozen or {}).get("flags") or [])
+    lowered = [f for f in (guard.read_agent_run(app, run_id) or {}).get("flags") or [] if str(f).startswith(GOAL_LOWERED)]
+    flags = sorted({*((frozen or {}).get("flags") or []), *lowered})      # 이어지는 탐색은 이전 실행의 목표 그대로다
     snap = _read(app, f"runs/{new_id}/snapshot/recipe_resolved.json")
     recipe_path = snap.get("recipe_path") if isinstance(snap, Mapping) else None
     guard.record_agent_run(ctx, app, new_id, tool="run_continue", charge=charge, profile=profile,

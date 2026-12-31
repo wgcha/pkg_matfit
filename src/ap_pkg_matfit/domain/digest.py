@@ -31,7 +31,9 @@ FLAG_NAMES: tuple[str, ...] = (
     "SINGLE_SPEED",           # 테이프 고속 단계: 한 속도의 곡선만으로 맞춘 카드(속도 항 없음, `application/speed_scope.py`)
     # 단계 22 K5 §9.3: Stage 물리 타당성 판정(worker 계획 근거 `<result_dir>/plausibility.json`, 키마다 worst 하나)
     "PLAUSIBILITY_CAUTION", "AT_PHYSICAL_LIMIT", "PLAUSIBILITY_UNPHYSICAL", "PLAUSIBILITY_UNCLASSIFIED",
+    "GOAL_LOWERED",           # 굽힘 단계: 에이전트가 제출한 계획이, '파손까지'로 푼 결과가 나온 케이스를 그보다 낮은 목표로 맞춤(단계마다)
 )
+GOAL_LOWERED = "GOAL_LOWERED:"          # + 단계 ID
 PLAUSIBILITY_FLAG = {"caution": "PLAUSIBILITY_CAUTION", "at_limit": "AT_PHYSICAL_LIMIT",
                      "unphysical": "PLAUSIBILITY_UNPHYSICAL"}
 _GRADE_RANK = {"ok": 0, "unclassified": 1, "caution": 2, "at_limit": 3, "unphysical": 4}

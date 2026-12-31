@@ -101,8 +101,9 @@ def instructions(session: AgentSession, project_folder: str | None, tool_count: 
         "알린다.",
         "굽힘(3점·4점)의 '맞출 목표'(goal): slope 기울기만 · slope_strength 기울기와 강도(기울기를 맞추고 시험의 최대 하중에서 층별 "
         "응력을 계산) · full 파손까지. plan_draft 단계에서 비우면 피팅 변수에 맞는 기본 목표다(변수가 모두 static_e면 slope, 아니면 "
-        "full). goal_advice(code·message·recommend)가 권한 목표와 full은 고를 수 있고, 그 밖에 기준을 낮추는 목표와 이미 '파손까지'로 "
-        "끝낸 케이스를 slope·slope_strength로 다시 맞추는 것은 사람만 한다(HUMAN_ONLY). 끝난 실행의 제안 repick_by_slope(이미 푼 "
+        "full). goal_advice(code·message·recommend)가 권한 목표와 full은 고를 수 있고, 그 밖에 기준을 낮추는 목표와 가장 최근 결과가 "
+        "'파손까지'인 케이스를 slope·slope_strength로 다시 맞추는 것은 사람만 한다(HUMAN_ONLY). 사람이 낮춰 푼 뒤에는 그 목표를 이어 쓸 수 "
+        "있다. 끝난 실행의 제안 repick_by_slope(이미 푼 "
         "후보에서 [기울기로 다시 고르기])·rerun_slope_goal('기울기만'으로 새로 실행)도 사람 전용이니 까닭과 함께 "
         "request_human_action(kind change_acceptance)으로 부탁한다. strength의 층별 응력은 어림값이다: 어느 층이 깨졌는지는 사람이 "
         "고르고, 해석의 파손값(물성)으로 바로 넣지 않는다.",
@@ -150,7 +151,8 @@ def instructions(session: AgentSession, project_folder: str | None, tool_count: 
         "(합격해도 값이 틀렸을 수 있음) · SINGLE_SPEED 한 속도 곡선만으로 맞춘 카드(속도 항 없음, 다른 속도에서는 맞지 않을 수 "
         "있음) · JOB_FAILURES:<코드>=n 해석 실패 n건 · FLAT_KEY_EST "
         "영향이 거의 없어 보이는 변수(추정) · CORRELATED_KEYS_EST 효과가 겹쳐 보이는 변수 쌍(추정) · RANK_INVERSIONS=n "
-        "검증 순위 뒤바뀜 n건 · LOCK_PENDING 결과 확정 대기 · PLAUSIBILITY_CAUTION·AT_PHYSICAL_LIMIT·"
+        "검증 순위 뒤바뀜 n건 · LOCK_PENDING 결과 확정 대기 · GOAL_LOWERED:<단계> '파손까지'로 푼 결과가 나온 뒤 "
+        "더 낮은 목표로 맞춤(사람이 정한 목표인지 확인하고 알린다) · PLAUSIBILITY_CAUTION·AT_PHYSICAL_LIMIT·"
         "PLAUSIBILITY_UNPHYSICAL·PLAUSIBILITY_UNCLASSIFIED 물리 타당성 주의·물리 한계에 닿음·물리적으로 불가능·종류 미지정 "
         "재료 · NONDEFAULT_GATE·OBJECTIVE·END_TIME·BOUNDS 기본과 다른 합격 기준·목적함수·종료 시간·탐색 범위 · "
         "HIGH_SCATTER 반복 시험 산포가 큼.",
