@@ -52,6 +52,15 @@ def test_table(goal, curve, want) -> None:
     assert codes(goal, {"c1": curve}) == want
 
 
+@pytest.mark.parametrize("noise", [0.005, 0.01, 0.03])
+def test_noise_is_not_taken_for_a_failure(noise: float) -> None:
+    """급락이 없는 데이터: 하중이 작은 앞부분에서 잡음으로 절반이 떨어져도 '파손으로 떨어진다'고 하지 않는다."""
+    for seed in range(20):
+        e = np.random.default_rng(seed).normal(0.0, noise * 50, X.size)
+        assert codes(FULL, {"c1": fd(50 * X + e)}) == [(A.NO_FAILURE_IN_DATA, "slope")], seed
+        assert codes(FULL, {"c1": fd(BROKEN + 0.6 * e)}) == [(A.FAILURE_NOT_SEARCHED, "slope")], seed
+
+
 def test_yield_values_or_a_searched_yield_explain_the_bend() -> None:
     assert codes(SLOPE, {"c1": fd(SOFT)}, names=frozenset({"static_e", "sigma_y"})) == []
     assert codes(SLOPE, {"c1": fd(SOFT)}, names=frozenset({"swift_k"})) == []

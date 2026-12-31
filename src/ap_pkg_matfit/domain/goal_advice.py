@@ -7,7 +7,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .curves import CurveSeries, FailureRule, detect_failure
+from .curves import CurveSeries, FailureRule
 from .first_failure import bend_ratio, first_failure
 from .fit_goals import FULL, SLOPE, FitGoal
 from .hardening import HARDENING_KEYS
@@ -55,7 +55,8 @@ def advise_before(kind: "TestKind", goal: FitGoal | None, keys: Sequence[str], m
     out: list[GoalAdvice] = []
     searched = {k.partition(".")[2] for k in keys}
     if goal == FULL:
-        no_drop = [cid for cid, c in curves.items() if not detect_failure(c, FailureRule())[0]]
+        # '파손까지'가 점수를 내는 강하(50 %)가 있는가. 점 하나가 튄 것은 파손으로 보지 않는다(`first_failure`)
+        no_drop = [cid for cid, c in curves.items() if not first_failure(c, FailureRule().drop_fraction).dropped]
         broken = [cid for cid, c in curves.items() if cid not in no_drop and not c.synthetic]
         if broken and searched.isdisjoint(FAILURE_NAMES):
             out.append(GoalAdvice(

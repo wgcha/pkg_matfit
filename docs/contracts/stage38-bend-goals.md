@@ -77,9 +77,11 @@ class GoalAdvice: code: str; message: str; recommend: str | None; others: tuple[
 
 | 코드 | 조건 | 먼저 제안 | 다른 방법 |
 | --- | --- | --- | --- |
-| `FAILURE_NOT_SEARCHED` | 목표 `full`, 실제 데이터(synthetic 아님)에 첫 파손이 있음 | `slope` | 기울기와 강도, 재료 표의 인장 파단변형률을 시험의 파손 변위에 맞추기 |
+| `FAILURE_NOT_SEARCHED` | 목표 `full`, 실제 데이터(synthetic 아님)에 50 % 이상 떨어지는 첫 파손이 있음 | `slope` | 기울기와 강도, 재료 표의 인장 파단변형률을 시험의 파손 변위에 맞추기 |
 | `CURVE_BENDS` | 첫 파손 전 `bend_ratio` < 0.9이고 PKG 재료 어디에도 항복·경화 값이 없고 찾지도 않음 | 없음 | 2번 탭에서 재료 모델을 탄소성으로 바꾸고 항복 응력 추가 |
 | `NO_FAILURE_IN_DATA` | 목표 `full`, 데이터에 파손이 없음(지금의 `NO_FAILURE_DATA_MSG` 조건) | `slope` | 급락까지 잰 데이터 등록 |
+
+데이터에 파손이 있는지는 `first_failure`로 본다(`FAILURE_NOT_SEARCHED`·`NO_FAILURE_IN_DATA`는 '파손까지'가 점수를 내는 50 % 강하, `CURVE_BENDS`는 20 %). 점 하나가 튄 잡음은 파손으로 알리지 않는다.
 
 컴파일 경고(`warn`)로 나가 4번 탭 '검사'와 에이전트의 계획 검사가 함께 보인다. 지금 있는 두 경고(`NO_FAILURE_*`)에도 "파손이 필요 없으면 '맞출 목표'를 '기울기만'으로" 한 마디를 더하고, 같은 뜻의 경고를 두 번 내지 않는다.
 
