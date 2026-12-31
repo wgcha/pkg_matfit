@@ -381,7 +381,7 @@ class MainWindow(QMainWindow):
         self.watch_run(run_id, after_seq)
 
     def _continued(self, run_id: str) -> None:
-        """[추가 탐색…]으로 낸 새 실행: 실행 목록을 다시 읽고 그 실행을 보여 준다."""
+        """[추가 탐색…]·[기울기로 다시 고르기]로 낸 새 실행: 실행 목록을 다시 읽고 그 실행을 보여 준다."""
         self.pages["auto"].refresh_runs()
         self.show_run(run_id)
 

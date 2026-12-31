@@ -4,6 +4,8 @@ monitor=True이면 파이프라인 플로차트, 시험 vs 해석 오버레이, 
 그래프는 실행 폴더 산출물을 표시용으로 읽어 그리며, 이벤트 수신 시 스로틀(400 ms)로 갱신한다.
 `advisor`(단계 22 K3 §7.7, `FitAdvisor.monitor_advice`)가 있으면 고른 Stage의 DOE 표본이 다 찼을 때 변수 판별 한 줄
 (추정)을 보인다. 버튼 없음 — 바꾸려면 4번 탭에서.
+`goal_advice`(단계 38 §5, `GoalAdvisor.after`)가 있으면 끝난 실행의 굽힘 단계에 '맞출 목표' 제안이 있을 때만 메시지 줄 아래에 한 줄과
+[기울기로 다시 고르기]를 보인다. 결과 파일을 모두 읽는 계산이라 배경 작업에서 하고, 그 사이 실행을 바꾸면 늦게 온 결과를 버린다.
 """
 from __future__ import annotations
 
@@ -17,12 +19,15 @@ from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, Q
                                QSplitter, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.events import RunEvent
+from ap_pkg_matfit.application.goal_advisor import REPICK, RunAdvice
+from ap_pkg_matfit.application.plan_builder import goals_of
 from ap_pkg_matfit.application.ports import RunSummary
 from ap_pkg_matfit.application.run_service import RunService
 from ap_pkg_matfit.domain.knowledge.identify import min_samples
 from ap_pkg_matfit.domain.knowledge.plausibility import GUARD_GRADES, key_message
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui._tasks import start_task
 from ap_pkg_matfit.ui.view_models import common_job_failure, describe_error, format_event, format_summary, is_terminal
 from ap_pkg_matfit.ui.widgets import (Collapsible, ConvergenceChart, FlowChart, OverlayChart, ParamCard,
                                       demo_banner)
@@ -38,6 +43,8 @@ _REFRESH_CODES = ("JOB_FINISHED", "JOB_FAILED", "JOB_REUSED", "CHECKPOINT_COMMIT
 
 # [추가 탐색…]을 켤 끝난 실행 상태(stage17 B)
 _CONTINUABLE = ("succeeded", "completed_with_warnings", "gate_blocked")
+# 다시 고르기·새 실행 말고 남는 방법(제안 글 끝에 붙인다)
+OTHER_WAY = "파손까지 맞추려면 재료 표의 인장 파단변형률을 해석이 시험의 파손 변위에서 깨지게 고친 뒤 새로 실행하세요"
 IDENT_TAIL = "바꾸려면 4. 해석 계획 › 최적화"
 
 
@@ -74,15 +81,20 @@ def ident_text(adv: Any) -> str:
 
 class RunPanel(QWidget):
     finished = Signal(str, str)        # run_id, status
-    continued = Signal(str)            # [추가 탐색…]으로 새 실행을 냈다(새 run_id)
+    continued = Signal(str)            # [추가 탐색…]·[기울기로 다시 고르기]로 새 실행을 냈다(새 run_id)
 
     def __init__(self, run_service: RunService, parent: QWidget | None = None, *, root: Path | None = None,
-                 monitor: bool = False, advisor: Callable[[str, str], Any] | None = None) -> None:
-        """advisor = (실행, Stage) → FitAdvice | None(DOE 표본이 다 찼을 때만, `FitAdvisor.monitor_advice`)."""
+                 monitor: bool = False, advisor: Callable[[str, str], Any] | None = None,
+                 goal_advice: Callable[[str, str], RunAdvice | None] | None = None) -> None:
+        """advisor = (실행, Stage) → FitAdvice | None(DOE 표본이 다 찼을 때만, `FitAdvisor.monitor_advice`).
+        goal_advice = (실행, Stage) → RunAdvice | None(끝난 실행만, `GoalAdvisor.after`, 배경 작업에서 부른다)."""
         super().__init__(parent)
         self._svc = run_service
         self._advisor = advisor
         self._ident_sig: tuple | None = None
+        self._goal_advice = goal_advice
+        self._goal_asked: str | None = None               # 제안을 물은 실행(실행마다 한 번)
+        self._goals: dict[str, RunAdvice] = {}            # 보고 있는 실행의 단계 → 제안
         self._root = Path(root) if root is not None else None
         self.run_id: str | None = None
         self._finished_sent = False
@@ -113,6 +125,20 @@ class RunPanel(QWidget):
         self.message_label = QLabel("")
         self.message_label.setWordWrap(True)
         theme.muted(self.message_label)
+        # '맞출 목표' 제안(단계 38): 제안이 있는 끝난 실행에서만 보인다
+        self.repick_label = QLabel("")
+        self.repick_label.setWordWrap(True)
+        theme.set_tone(self.repick_label, "warning")
+        self.repick_btn = QPushButton("기울기로 다시 고르기")
+        self.repick_btn.setToolTip("이미 푼 후보에서 기울기가 시험과 가장 잘 맞는 것을 다시 고릅니다. 이 단계의 해석은 다시 하지 않습니다. 누르면 "
+                                   "지금 값과 새 값을 먼저 보여 줍니다.")
+        self.repick_row = QWidget()
+        advice_row = QHBoxLayout(self.repick_row)
+        advice_row.setContentsMargins(0, 0, 0, 0)
+        advice_row.setSpacing(10)
+        advice_row.addWidget(self.repick_label, 1)
+        advice_row.addWidget(self.repick_btn)
+        self.repick_row.setVisible(False)
         # 탐색 범위 이동 기록(adaptive_lhs@3, stage15): 단계별 최근 3개를 한 줄로. 전체는 이벤트 로그.
         self.search_label = QLabel("")
         self.search_label.setWordWrap(True)
@@ -149,6 +175,7 @@ class RunPanel(QWidget):
         if not monitor:
             lay.addWidget(self.demo_banner)
         lay.addWidget(self.message_label)
+        lay.addWidget(self.repick_row)
         lay.addWidget(self.search_label)
         lay.addWidget(self.ident_label)
 
@@ -209,6 +236,7 @@ class RunPanel(QWidget):
         self.cancel_btn.clicked.connect(self.cancel)
         self.resume_btn.clicked.connect(self.resume)
         self.more_btn.clicked.connect(self.continue_search)
+        self.repick_btn.clicked.connect(self.repick)
         self._sync_buttons(None)
 
     # ---- 상태
@@ -217,6 +245,9 @@ class RunPanel(QWidget):
         self._finished_sent = False
         self._job_events = []
         self._ended = ""
+        self._goal_asked = None
+        self._goals = {}
+        self._show_goal()
         self.log.clear()
         self.message_label.setText("")
         theme.set_tone(self.message_label, "")
@@ -295,8 +326,11 @@ class RunPanel(QWidget):
                 self._show_cause()
         if str(ev.message_code) == "SEARCH_SHIFTED":
             self._search_notes.setdefault(ev.stage_id or "", []).append(ev.detail)
+            cont = (self._plan or {}).get("continuation") or {}
+            picked = cont.get("stage_id") if cont.get("repick") else None       # 다시 고른 단계는 탐색하지 않는다: 글이 '다시 고르기'로 시작한다
             self.search_label.setText("\n".join(
-                f"탐색 범위 · {sid or '-'}: " + " → ".join(ns[-3:]) for sid, ns in self._search_notes.items()))
+                ("" if sid == picked else "탐색 범위 · ") + f"{sid or '-'}: " + " → ".join(ns[-3:])
+                for sid, ns in self._search_notes.items()))
             self.search_label.setVisible(True)
         if not self.monitor:
             return
@@ -327,6 +361,7 @@ class RunPanel(QWidget):
         if is_terminal(st):
             self._ended = st
             self._show_cause()
+            self._ask_goal()
             if s.planned_count is None:
                 self.progress.setRange(0, 1)
                 self.progress.setValue(1)
@@ -342,6 +377,42 @@ class RunPanel(QWidget):
         if text:
             self.message_label.setText(f"⚠ {text} — 실행이 멈춘 실제 원인입니다.")
             theme.set_tone(self.message_label, "danger")
+
+    # ---- '맞출 목표' 제안(끝난 실행, 계약 stage38-bend-goals §5·§8)
+    def _ask_goal(self) -> None:
+        """끝난 실행의 굽힘 단계마다 제안을 배경 작업으로 묻는다(실행마다 한 번)."""
+        run, ask = self.run_id, self._goal_advice
+        if ask is None or run is None or run == self._goal_asked or self._ended not in _CONTINUABLE:
+            return
+        self._goal_asked = run
+        stages = [str(s.get("stage_id")) for s in (self._plan or {}).get("stages", [])
+                  if s.get("kind") == "fit" and goals_of(str(s.get("test_id")))]
+        if stages:
+            start_task(lambda: (run, {sid: a for sid in stages if (a := ask(run, sid)) is not None}), self, self._goal_loaded,
+                       self._goal_failed)
+
+    def _goal_loaded(self, result: object) -> None:
+        run, goals = result  # type: ignore[misc]
+        if run != self.run_id:           # 계산하는 동안 다른 실행을 골랐다
+            return
+        self._goals = goals
+        self._show_goal()
+
+    def _goal_failed(self, _exc: object) -> None:
+        """보조 표시: 결과 파일을 읽지 못하면 제안 없이 둔다."""
+
+    def _goal_now(self) -> RunAdvice | None:
+        """보일 제안: 고른 단계의 것, 없으면 앞 단계부터 첫 제안."""
+        return self._goals.get(self.stage_combo.currentText()) or next(iter(self._goals.values()), None)
+
+    def _show_goal(self) -> None:
+        a = self._goal_now() if self._goals else None
+        self.repick_row.setVisible(a is not None)
+        if a is None:
+            return
+        fits = [s for s in (self._plan or {}).get("stages", []) if s.get("kind") == "fit"]
+        self.repick_label.setText((f"{a.stage_id}: " if len(fits) > 1 else "") + f"{a.message}. {OTHER_WAY}")
+        self.repick_btn.setVisible(a.code == REPICK)
 
     # ---- 그래픽
     def _stage_chosen(self, _idx: int) -> None:
@@ -392,10 +463,12 @@ class RunPanel(QWidget):
     def _redraw(self) -> None:
         if not self.monitor:
             return
+        self._show_goal()
         stage = self._stage()
         sid = str((stage or {}).get("stage_id", ""))
         case = self.overlay.case()
         best = rd.best_of(self._cands)
+        shown = next((c for c in self._cands if c.candidate_id == self.selected), best)
         live = self._live
         obs = self._obs_cache.get(sid, {}).get(case)
         curves, aligned, solved = {}, {}, {}
@@ -411,9 +484,9 @@ class RunPanel(QWidget):
         focus = self.selected if self.selected in aligned else bid
         self.overlay.draw(obs, curves, bid, self.selected, running=running, scored=(stage or {}).get("kind") != "validate",
                           note=rd.alignment_note(focus, aligned.get(focus) if focus else None),
+                          until=rd.compare_until(shown, case),
                           filtered=rd.filtered_for_display(rd.judging_stage(self._plan, stage, case), obs, solved))
         self.convergence.draw(self._cands if (stage or {}).get("kind") != "validate" else [], bid, self.selected)
-        shown = next((c for c in self._cands if c.candidate_id == self.selected), best)
         rows = self._graded(sid, rd.param_rows(stage, shown, self._cands, box=live.box, pending=live.pending))
         self.params.set_rows(rows, shown.candidate_id if shown else (running[0] if running else None))
         self.params.set_progress(live.used, live.budget if (stage or {}).get("kind") == "fit" else 0, running,
@@ -459,15 +532,31 @@ class RunPanel(QWidget):
             return None
         from ap_pkg_matfit.ui.pages.continue_dialog import ContinueDialog
 
-        dlg = ContinueDialog(self._svc, self.run_id, self)
-        if not dlg.exec() or dlg.run_id is None:
+        return self._open_new_run(ContinueDialog(self._svc, self.run_id, self))
+
+    def repick(self) -> str | None:
+        """[기울기로 다시 고르기]: 확인 창에서 지금 값과 새 값을 보고 [실행]하면 새 실행을 낸다(새 run_id, 취소면 None)."""
+        a = self._goal_now()
+        if self.run_id is None or a is None or a.code != REPICK:
+            return None
+        from ap_pkg_matfit.ui.pages.repick_dialog import RepickDialog
+
+        search = (rd.plan_stage(self._plan, a.stage_id) or {}).get("search") or {}
+        units = dict(zip(search.get("keys") or (), search.get("units") or ()))
+        return self._open_new_run(RepickDialog(self._svc, self.run_id, a.stage_id, a.goal, units, self))
+
+    def _open_new_run(self, dlg: Any) -> str | None:
+        """대화상자를 열고, 낸 실행(`dlg.run_id`)이 있으면 실행기를 켜고 그 실행을 보여 주게 알린다."""
+        ok, run_id = dlg.exec(), dlg.run_id
+        dlg.deleteLater()
+        if not ok or run_id is None:
             return None
         try:
             self._svc.ensure_worker()
         except Exception as e:  # noqa: BLE001
             self.message_label.setText(describe_error(e))
-        self.continued.emit(dlg.run_id)
-        return dlg.run_id
+        self.continued.emit(run_id)
+        return run_id
 
     def resume(self) -> None:
         if self.run_id is None:

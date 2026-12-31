@@ -34,7 +34,8 @@ class AutoPage(QWidget):
         theme.muted(self.message)
         advisor = advisor_for(app)          # 변수 판별 한 줄
         self.panel = RunPanel(app.run_service, root=app.project_root, monitor=True,
-                              advisor=advisor.monitor_advice if advisor is not None else None)
+                              advisor=advisor.monitor_advice if advisor is not None else None,
+                              goal_advice=getattr(getattr(app, "goal_advisor", None), "after", None))
         left, ll = theme.card("실행 목록", "최신순. 고르면 오른쪽에 그 실행의 진행·결과를 보여 줍니다.", spacing=6)
         ll.addWidget(self.run_table, 1)
         ll.addWidget(self.message)
