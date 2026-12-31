@@ -4,7 +4,7 @@
 - 행 = 패키지의 재료 키(층 표 또는 가져온 패키지 연결 재료), 모델 = 층 표의 재료 모델.
 - 프로젝트 기준값이 있으면 그 값을, 없으면 기본값(재료 키 이름으로 고른 일반 물성)을 채워 보여 준다.
   기본값 칸은 기울임·흐린 글씨이고, [PKG 저장] 때 기준값으로 저장된다.
-- 재료 모델에 안 쓰는 칸은 잠근다(탄성: σy 이후, 탄소성: 침식 키). 필수 칸이 비면 저장하지 않는다.
+- 재료 모델에 안 쓰는 칸은 잠근다(탄성: σy 이후, 취성: 항복·파단변형률, 탄소성: 침식 키). 필수 칸이 비면 저장하지 않는다.
 - 아래 탐색 범위 표: 탐색할 수 있는 계수(고정 물성 제외)마다 초기값·하한·상한. 초기값을 고치면 범위가 바로 따라
   바뀐다(자동: ×0.5~×2, Swift 몫 α ±0.3, 모델 한계로 자름). 하한·상한을 고치면 "사용자 지정"으로 고정되고,
   두 칸을 비우면 자동으로 돌아간다. [PKG 저장] 때 사용자 지정 범위만 저장된다(stage14).
@@ -46,10 +46,11 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QStandardItemMode
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton,
                                QSplitter, QStyledItemDelegate, QStyleOptionViewItem, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ap_pkg_matfit.domain.cohesive import COH_REQUIRED, COHESIVE, uses_param
+from ap_pkg_matfit.domain.cohesive import COH_REQUIRED, COHESIVE
 from ap_pkg_matfit.domain.hardening import RATE_KEYS, law_from_params
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
 from ap_pkg_matfit.domain.knowledge.plausibility import ROOM_TEMPERATURE_KO, Grade
+from ap_pkg_matfit.domain.material_modes import BRITTLE, FAILURE_PARAMS, MODE_KO, STRENGTH, mode_uses
 from ap_pkg_matfit.domain.materials import ParameterSpec
 from ap_pkg_matfit.domain.search_bounds import (SOURCE_KO, KeyBounds, Limit, auto_rule_text, check_bounds,
                                                 key_bounds, model_lower)
@@ -87,7 +88,7 @@ COLUMNS: tuple[tuple[str, str, float], ...] = (
 )
 COLUMN_OF = {p: 2 + k for k, (p, _h, _s) in enumerate(COLUMNS)}          # 파라미터 → 표의 열 번호
 PARAMS = tuple(p for p in COLUMN_OF if p not in SHEAR.rates)              # 전단의 속도 열은 따로다: 전단 시편에서만 보인다(`_show_extra`)
-EROSION = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
+EROSION = FAILURE_PARAMS
 HARDENING = ("swift_k", "swift_e0", "swift_n", "hs_sat", "hs_m", "hs_p", "hs_weight", "curve_eps_max")
 RATE = RATE_KEYS                     # 속도 항 C·p 열(경화식·동적 계수 묶음)
 COHESIVE_COLUMNS = tuple(p for p in PARAMS if p.startswith("coh_"))
@@ -133,8 +134,7 @@ VIEWS: Mapping[str, _View] = {
         "시편 재료가 없습니다.", (Qt.Vertical, (150, 250)),          # 테이프 시편과 같은 틀
         True, 150),
 }
-MODE_NAMES = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+파단(요소 삭제)",
-              COHESIVE: "점착 요소(cohesive)"}
+MODE_NAMES = {**MODE_KO, COHESIVE: "점착 요소(cohesive)"}
 TAPE_CARD_TIP = "테이프 재료에는 재료카드를 쓸 수 없습니다. 값을 직접 넣으세요."
 # 재료카드 열: 논리 위치는 맨 끝(물성 열 번호 2 + k 그대로), 화면에서는 재료 키 다음으로 옮긴다
 C_CARD = 2 + len(COLUMNS)
@@ -151,22 +151,31 @@ RAW_BG = "#F5F3FF"
 
 # 일반 물성 기본값(교과서 수준 대표값, 사용자가 확인·수정하는 출발점). 재료 키 앞부분으로 고른다.
 _DEFAULTS: tuple[tuple[str, Mapping[str, float]], ...] = (
-    ("die", {"rho": 2.33e-9, "nu": 0.28, "static_e": 1.3e5, "sigma_y": 1000.0, "etan": 1000.0,
+    ("die", {"rho": 2.33e-9, "nu": 0.28, "static_e": 1.3e5, "sigma_y": 1000.0, "etan": 1000.0, "tens_stress": 400.0,
              "tens_strain": 0.01}),
-    ("si", {"rho": 2.33e-9, "nu": 0.28, "static_e": 1.3e5, "sigma_y": 1000.0, "etan": 1000.0,
+    ("si", {"rho": 2.33e-9, "nu": 0.28, "static_e": 1.3e5, "sigma_y": 1000.0, "etan": 1000.0, "tens_stress": 400.0,
             "tens_strain": 0.01}),
-    ("emc", {"rho": 2.0e-9, "nu": 0.3, "static_e": 2.0e4, "sigma_y": 100.0, "etan": 500.0, "tens_strain": 0.03}),
-    ("mold", {"rho": 2.0e-9, "nu": 0.3, "static_e": 2.0e4, "sigma_y": 100.0, "etan": 500.0, "tens_strain": 0.03}),
-    ("sub", {"rho": 1.9e-9, "nu": 0.3, "static_e": 2.5e4, "sigma_y": 200.0, "etan": 1000.0, "tens_strain": 0.03}),
-    ("pcb", {"rho": 1.9e-9, "nu": 0.3, "static_e": 2.5e4, "sigma_y": 200.0, "etan": 1000.0, "tens_strain": 0.03}),
-    ("solder", {"rho": 7.4e-9, "nu": 0.35, "static_e": 4.0e4, "sigma_y": 30.0, "etan": 500.0, "tens_strain": 0.2}),
-    ("sn", {"rho": 7.4e-9, "nu": 0.35, "static_e": 4.0e4, "sigma_y": 30.0, "etan": 500.0, "tens_strain": 0.2}),
-    ("cu", {"rho": 8.9e-9, "nu": 0.34, "static_e": 1.17e5, "sigma_y": 200.0, "etan": 1000.0, "tens_strain": 0.3}),
-    ("af", {"rho": 1.2e-9, "nu": 0.35, "static_e": 3.0e3, "sigma_y": 30.0, "etan": 100.0, "tens_strain": 0.05}),
-    ("underfill", {"rho": 1.7e-9, "nu": 0.3, "static_e": 8.0e3, "sigma_y": 60.0, "etan": 300.0,
+    ("emc", {"rho": 2.0e-9, "nu": 0.3, "static_e": 2.0e4, "sigma_y": 100.0, "etan": 500.0, "tens_stress": 130.0,
+             "tens_strain": 0.03}),
+    ("mold", {"rho": 2.0e-9, "nu": 0.3, "static_e": 2.0e4, "sigma_y": 100.0, "etan": 500.0, "tens_stress": 130.0,
+              "tens_strain": 0.03}),
+    ("sub", {"rho": 1.9e-9, "nu": 0.3, "static_e": 2.5e4, "sigma_y": 200.0, "etan": 1000.0, "tens_stress": 480.0,
+             "tens_strain": 0.03}),
+    ("pcb", {"rho": 1.9e-9, "nu": 0.3, "static_e": 2.5e4, "sigma_y": 200.0, "etan": 1000.0, "tens_stress": 480.0,
+             "tens_strain": 0.03}),
+    ("solder", {"rho": 7.4e-9, "nu": 0.35, "static_e": 4.0e4, "sigma_y": 30.0, "etan": 500.0, "tens_stress": 40.0,
+                "tens_strain": 0.2}),
+    ("sn", {"rho": 7.4e-9, "nu": 0.35, "static_e": 4.0e4, "sigma_y": 30.0, "etan": 500.0, "tens_stress": 40.0,
+            "tens_strain": 0.2}),
+    ("cu", {"rho": 8.9e-9, "nu": 0.34, "static_e": 1.17e5, "sigma_y": 200.0, "etan": 1000.0, "tens_stress": 220.0,
+            "tens_strain": 0.3}),
+    ("af", {"rho": 1.2e-9, "nu": 0.35, "static_e": 3.0e3, "sigma_y": 30.0, "etan": 100.0, "tens_stress": 40.0,
+            "tens_strain": 0.05}),
+    ("underfill", {"rho": 1.7e-9, "nu": 0.3, "static_e": 8.0e3, "sigma_y": 60.0, "etan": 300.0, "tens_stress": 70.0,
                    "tens_strain": 0.03}),
 )
-_FALLBACK = {"rho": 2.0e-9, "nu": 0.3, "static_e": 1.0e4, "sigma_y": 100.0, "etan": 100.0, "tens_strain": 0.05}
+_FALLBACK = {"rho": 2.0e-9, "nu": 0.3, "static_e": 1.0e4, "sigma_y": 100.0, "etan": 100.0, "tens_stress": 100.0,
+             "tens_strain": 0.05}
 
 
 class _FamilyDelegate(QStyledItemDelegate):
@@ -244,19 +253,13 @@ def default_props(material: str) -> Mapping[str, float]:
 
 def applicable(mode: str, param: str) -> bool:
     """이 재료 모델이 쓰는 칸인가."""
-    if not uses_param(mode, param):
-        return False
-    if mode == "elastic":
-        return param in ("rho", "nu", "static_e", "dynamic_e")
-    if mode == "plastic":
-        return param not in EROSION
-    return True
+    return mode_uses(mode, param)
 
 
 def required(mode: str, param: str, swift_only: bool = False) -> bool:
-    """필수 칸. Swift만 쓰면 초기 항복이 K·ε0^n이라 σy는 필수가 아니다(비워야 한다)."""
-    return param in ("rho", "nu", "static_e") or (mode in ("plastic", "plastic_erosion") and param == "sigma_y"
-                                                   and not swift_only)
+    """필수 칸. Swift만 쓰면 초기 항복이 K·ε0^n이라 σy는 필수가 아니다(비워야 한다). 취성은 강도(인장 파단응력)가 필수다."""
+    return (param in ("rho", "nu", "static_e") or (mode == BRITTLE and param == STRENGTH)
+            or (mode in ("plastic", "plastic_erosion") and param == "sigma_y" and not swift_only))
 
 
 def _shown_default(mode: str, param: str) -> bool:

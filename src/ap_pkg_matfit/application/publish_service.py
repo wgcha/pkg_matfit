@@ -17,6 +17,7 @@ from ap_pkg_matfit.domain.geometry import build_geometry, tape_material_of
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade
 from ap_pkg_matfit.domain.materials import LockedMaterialSet
+from ap_pkg_matfit.domain.material_modes import mode_uses
 from ap_pkg_matfit.domain.objectives import (
     Evaluation, GateDecision, ObjectiveSpec, RankSummary, align_simulated, evaluate,
 )
@@ -150,8 +151,9 @@ def _unchecked(plan: RunPlan, st: StagePlan) -> tuple[str, ...]:
         return ()
     found = {k for s in plan.stages if s.search is not None for k in s.search.keys}
     materials = {la.material for la in plan.package.layers} - {c.material for c in plan.raw_cards}
-    return tuple(sorted(k for k, v in plan.baseline.values if v and k not in found and k.partition(".")[0] in materials
-                        and k.partition(".")[2] in EROSION_PARAMS))
+    modes = dict(plan.material_modes)
+    return tuple(sorted(k for k, v in plan.baseline.values if v and k not in found and (mat := k.partition(".")[0]) in materials
+                        and (n := k.partition(".")[2]) in EROSION_PARAMS and mode_uses(modes.get(mat, "auto"), n)))
 
 
 def _before_failure(spec: ObjectiveSpec | None) -> bool:

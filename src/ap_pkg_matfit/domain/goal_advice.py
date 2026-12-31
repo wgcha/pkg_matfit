@@ -11,6 +11,7 @@ from .curves import CurveSeries, FailureRule
 from .first_failure import bend_ratio, first_failure
 from .fit_goals import FULL, SLOPE, FitGoal
 from .hardening import HARDENING_KEYS
+from .material_modes import FAILURE_PARAMS, mode_uses
 
 if TYPE_CHECKING:
     from .test_kinds import TestKind
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
 FAILURE_NOT_SEARCHED, CURVE_BENDS, NO_FAILURE_IN_DATA = "FAILURE_NOT_SEARCHED", "CURVE_BENDS", "NO_FAILURE_IN_DATA"
 BEND_LIMIT = 0.9                 # 첫 파손 전 `bend_ratio`가 이보다 작으면 탄성만으로는 그 휨을 만들 수 없다
 YIELD_NAMES = ("sigma_y", *HARDENING_KEYS)                                    # 항복·경화
-FAILURE_NAMES = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")      # 파손(침식)
+FAILURE_NAMES = FAILURE_PARAMS                                                # 파손(침식)
 SLOPE_HINT = "파손이 필요 없으면 '맞출 목표'를 '기울기만'으로 바꾸세요"
 
 
@@ -33,11 +34,10 @@ class GoalAdvice:
 
 def used_material_names(materials: Iterable[str], modes: Mapping[str, str], keys: Iterable[str]) -> frozenset[str]:
     """`materials`에서 해석에 실제로 쓰이는 값의 이름. `keys` = 값이 있거나 찾는 `<재료>.<이름>`. 탄성 모델은 항복·파손 값을,
-    탄소성 모델은 파손 값을 쓰지 않는다."""
+    탄소성 모델은 파손 값을, 취성 모델은 항복·파단변형률을 쓰지 않는다(`mode_uses`)."""
     wanted = set(materials)
-    unused = {"elastic": {*YIELD_NAMES, *FAILURE_NAMES}, "plastic": set(FAILURE_NAMES)}
     pairs = (k.partition(".") for k in keys)
-    return frozenset(n for m, _, n in pairs if m in wanted and n not in unused.get(modes.get(m, "auto"), ()))
+    return frozenset(n for m, _, n in pairs if m in wanted and mode_uses(modes.get(m, "auto"), n))
 
 
 def _names(cases: Sequence[str]) -> str:
@@ -64,7 +64,9 @@ def advise_before(kind: "TestKind", goal: FitGoal | None, keys: Sequence[str], m
                 f"케이스 {_names(broken)}의 시험 하중이 파손으로 떨어지는데 이 단계는 파손값을 찾지 않습니다 — 해석이 깨지는 시점이 시험과 "
                 "다르면 기울기가 오르는 하중과 떨어진 하중 사이로 치우칩니다. '맞출 목표'를 '기울기만'으로 바꾸세요", SLOPE.key,
                 ("강도도 필요하면 '기울기와 강도'",
-                 "파손까지 맞추려면 재료 표의 인장 파단변형률을 해석이 시험의 파손 변위에서 깨지게 맞추기")))
+                 "파손까지 맞추려면 재료 표의 인장 파단변형률을 해석이 시험의 파손 변위에서 깨지게 맞추기",
+                 "소성 없이 깨지는 재료면 2. 모델 > 시편 설계에서 모델을 탄성+파단(취성)으로 바꾸고 인장 파단응력(tens_stress)을 "
+                 "탄성계수와 함께 찾기")))
         if no_drop:
             out.append(GoalAdvice(
                 NO_FAILURE_IN_DATA,
