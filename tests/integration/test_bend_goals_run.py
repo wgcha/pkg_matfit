@@ -20,7 +20,9 @@ from ap_pkg_matfit.domain.hashing import to_jsonable
 from tests.fixtures.broken_bend import (
     MODEL_BREAK_MM, broken_project, register_broken, set_baseline, write_recipe,
 )
-from tests.fixtures.make_project import RECIPE_PATH, TRUE_PARAMS, ProjectFixture, submissions, submit_and_run
+from tests.fixtures.make_project import (
+    RECIPE_PATH, TRUE_PARAMS, ProjectFixture, submissions, submit_and_run, write_config_profile,
+)
 
 STAGE = "static_fit"
 
@@ -280,6 +282,48 @@ def test_slope_goal_passes_from_the_start(tmp_path: Path, goal: str) -> None:
     assert at < sim[-1][0] <= at * FAILURE_MARGIN * 1.02 and sim[-1][1] == max(y for _, y in sim)
     lock = result(fx, rid, "locked_material.json")                               # 확정값에는 찾은 값만 들어간다
     assert [k for k, _ in lock["values"]["values"]] == ["emc.static_e"]
+
+
+def test_gpu_run_only_checks_the_picked_values_with_lsdyna(tmp_path: Path) -> None:
+    """GPU로 푼 실행도 후보는 다시 풀지 않는다. 고른 값을 LS-DYNA로 확인하는 해석만 새로 든다(미리보기가 알린다)."""
+    fx = broken_project(tmp_path)
+    base = json.loads((Path(pipeline.__file__).parents[1] / "resources/profiles/execution/mock_test.json").read_text("utf-8"))
+    write_config_profile(fx.root, "execution", "mock_gpu", {**base, "solver_mode": "gpu", "verify_profile": "mock_test"})
+    app = fx.app()
+    parent = app.run_service.submit(RunRequest("recipe", RECIPE_PATH, profile_id="mock_gpu"))
+    assert app.worker.run_once() == parent
+    assert app.run_service.preview_repick(parent, STAGE).lsdyna_check is True
+    child = repick(app, parent)
+    best = result(fx, child)["best_candidate_id"]
+    assert [j.split(".", 1)[1] for j in submissions(fx.root, child)] == [f"{STAGE}.{best}_lsdyna.bend_a_front"]
+
+
+def test_picked_run_can_be_published(tmp_path: Path) -> None:
+    fx = broken_project(tmp_path, "full")
+    app = fx.app()
+    child = repick(app, submit_and_run(app, RECIPE_PATH))
+    app.publish_service.publish(child)
+    html = next((fx.root / "runs" / child / "publish").glob("*.html")).read_text(encoding="utf-8")
+    assert result(fx, child)["best_candidate_id"] in html
+
+
+def test_digest_judges_only_the_compared_part(tmp_path: Path) -> None:
+    """해석을 시험의 파손 변위까지만 푼다: 요약이 '곡선이 짧다'거나 '파손 뒤가 다르다'고 하지 않는다."""
+    fx = broken_project(tmp_path)
+    app = fx.app()
+    full = submit_and_run(app, RECIPE_PATH)
+    before = app.run_reader.stage_digest(full, STAGE)
+    assert "POST_PEAK_MISMATCH:bend_a_front" in before["flags"] and "compare_until" not in before["cases"][0]
+    picked = repick(app, full)
+    write_recipe(fx, "slope")
+    solved_anew = submit_and_run(app, RECIPE_PATH)
+    for rid in (picked, solved_anew):
+        d = app.run_reader.stage_digest(rid, STAGE)
+        assert not any(f.startswith(("CURVE_TRUNCATED", "POST_PEAK_MISMATCH", "FAILURE_MISMATCH")) for f in d["flags"])
+        assert d["cases"][0]["compare_until"] == pytest.approx(0.6 * MODEL_BREAK_MM, rel=0.02)
+        assert d["cases"][0]["segments"]["pre_peak_nrmse"] < 0.1
+        curve = app.run_reader.case_digest(rid, STAGE, "bend_a_front", 16)
+        assert "CURVE_TRUNCATED:bend_a_front" not in curve["flags"]
 
 
 @pytest.mark.parametrize("residual,full_scores", [(None, False), (0.7, False)])

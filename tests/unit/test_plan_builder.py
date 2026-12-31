@@ -69,14 +69,15 @@ def test_same_rows_give_same_recipe_through_ui_and_plan_builder(kw):
 
 def test_gui_new_row_rule_matches_draft_rule():
     """GUI [Stage 추가](`StagePage.add_stage`)는 `_defaults(test)`·`cases_for(test)`·`suggested_evaluations`로 행을 만든다
-    — 같은 시험이면 `draft_recipe` 행과 같은 dict."""
+    — 같은 시험이면 `draft_recipe` 행과 같은 dict. 변수를 고르면 목표가 따라간다(`StageRow.set_keys`)."""
     stage_page = pytest.importorskip("ap_pkg_matfit.ui.pages.stage_page")
     for test in ("bending.3point@1", "impact.compact@1", "impact.chit@1"):
         assert stage_page._defaults(test) == PB.stage_defaults(test)
     obj, gate = stage_page._defaults("bending.3point@1")
     gui = PB.StageRow(stage_id="s1", test="bending.3point@1", cases=("bend_a_front", "bend_a_rear"),
-                      material_keys=("die.static_e",), max_evaluations=PB.suggested_evaluations(1),
-                      optimizer=PB.ADAPTIVE_OPTIMIZER, objective=obj, gate_profile=gate)
+                      max_evaluations=PB.suggested_evaluations(1), optimizer=PB.ADAPTIVE_OPTIMIZER, objective=obj,
+                      gate_profile=gate)
+    gui.set_keys(("die.static_e",))
     recipe, issues = _draft(drafts=[PB.StageDraft("s1", "bending.3point@1", (), ("die.static_e",))])
     assert issues == []
     assert recipe["stages"] == [gui.to_dict()]

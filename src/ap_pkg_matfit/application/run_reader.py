@@ -11,7 +11,7 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
@@ -60,6 +60,14 @@ class _Curve:
     x_kind: str
     x_unit: str
     y_unit: str
+
+
+def _until(curve: _Curve | None, x_max: object) -> _Curve | None:
+    """`x_max`까지의 곡선. 값이 없거나 남는 점이 2개보다 적으면 그대로."""
+    if curve is None or not isinstance(x_max, (int, float)):
+        return curve
+    keep = curve.x <= float(x_max) + 1e-9 * abs(float(x_max))
+    return curve if int(keep.sum()) < 2 else replace(curve, x=curve.x[keep], y=curve.y[keep])
 
 
 @dataclass(frozen=True, eq=False)
@@ -395,12 +403,14 @@ class RunReader:
         metrics = [m for m in ev.get("metrics") or [] if isinstance(m, Mapping)]
         hz = float((sd.stage.get("objective") or {}).get("lowpass_hz") or 0.0)
         obs, sim = self._curves(run_id, sd, jobs, case_id)
-        seg = D.segments(obs.x, obs.y, sim[0], sim[1], thr) if obs is not None and sim is not None else None
+        until = ev.get("compare_until")
+        judged = _until(obs, until)             # 파손 전까지만 견준 단계는 거기까지의 시험 곡선으로 잰다(해석도 거기까지만 푼다)
+        seg = D.segments(judged.x, judged.y, sim[0], sim[1], thr) if judged is not None and sim is not None else None
         flags = D.case_flags(case_id, failure_match=ev.get("failure_match"),
                              verdicts=[str(m.get("verdict")) for m in metrics],
                              time_shift_s=ev.get("time_shift_s"), time_axis=obs is not None and obs.x_kind == "time",
                              notes=ev.get("notes") or (),
-                             obs_x=None if obs is None else obs.x, sim_x=None if sim is None else sim[0], seg=seg,
+                             obs_x=None if judged is None else judged.x, sim_x=None if sim is None else sim[0], seg=seg,
                              thr=thr)
         row = {"case": case_id, "r2": D.sig4(ev.get("r2")), "loss": D.sig4(ev.get("loss")),
                "failure_match": ev.get("failure_match") if isinstance(ev.get("failure_match"), bool) else None,
@@ -409,7 +419,8 @@ class RunReader:
                             "err_pct": D.sig4(m.get("rel_error_pct")), "verdict": str(m.get("verdict")),
                             **({"label": name} if (name := filtered_name(str(m.get("name")), hz)) else {})}
                            for m in metrics],
-               "segments": None if seg is None else seg.as_json()}
+               "segments": None if seg is None else seg.as_json(),
+               **({"compare_until": D.sig4(until)} if isinstance(until, (int, float)) else {})}
         return row, flags, obs, sim
 
     def _stage_digest(self, run_id: str, summary: RunSummary, plan: Mapping[str, Any], stage: Mapping[str, Any],
