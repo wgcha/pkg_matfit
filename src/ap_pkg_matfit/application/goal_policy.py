@@ -2,7 +2,7 @@
 
 합격 기준은 사람만 낮춘다. 에이전트가 고를 수 있는 것은 찾는 변수의 기본 목표, 실행 전 제안(`GoalAdvisor.before`)이 권한 목표, 더 엄한
 목표('파손까지')이고, '기울기만'을 고를 수 있으면 합격 기준이 같은 '기울기와 강도'도 고를 수 있다. 케이스의 가장 최근 결과가 '파손까지'로 푼
-것이면 기본 목표라도 낮추지 않는다(결과를 보고 기준을 바꾸지 않게). 사람이 다시 고르기나 4번 탭에서 낮춰 푼 뒤에는 그 목표를 이어 쓴다.
+것이면 기본 목표라도 낮추지 않는다(결과를 보고 기준을 바꾸지 않게). 사람이 화면에서 낮춰 푼 뒤에는 그 목표를 이어 쓴다.
 
 실행 요청은 막지 않고 `GOAL_LOWERED:<단계>`로 알린다(`lowered_flags`). 에이전트 초안을 4번 탭에서 그대로 저장하면 바이트까지 같고 만든 이도
 남아(`StageModel.to_recipe`), 그 목표를 사람이 정했는지 계획 파일이나 감사 기록으로 가릴 수 없다. 판정만 하고 아무것도 쓰지 않는다."""
@@ -150,15 +150,17 @@ def lowered_flags(stages: Sequence[GoalStage], solved: Solved) -> tuple[str, ...
 
 def solved_past_failure(reader: "RunReader", test_id: str, case_ids: Sequence[str]) -> str:
     """케이스마다 결과가 있는 가장 최근에 끝난 피팅을 보고, 하나라도 '파손까지'(파손 뒤의 곡선도 견주는 목적함수)면 그 실행의 ID, 아니면 "".
-    그 뒤에 사람이 낮은 목표로 다시 푼 케이스는 세지 않는다. 저장된 계획을 읽지 못하는 실행은 건너뛴다."""
+    그 뒤에 사람이 낮은 목표로 다시 푼 케이스는 세지 않는다. 저장된 계획을 읽지 못하는 실행과, 에이전트가 `GOAL_LOWERED`를 달고 제출한
+    단계(스스로 다음 허용의 근거가 되지 않게)는 건너뛴다."""
     left = set(case_ids)
     for run_id in reader.finished_runs():
         if not left:
             break
         done: set[str] = set()
+        lowered = reader.lowered_stages(run_id)
         for st in reader.plan(run_id).get("stages") or ():
             if isinstance(st, Mapping) and st.get("kind") == "fit" and st.get("test_id") == test_id and (mine := left & _case_ids(st)) \
-                    and reader.read_json(f"{run_dir(run_id)}/{st.get('result_dir')}/stage_result.json") is not None:
+                    and st.get("stage_id") not in lowered and reader.read_json(f"{run_dir(run_id)}/{st.get('result_dir')}/stage_result.json") is not None:
                 if _past_failure(st):
                     return run_id
                 done |= mine

@@ -175,7 +175,7 @@ def test_a_draft_made_before_the_result_is_marked_when_submitted(world) -> None:
     w = world
     draft = w.ok("plan_draft", {"expected_manifest_hash": w.hash(), "recipe_id": "t1", "stages": [BEND]})
     assert _lowered(draft["flags"]) == [] == _lowered(w.ok("plan_validate", {"recipe_path": AGENT_REL})["flags"])
-    submit_and_run(w.app, RECIPE_PATH)
+    full = submit_and_run(w.app, RECIPE_PATH)
     mark = ["GOAL_LOWERED:s1"]
     assert _lowered(w.ok("plan_validate", {"recipe_path": AGENT_REL})["flags"]) == mark
     out = _submit(w)
@@ -188,7 +188,14 @@ def test_a_draft_made_before_the_result_is_marked_when_submitted(world) -> None:
     more = w.ok("run_continue", {"expected_manifest_hash": w.hash(), "run_id": run, "stage_id": "s1", "budget": 6})
     assert _lowered(more["flags"]) == mark                               # 같은 목표로 이어지는 탐색
     assert w.run_once() == more["run_id"]
-    assert _lowered(_submit(w)["flags"]) == []                           # 이제 가장 최근 결과가 그 목표다
+    again = {"expected_manifest_hash": w.hash(), "recipe_id": "t2", "stages": [BEND]}
+    assert w.err("plan_draft", again)["detail"]["run_id"] == full         # 에이전트가 낮춘 실행은 다음 허용의 근거가 아니다
+    assert _lowered(_submit(w)["flags"]) == mark
+    w.run_once()
+    w.app.run_service.repick_run(full, STAGE, "slope")                   # 사람이 화면에서 낮추면 그 목표를 이어 쓴다
+    w.run_once()
+    assert w.ok("plan_draft", {**again, "expected_manifest_hash": w.hash()})["valid"]
+    assert _lowered(w.ok("plan_validate", {"recipe_path": AGENT_REL})["flags"]) == []
 
 
 def test_a_plan_saved_by_a_person_can_be_submitted(world) -> None:
@@ -209,7 +216,7 @@ def test_a_plan_saved_by_a_person_can_be_submitted(world) -> None:
     out = _submit(w)
     assert _lowered(out["flags"]) == ["GOAL_LOWERED:s1"] and out["policy"]["verdict"] == "allowed"
     assert w.run_once() == out["run_id"]
-    assert w.ok("plan_draft", {**args, "expected_manifest_hash": w.hash(), "recipe_id": "t2"})["valid"]       # 이제 이어 쓴다
+    assert _lowered(w.ok("result_run_digest", {"run_id": out["run_id"]})["flags"]) == ["GOAL_LOWERED:s1"]
 
 
 def test_unfinished_or_unreadable_runs_do_not_block(tmp_path: Path, copy) -> None:
