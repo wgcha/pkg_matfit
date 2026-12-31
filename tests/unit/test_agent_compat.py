@@ -293,7 +293,6 @@ def test_bend_goals_added_only_an_optional_field_in_0_17_0():
 def test_brittle_added_only_an_enum_value_in_0_18_0():
     """0.17.0 → 0.18.0(단계 39 §6): `package_patch` 층 재료 모델에 `brittle`(취성)만 더했다."""
     new = _current()
-    assert TOOLSET_VERSION == "0.18.0" and _old()["toolset_version"] == "0.18.0"
     assert not [n for n, t in new["tools"].items() if t["since"] == "0.18.0"]
     old = copy.deepcopy(new)
     new["toolset_version"], old["toolset_version"] = "0.18.0", "0.17.0"
@@ -301,3 +300,16 @@ def test_brittle_added_only_an_enum_value_in_0_18_0():
     layer["material_model"]["enum"].remove("brittle")
     assert compat_issues(old, new) == [] and version_issues(old, new) == []
     assert version_issues(old, {**new, "toolset_version": "0.17.0"})         # 값을 더했는데 그대로면 실패
+
+
+def test_remove_toe_added_only_an_optional_field_in_0_19_0():
+    """0.18.0 → 0.19.0: `data_import`의 선택 칸 `remove_toe`(처음 휜 구간 보정, 안 주면 예전처럼 보정하지 않음)만 더했다."""
+    new = _current()
+    assert TOOLSET_VERSION == "0.19.0" and _old()["toolset_version"] == "0.19.0"
+    assert not [n for n, t in new["tools"].items() if t["since"] == "0.19.0"]
+    old = copy.deepcopy(new)
+    new["toolset_version"], old["toolset_version"] = "0.19.0", "0.18.0"
+    schema = old["tools"]["data_import"]["input_schema"]
+    assert schema["properties"].pop("remove_toe")["default"] is False and "remove_toe" not in schema["required"]
+    assert compat_issues(old, new) == [] and version_issues(old, new) == []
+    assert version_issues(old, {**new, "toolset_version": "0.18.0"})         # 칸을 더했는데 그대로면 실패

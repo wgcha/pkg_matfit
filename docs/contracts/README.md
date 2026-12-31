@@ -52,6 +52,7 @@
 | 39 | [stage39-brittle-material.md](stage39-brittle-material.md) | 취성 재료 모델 '탄성+파단(취성)'(`brittle`): 소성 없이 인장 파단응력에서 요소 삭제, 모드가 쓰는 파라미터 규칙 한곳, 굽힘 단계에서 강도 찾기 |
 | 40 | [stage40-specimen-library.md](stage40-specimen-library.md) | 시편 라이브러리(전역): PKG(가져온 .k 포함)·테이프·압축 시편의 형상과 재료 이름·초기값을 버전으로 저장, 기본 시편 8개, 불러오기(재료 이름이 겹칠 때 규칙)·등록(갱신)·새 버전 바꾸기. 저장소·창 틀은 단계 25와 공용 |
 | — | [pkg-mesh-size.md](pkg-mesh-size.md) | 패키지 메쉬 크기 조절: 굽힘 시험 레시피의 크기 칸(바꾼 값만 저장), 확정 해시·실행까지 잇는 길, 요소 수 어림과 경고 |
+| — | [toe-compensation.md](toe-compensation.md) | 굽힘 시험 곡선의 처음 휜 구간(toe) 보정: 곡선마다 곧은 구간을 찾아 0점을 옮기는 계산, 등록·표시·저장 규칙 |
 | — | [bend-deck-elements.md](bend-deck-elements.md) | 굽힘 LS-DYNA 덱의 요소(ELFORM -1 기본, 1점 적분 + 아워글래스 제어 선택)·one-way 접촉과 옵션 카드 A·B·C·하중 속도 점검 |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
 

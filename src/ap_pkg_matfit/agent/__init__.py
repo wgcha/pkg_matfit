@@ -9,7 +9,7 @@ plugins·ui·bootstrap을 import하지 않는다(App은 진입점이 조립해 �
 """
 from __future__ import annotations
 
-TOOLSET_VERSION = "0.18.0"    # semver: 도구·선택 필드·enum 추가 = 마이너(A3 §10 하위 호환; 0.4.0 = §10.4, 0.5.0 = A2 §9,
+TOOLSET_VERSION = "0.19.0"    # semver: 도구·선택 필드·enum 추가 = 마이너(A3 §10 하위 호환; 0.4.0 = §10.4, 0.5.0 = A2 §9,
 #                               0.6.0 = 단계 22 K5 재료 지식 도구 4개, 0.7.0 = 단계 25 시험 레시피 라이브러리 도구 2개,
 #                               0.8.0 = 단계 27 T2-1 package_patch의 선택 필드 `tape`,
 #                               0.9.0 = 단계 27 T2-2 시험 레시피 값·하중 케이스 도구 3개,
@@ -22,4 +22,5 @@ TOOLSET_VERSION = "0.18.0"    # semver: 도구·선택 필드·enum 추가 = 마
 #                               0.15.0 = 단계 34 오버몰드: package_get blocks[]의 칸 `overmold`,
 #                               0.16.0 = scatter_make_cases의 선택 칸 `sigma`(±kσ 대표 케이스)와 결과 칸 `notes`,
 #                               0.17.0 = 단계 38 굽힘 맞출 목표: plan_draft 단계의 선택 칸 `goal`, 응답 칸 goal·goal_advice·strength,
-#                               0.18.0 = 단계 39 취성 재료: package_patch 층 재료 모델의 새 값 brittle)
+#                               0.18.0 = 단계 39 취성 재료: package_patch 층 재료 모델의 새 값 brittle,
+#                               0.19.0 = 굽힘 데이터의 처음 휜 구간: data_import의 선택 칸 `remove_toe`, data_preview_table의 결과 칸 `toe`)

@@ -19,13 +19,15 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QSplitter,
                                QStyleOptionViewItem, QTableWidgetItem, QTabWidget, QWidget)
 
-from ap_pkg_matfit.application.curve_table import TableMapping
+from ap_pkg_matfit.application.curve_table import TableMapping, without_toe
 from ap_pkg_matfit.application.example_loads import ExampleInfo, answer_guide, answer_text, filled_text
 from ap_pkg_matfit.application.matnexus_curves import write_tables
+from ap_pkg_matfit.domain.curves import CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import COMPRESSION_TESTS, TAPE_TESTS, is_specimen
 from ap_pkg_matfit.domain.record_axis import MIN_POINTS, AxisRows
 from ap_pkg_matfit.domain.test_kinds import TAPE_SHEAR, TEST_KINDS
+from ap_pkg_matfit.domain.toe import Toe
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui.pages.combo_tabs import package_makeup
@@ -71,9 +73,11 @@ def _shows_failure(test_id: str) -> bool:
 
 def draw_trim_preview(fig, x: np.ndarray | None, y: np.ndarray | None, end: int, recommended: int,
                       failure_index: int | None, x_kind: str = "displacement", title: str = "",
-                      registered=(), axis: AxisRows | None = None) -> None:  # noqa: ANN001 - Sequence[CurveSeries]
+                      registered=(), axis: AxisRows | None = None,  # noqa: ANN001 - Sequence[CurveSeries]
+                      without: CurveSeries | None = None, shift: float = 0.0) -> None:
     """새 파일(미등록) 미리보기: 쓸 점(`axis`, end까지) 색 파선, 버린 구간 회색 점선, 추천 끝점·파손점. 중간이나 앞에서 뺀 행이 있으면
-    회색 점선은 기록 전체를 그린다.
+    회색 점선은 기록 전체를 그린다. `without` = 처음 휜 구간을 없앤 곡선(0점을 `shift`만큼 옮김): 색 파선이 이 곡선이 되고 회색 점선은
+    기록 전체를 원래 자리에 그린다.
     케이스에 이미 등록된 곡선이 있으면 회색 실선으로 아래에 깐다(미리보기 선은 정확히 2개)."""
     fig.clear()
     ax = fig.add_subplot(111)
@@ -91,14 +95,16 @@ def draw_trim_preview(fig, x: np.ndarray | None, y: np.ndarray | None, end: int,
         keep = axis.rows <= end
         used_x, used_y = axis.x[keep], axis.y[keep]
         whole = bool(axis.other_runs or axis.back)
+    if without is not None:
+        used_x, used_y, whole = without.x, without.y, True
     ax.plot(used_x, used_y, "--", color=VALID_COLOR, linewidth=1.9, zorder=3, label=f"미리보기(미등록) 0..{end}")
     cut = 0 if whole else end
     ax.plot(x[cut:], y[cut:], ":", color=CUT_COLOR, linewidth=1.3, zorder=2,
             label="원본 기록" if whole else f"버린 구간 {end}..{n - 1}")
     r = max(0, min(int(recommended), n - 1))
-    ax.scatter([x[r]], [y[r]], s=46, marker="D", color="#F59E0B", zorder=5, label=f"추천 끝점 {r}")
+    ax.scatter([x[r] - shift], [y[r]], s=46, marker="D", color="#F59E0B", zorder=5, label=f"추천 끝점 {r}")
     if failure_index is not None and 0 <= failure_index < n:
-        ax.scatter([x[failure_index]], [y[failure_index]], s=70, marker="x", color="#DC2626", linewidths=2,
+        ax.scatter([x[failure_index] - shift], [y[failure_index]], s=70, marker="x", color="#DC2626", linewidths=2,
                    zorder=6, label=f"파손(피크) {failure_index}")
     theme.style_axes(ax, grid_axis="both")
     unit = "mm" if x_kind == "displacement" else "s"
@@ -299,6 +305,14 @@ class TestDataPage(QWidget):
         self.end_spin.setToolTip("추천 끝점이 기본입니다. 칸에서 바꾸거나 그래프를 클릭해 끝점을 옮길 수 있습니다.")
         self.trim_label = QLabel("")
         self.trim_label.setWordWrap(True)
+        self.toe_box = QCheckBox("처음 휜 구간 보정")     # 굽힘 데이터를 미리볼 때만 보인다(TestKind.toe)
+        self.toe_box.setToolTip("시편이 자리 잡는 동안 하중이 휘어 오르는 앞부분을 곡선마다 찾아 없앱니다. 곧게 오르는 구간의 직선을 하중 0까지 "
+                                "늘려 만나는 변위를 새 0점으로 삼습니다. 해석 곡선은 처음부터 곧은데 시험만 휠 때 켜세요. "
+                                "원본 파일은 그대로 보관합니다.")
+        self.toe_label = QLabel("")
+        self.toe_label.setWordWrap(True)
+        theme.muted(self.toe_label)
+        self._toe: Toe | None = None                  # 미리보는 파일에서 찾은 휜 구간(볼 시험이 아니면 None)
         self.import_btn = QPushButton("데이터 등록")
         self.import_btn.setToolTip("끝점(기본 = 추천 끝점, 바꿨으면 그 값)까지 잘라 선택 케이스에 등록합니다.")
         theme.set_role("primary", self.import_btn)
@@ -362,6 +376,12 @@ class TestDataPage(QWidget):
         end_row.addWidget(self.replace_btn)
         end_row.addWidget(self.import_btn)
         dl.addLayout(end_row)
+        toe_row = QHBoxLayout()
+        toe_row.setSpacing(8)
+        toe_row.addWidget(self.toe_box)
+        toe_row.addWidget(self.toe_label, 1)
+        dl.addLayout(toe_row)
+        self._show_toe(None)
         dl.addWidget(self.view_badge, 0, Qt.AlignLeft)
         dl.addWidget(self.canvas, 1)
         dl.addWidget(self.message)
@@ -388,6 +408,7 @@ class TestDataPage(QWidget):
         self.import_btn.clicked.connect(lambda: self.import_selected())
         self.replace_btn.clicked.connect(self.replace_selected)
         self.end_spin.valueChanged.connect(lambda _v: self._redraw())
+        self.toe_box.toggled.connect(lambda _b: self._redraw())
         self.canvas.mpl_connect("button_press_event", self._canvas_clicked)
         for w in (self.x_col, self.y_col, self.x_unit, self.y_unit):
             w.activated.connect(lambda _i: self._mapping_changed())
@@ -722,15 +743,16 @@ class TestDataPage(QWidget):
         self._show_files_label()
 
     def _show_files_label(self) -> None:
-        """충격 기록은 안내 글과 등록 결과가 길다: 낮은 창에서 그래프가 눌리지 않게 빈 줄은 접는다."""
-        self.files_label.setVisible(bool(self.files_label.text()) or not self._impact_case())
+        """충격 기록은 안내 글과 등록 결과가 길고, 굽힘은 휜 구간 보정 줄이 더 있다: 낮은 창에서 그래프가 눌리지 않게 빈 줄은 접는다."""
+        self.files_label.setVisible(bool(self.files_label.text()) or not (self._impact_case() or self._toe_case()))
 
     def _canvas_clicked(self, event) -> None:  # noqa: ANN001 - matplotlib MouseEvent
         """그래프 클릭 → 가장 가까운 점(유효 범위 안)으로 끝점을 옮긴다."""
         pv = self.preview
         if pv is None or pv.trim is None or pv.axis is None or event.inaxes is None or event.xdata is None or not self.end_spin.isEnabled():
             return
-        self.set_end(int(pv.axis.rows[np.argmin(np.abs(pv.axis.x - float(event.xdata)))]))
+        at = float(event.xdata) + (self._toe.zero if self._toe_cut() else 0.0)     # 보정한 곡선은 0점을 옮겨 그렸다
+        self.set_end(int(pv.axis.rows[np.argmin(np.abs(pv.axis.x - at))]))
 
     def set_end(self, index: int) -> None:
         """끝점 변경(그래프 클릭·시험용 공개 진입점). 범위 밖이면 가장 가까운 끝으로."""
@@ -739,6 +761,12 @@ class TestDataPage(QWidget):
     def _impact_case(self) -> bool:
         case = self._cases.get(self.case_id() or "")
         return case is not None and _impact_record(case.test_id)
+
+    def _toe_case(self) -> bool:
+        """고른 케이스가 처음 휜 구간을 보정할 수 있는 시험(굽힘)인가."""
+        case = self._cases.get(self.case_id() or "")
+        kind = TEST_KINDS.get(case.test_id) if case is not None else None
+        return kind is not None and kind.toe
 
     def _failure_shown(self) -> bool:
         """고른 케이스의 시험이 파손을 보이는가(`_shows_failure`)."""
@@ -832,8 +860,43 @@ class TestDataPage(QWidget):
             return
         self.load_preview(self.mapping())
 
+    def _toe_text(self, cid: str, before: str) -> str:
+        """등록된 곡선에서 처음 휜 구간을 없앤 폭. 없애지 않았으면 빈 글."""
+        mm = self._app.project_service.toe_shifts(cid)
+        if not mm:
+            return ""
+        lo, hi = f"{min(mm):.3g}", f"{max(mm):.3g}"
+        return f"{before}처음 휜 구간 보정 {lo if lo == hi else f'{lo}~{hi}'} mm" + (f"(곡선 {len(mm)}개)" if len(mm) > 1 else "")
+
+    def _toe_cut(self) -> bool:
+        """지금 미리보기가 처음 휜 구간을 없앤 곡선인가."""
+        return self._toe is not None and self._toe.status == "found" and self.toe_box.isChecked()
+
+    def _show_toe(self, toe: Toe | None) -> None:
+        """휜 구간 보정 줄: 굽힘 데이터의 미리보기가 아니면(None) 감춘다."""
+        self._toe = toe
+        self.toe_box.setVisible(toe is not None)
+        self.toe_label.setVisible(toe is not None)
+        if toe is None:
+            return
+        many, on = len(self._sources) > 1, self.toe_box.isChecked()
+        if toe.status == "none":
+            text = "처음부터 곧게 올라 보정할 것이 없습니다"
+        elif toe.status == "unclear":
+            text = "곧게 오르는 구간이 뚜렷하지 않아 보정하지 않습니다(끝점과 잡음 확인)"
+        elif on:
+            text = f"{toe.line_from:.3g} mm까지 휨 · 0점을 {toe.zero:.3g} mm 옮김(회색 점선 = 원본)"
+        else:
+            text = f"{toe.line_from:.3g} mm까지 휨 · 켜면 0점을 {toe.zero:.3g} mm 옮김"
+        self.toe_label.setText(("첫 파일: " if many else "") + text + (" · 등록할 때 파일마다 따로 찾음" if many and on else ""))
+
     def _redraw(self) -> None:
         cid = self.case_id() or ""
+        toe = without = None
+        pv = self.preview if self.view_mode == "preview" else None
+        if self._toe_case() and pv is not None and pv.trim is not None and pv.mapping.x_kind == "displacement":
+            toe, without = without_toe(pv.axis, self.end_spin.value())
+        self._show_toe(toe)
         self.message.setToolTip("")
         if self.view_mode != "preview":
             curves = self._registered if self.view_mode == "registered" else ()
@@ -847,14 +910,13 @@ class TestDataPage(QWidget):
                     self.message.setToolTip(answer_text(self._example, case.test_id))
                 else:
                     self._set_view_badge(f"등록됨 · {cid} · 곡선 {len(curves)}개 · 시험 데이터 {ds}", "success")
-                    self.message.setText("이 케이스에 등록된 데이터입니다. 새 파일을 고르면 미리보기(미등록)로 바뀝니다.")
+                    self.message.setText(f"이 케이스에 등록된 데이터입니다{self._toe_text(cid, ', ')}. 새 파일을 고르면 미리보기(미등록)로 바뀝니다.")
                 theme.set_tone(self.message, "")
             else:
                 self._set_view_badge(f"미등록 · {cid}" if cid else "", "neutral")
             draw_registered(self.figure, curves, f"{cid} · 등록된 데이터" if curves else "")
             self.canvas.draw_idle()
             return
-        pv = self.preview
         name = Path(self.path_edit.text()).name
         reg = f" · 등록됨 {len(self._registered)}개 위에 겹침" if self._registered else ""
         self._set_view_badge(f"미리보기 · 미등록 · {name} → {cid}{reg}", "warning")
@@ -868,7 +930,8 @@ class TestDataPage(QWidget):
             shown = self._failure_shown()
             fail = tr.failure_index if end >= tr.recommended_end_index and shown else None
             draw_trim_preview(self.figure, pv.x, pv.y, end, tr.recommended_end_index, fail, kind,
-                              f"미리보기(미등록) · {name} → {cid}", self._registered, pv.axis)
+                              f"미리보기(미등록) · {name} → {cid}", self._registered, pv.axis,
+                              *((without, toe.zero) if self._toe_cut() else ()))
             obs = {True: "관측됨", False: "없음", None: "판정 불가"}[tr.failure_observed]
             used = int(np.count_nonzero(pv.axis.rows <= end))
             self.trim_label.setToolTip("" if used == end + 1 and not pv.axis.tied else
@@ -914,10 +977,10 @@ class TestDataPage(QWidget):
         try:
             if many:
                 obs = self._app.project_service.import_table([Path(p) for p in self._sources], mp, cid,
-                                                             append=append)
+                                                             append=append, toe=self.toe_box.isChecked())
             else:
                 obs = self._app.project_service.import_table([Path(src)], mp, cid, [self.end_spin.value()],
-                                                             append=append)
+                                                             append=append, toe=self.toe_box.isChecked())
             end_t = dict(self._app.project_service.load().case(cid).load).get("end_time")
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))
@@ -932,6 +995,7 @@ class TestDataPage(QWidget):
                "등록(예제 데이터는 뺌)" if example else "등록")
         failed = f" · 파손 관측 {'예' if obs.failure_observed else '아니오'}" if self._failure_shown() else ""
         self.message.setText(f"{how} 완료: {cid} ← 시험 데이터 {obs.dataset_id[:16]} · {ends}{failed}"
+                             + self._toe_text(cid, " · ")
                              + ("" if gap or end_t is None else f" · 해석 종료 시간 {end_t:.4g} s")
                              + (" · [산포 분석] 탭에서 대표 커브를 만들 수 있습니다." if many else "")
                              + "".join(f"\n⚠ {n}" for n in notes))
