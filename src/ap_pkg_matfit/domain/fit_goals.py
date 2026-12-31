@@ -29,7 +29,7 @@ STRENGTH = FitGoal(
     "기울기를 맞추고, 시험의 최대 하중에서 층마다의 응력(강도)을 계산해 결과에 적습니다. 해석 횟수는 '기울기만'과 같습니다")
 FULL = FitGoal(
     "full", "파손까지", "bending_stiffness_v1", "bending_qualification_v1",
-    "기울기·최대 하중·파손 변위와 곡선 전체를 맞춥니다. 재료 표의 파손값이 시험의 파손 시점과 맞을 때 쓰세요")
+    "기울기·최대 하중·파손 변위와 곡선 전체를 맞춥니다. 재료 표의 파손값이 시험의 파손 시점과 맞거나 파손값도 함께 찾을 때 쓰세요")
 BEND_GOALS: tuple[FitGoal, ...] = (SLOPE, STRENGTH, FULL)
 
 

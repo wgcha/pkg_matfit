@@ -2,7 +2,8 @@
 
 Stage 1 탄소성(`*MAT_024`, `sigma_y`·경화식 계수 없으면 탄성 `*MAT_001`), Stage 2 `*MAT_ADD_EROSION` 인장·압축 분리.
 경화는 이선형(`sigma_y`, `etan`) 또는 경화식 계수(Swift·Hockett-Sherby·가중 조합, `domain.hardening`) 중 하나.
-층별 재료 모드(`resolve(values, modes)`)로 재료마다 elastic/plastic/plastic_erosion을 강제할 수 있다.
+층별 재료 모드(`resolve(values, modes)`)로 재료마다 elastic/brittle/plastic/plastic_erosion을 강제할 수 있다.
+모드 brittle(취성, `domain.material_modes`)은 소성 없이 `tens_stress`(강도)에서 깨진다: `*MAT_001` + `*MAT_ADD_EROSION` SIGP1.
 모드 cohesive(점착 테이프, `domain.cohesive`)는 `coh_*` 파라미터로 `*MAT_240` 필드를 만든다.
 선택 키 `cs_c`·`cs_p`(Cowper–Symonds 속도 항, 계약 stage29 §17)는 짝으로만 받고, 충격(dynamic)으로 푼 `*MAT_024` 재료에만
 필드 c·p로 싣는다(값이 없으면 필드도 없어 카드 C·P는 0.0 그대로).
@@ -18,6 +19,7 @@ from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED, COHESIVE
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hardening import RATE_FIELDS, RATE_KEYS, RATE_PAIR_MSG, law_fields, law_from_params
+from ap_pkg_matfit.domain.material_modes import BRITTLE, BRITTLE_NEEDS, STRENGTH, mode_uses
 from ap_pkg_matfit.domain.materials import MaterialProps, MaterialState, ParameterSet, ParameterSpec
 
 _KEY_RE = re.compile(r"^([a-z0-9_]+)\.([a-z0-9_]+)$")
@@ -99,7 +101,7 @@ _BY_NAME = {s.name: s for s in _SPECS}
 # 침식 필드: 파라미터 → (해석 필드, 부호)
 _EROSION = (("tens_stress", "sigp1", 1.0), ("tens_strain", "mxeps", 1.0),
             ("comp_pressure", "mxpres", 1.0), ("comp_strain", "mneps", -1.0))
-_MODES = ("auto", "elastic", "plastic", "plastic_erosion", "card", COHESIVE)
+_MODES = ("auto", "elastic", BRITTLE, "plastic", "plastic_erosion", "card", COHESIVE)
 _CARD = "card"     # 원본 재료카드(단계 18): 파라미터 요구 없음, 결과 materials에서 뺀다(덱에는 카드 그대로)
 
 
@@ -141,7 +143,8 @@ class PlasticErosion:
                 rate: str = "dynamic") -> MaterialState:
         """modes: 재료 키 → 모드(`geometry.material_modes`). 빠진 재료·"auto"는 지금 규칙(`sigma_y` 유무).
         rate: "static"(굽힘 등 준정적 시험)이면 탄성계수 e = static_e, "dynamic"(충격)이면 dynamic_e(없으면 static_e).
-        elastic: `ro, pr, e`만(→ `*MAT_001`). plastic: `sigma_y` 필수, 침식 필드 제거(→ `*MAT_024`).
+        elastic: `ro, pr, e`만(→ `*MAT_001`). brittle: `ro, pr, e`에 `tens_stress`(필수)·`comp_pressure`만 더한다(→ `*MAT_001` +
+        `*MAT_ADD_EROSION`), 항복·경화·파단변형률은 값이 있어도 쓰지 않는다. plastic: `sigma_y` 필수, 침식 필드 제거(→ `*MAT_024`).
         plastic_erosion: `sigma_y` 필수, 침식 필드 유지. cohesive: `coh_*`로 점착 요소 필드(→ `*MAT_240`), 침식·경화
         키는 쓰지 않음, rate "static"이면 속도 항을 모두 끈다. card(원본 재료카드): 그 재료의 키는 검사하지 않고 결과
         materials에서 뺀다(`MaterialState.raw_cards`로 붙인다). `parameters`는 입력 그대로(Lock 해시 불변).
@@ -181,12 +184,14 @@ class PlasticErosion:
             for req in ("rho", "nu", "static_e"):
                 if req not in p:
                     bad(f"{mat}.{req}", "필수 파라미터 누락")
-            law, law_errs = (None, []) if mode == COHESIVE else law_from_params(p)
+            law, law_errs = (None, []) if mode in (COHESIVE, BRITTLE) else law_from_params(p)
             for name, msg in law_errs:
                 bad(f"{mat}.{name}", msg)
             if mode in ("plastic", "plastic_erosion") and "sigma_y" not in p and law is None and not law_errs:
                 bad(f"{mat}.sigma_y", f"재료 모드 {mode}에는 sigma_y 또는 경화식 계수가 필요하다")
-            if mode not in ("elastic", COHESIVE) and "etan" in p and "sigma_y" not in p and law is None and not law_errs:
+            if mode == BRITTLE and not p.get(STRENGTH, 0.0) > 0:
+                bad(f"{mat}.{STRENGTH}", BRITTLE_NEEDS)
+            if mode not in ("elastic", BRITTLE, COHESIVE) and "etan" in p and "sigma_y" not in p and law is None and not law_errs:
                 bad(f"{mat}.etan", "etan은 sigma_y 없이 줄 수 없다")
             missing_coh = _cohesive_errors(p) if mode == COHESIVE else []
             for name, msg in missing_coh:
@@ -205,19 +210,19 @@ class PlasticErosion:
             if mode == COHESIVE:
                 if not missing_coh and e is not None and "nu" in p:
                     fields.update(_cohesive_fields(p, e, rate != "static"))
-            elif mode != "elastic" and law is not None:
+            elif mode not in ("elastic", BRITTLE) and law is not None:
                 # sigy·etan은 등가 이선형(근사 솔버용), LS-DYNA 인코더는 hr_* 계수로 곡선 표를 쓴다.
                 fields["sigy"] = law.initial_yield()
                 fields["etan"] = law.equivalent_etan(fields.get("e", p.get("static_e", 1.0)))
                 fields.update(law_fields(law))
-            elif mode != "elastic" and "sigma_y" in p:
+            elif mode not in ("elastic", BRITTLE) and "sigma_y" in p:
                 fields["sigy"] = p["sigma_y"]
                 fields["etan"] = p.get("etan", 0.0)
             if rate != "static" and "sigy" in fields and len(rate_given) == len(RATE_KEYS):
                 fields.update({field: p[name] for name, field in RATE_FIELDS})
-            if mode in ("auto", "plastic_erosion"):
+            if mode in ("auto", BRITTLE, "plastic_erosion"):
                 for name, field, sign in _EROSION:
-                    if name in p and p[name] > 0:
+                    if name in p and p[name] > 0 and mode_uses(mode, name):
                         fields[field] = sign * p[name]
             materials.append(MaterialProps(mat, tuple(sorted(fields.items()))))
         if issues:

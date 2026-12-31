@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import numpy as np
 
@@ -222,6 +222,17 @@ def _impactor_stiffness(setup: dict) -> float | None:
     return float(e) * float(setup["jig"]["punch_radius_mm"])
 
 
+def _failure_strains(fields: Iterable[dict]) -> list[float]:
+    """재료마다 깨지는 변형률: 파단변형률(MXEPS)과, 소성이 없는 재료의 인장 파단응력(SIGP1)을 탄성계수로 나눈 값."""
+    out = []
+    for f in fields:
+        if f.get("mxeps", 0) > 0:
+            out.append(f["mxeps"])
+        if f.get("sigp1", 0) > 0 and "sigy" not in f:
+            out.append(f["sigp1"] / f["e"])
+    return out
+
+
 def _respond(d: dict) -> SimulationResultPayload:
     if "compression" in d:
         return _respond_compression(d)
@@ -248,7 +259,7 @@ def _respond(d: dict) -> SimulationResultPayload:
         k = 48.0 * ei / span**3
         lever = span
     fields = [dict(m["fields"]) for m in d["material"]["materials"]]
-    strains = [f["mxeps"] for f in fields if f.get("mxeps", 0) > 0]
+    strains = _failure_strains(fields)
     d_fail = min(strains) * span**2 / (6.0 * h) if strains else math.inf
     load = setup["load"]
     v = float(load["velocity_mm_s"])
@@ -501,7 +512,7 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
     k_c = 2.0 * a_c / inv_e
     # 보드 강성
     h = float(d["geometry"]["layer_z"][-1])     # 파손 변위 높이(블록 PKG는 블록 0 높이 → 아래 분기에서 §6 규칙)
-    strains = [f["mxeps"] for f in fields.values() if f.get("mxeps", 0) > 0]
+    strains = _failure_strains(fields.values())
     if load_type == "compression" or not fixtures:
         comp = 0.0 if direct else t_pcb / e_pcb
         if fixtures:
