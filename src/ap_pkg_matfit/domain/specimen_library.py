@@ -102,8 +102,15 @@ def rename_materials(pkg: PackageSpec, names: Mapping[str, str]) -> PackageSpec:
 def back_names(pkg: PackageSpec, materials: Iterable[tuple[str, str]]) -> dict[str, str]:
     """프로젝트 재료 이름 → 라이브러리 이름(`SpecimenLink.materials`를 뒤집은 것). 되돌리면 이 시편의 다른 재료와 이름이 겹치는 것은
     뺀다(두 재료가 하나로 합쳐진다)."""
-    used = set(material_names(pkg))
-    return {mine: lib for lib, mine in materials if mine in used and lib not in used}
+    used = material_names(pkg)
+    out = {mine: lib for lib, mine in materials if mine in used}
+    while True:
+        names = [out.get(n, n) for n in used]
+        double = [n for n in used if n in out and names.count(out[n]) > 1]
+        if not double:
+            return out
+        for n in double:                     # 빼면 제 이름으로 돌아와 다른 것과 또 겹칠 수 있어 다시 본다
+            del out[n]
 
 
 # ---------------------------------------------------------------- 비교할 값

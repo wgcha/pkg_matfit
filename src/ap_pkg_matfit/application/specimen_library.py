@@ -28,7 +28,7 @@ from ap_pkg_matfit.domain.specimen_library import (CardRef, LibrarySpecimen, Spe
                                                    changed_values, material_names, material_values, rename_materials,
                                                    shape_values, specimen_kind)
 
-from ._codec import decode
+from ._codec import decode, unknown_keys
 from .first_specimens import free_id
 from .project_folder import folder_name_problem
 from .project_service import (MAX_NEW_PACKAGE_ID, MaterialWrite, ProjectManifest, ProjectService, check_package,
@@ -142,7 +142,7 @@ class SpecimenStatus:
 @dataclass(frozen=True, slots=True)
 class UpdatePlan:
     """바꾸기 계획(쓰기 없음). changes = 지금 형상 → 그 버전의 형상, material_changes = 지금 재료 초기값 → 그 버전의 값(`with_values`
-    일 때만 바꾼다), affected = 다시 확정해야 하는 조합 ID, shared = 초기값을 바꾸면 함께 바뀌는 다른 PKG·시편 ID."""
+    일 때만 바꾼다. 재료 종류·재료카드 포함), affected = 다시 확정해야 하는 조합 ID, shared = 초기값을 바꾸면 함께 바뀌는 다른 PKG·시편 ID."""
     recipe_id: str
     rev: int
     changes: tuple[ValueChange, ...]
@@ -285,54 +285,65 @@ class SpecimenLibraryService:
     # -------------------------------------------------------------- 재료
 
     def _plan_materials(self, m: ProjectManifest, spec: LibrarySpecimen, names: Mapping[str, str], warnings: list[str], *,
-                        rename: bool = False, overwrite: bool = False,
+                        package_id: str = "", rename: bool = False, overwrite: bool = False,
                         ) -> tuple[tuple[MaterialPlan, ...], tuple[MaterialWrite, ...]]:
-        """버전의 재료마다 이 프로젝트에 어떻게 넣을지(계약 §4). names = 이미 정해진 이름(라이브러리 → 프로젝트), rename = 값이 다른
-        재료를 새 이름으로, overwrite = 값이 다른 재료를 라이브러리 값으로 바꾼다."""
-        used = _materials_in(m)
-        modes = material_modes_in_use(m)
+        """버전의 재료마다 이 프로젝트에 어떻게 넣을지(계약 §4·§5). package_id = 바꿔 넣을 시편("" = 새 시편), names = 그 시편이 이미
+        쓰는 재료(라이브러리 → 프로젝트), rename = 값이 다른 재료를 새 이름으로, overwrite = 값이 다른 재료를 라이브러리 값으로 바꾼다."""
+        others = tuple(p for p in m.packages if p.package_id != package_id)
+        used, given = _materials_in(m), set(names.values())
+        modes = material_modes_in_use(replace(m, packages=others))
         base = m.baseline.as_dict()
-        taken = {*used, *names.values(), *(x.name for x in spec.materials)}
+        taken = {*used, *given, *(x.name for x in spec.materials)}
         plans, writes = [], []
         for lib in spec.materials:
-            use = names.get(lib.name, lib.name)
-            reason = "" if lib.name in names else self._clash(m, spec.package, lib.name, modes)
-            own = m.card_link(use)
-            mine: dict[str, object] = {k.partition(".")[2]: v for k, v in base.items() if k.partition(".")[0] == use}
+            kept, use = lib.name in names, names.get(lib.name, lib.name)
+            own, entry = m.card_link(use), self._card(lib)
+            now = {k.partition(".")[2]: v for k, v in base.items() if k.partition(".")[0] == use}
             values = dict(self._known_values(lib, warnings))
-            has, theirs = bool(mine) or own is not None, dict[str, object](values)
+            mine, theirs = dict[str, object](now), dict[str, object](values)
             if own is not None and own.kind == "raw":              # 원본 카드 재료는 값이 없어 카드로 견준다
                 mine["card"] = self._projects.card_name(own)
             if lib.card is not None and lib.card.kind == "raw":
                 theirs["card"] = lib.card.name or lib.card.card_id
+            has = bool(now) or own is not None
             changes = changed_values(*({f"materials.{lib.name}.{k}": v for k, v in x.items()} for x in (mine, theirs))) \
-                if has and theirs else ()
+                if theirs and (has or kept) else ()
+            if not kept and use in given:                          # 새 이름으로 넣었던 다른 재료가 이 이름을 쓴다
+                reason = "이 시편의 다른 재료가 이 이름을 쓰고 있습니다"
+            else:
+                reason = _clash(m, spec.package, lib.name, use, modes)
+                if not reason and entry is not None and not has and not kept:
+                    reason = _card_block(others, use, entry.kind)
             action: MaterialAction = "same"
             if reason or (changes and rename):
                 use = free_id(lib.name, taken)
                 taken.add(use)
                 action = "rename"
-            elif not has and (values or lib.card is not None or lib.family):
-                action = "new"
-            elif use not in used:
+            elif use not in used or (not kept and not has and (theirs or lib.card is not None or lib.family)):
                 action = "new"
             elif changes:
                 action = "keep"
             plans.append(MaterialPlan(lib.name, use, action, changes, reason, bool(theirs)))
-            if action in ("new", "rename") or (action == "keep" and overwrite):
-                family = lib.family if overwrite or m.family_of(use) is None else ""
-                writes.append(self._write(replace(lib, family=family), use, values, warnings))
+            if action == "keep" and not overwrite or action == "same":
+                continue
+            lost = ""                                              # 재료카드를 연결하지 못하는 사유
+            if lib.card is not None and entry is None:
+                lost = f"재료카드 {lib.card.name or lib.card.card_id}이(가) 이 PC에 없어"
+            elif entry is not None and action == "keep" and (why := _card_block(others, use, entry.kind)):
+                entry, lost = None, f"{why}. 그래서"
+            if action == "keep" and entry is None:
+                if not values:
+                    warnings.append(f"재료 {use}: {lost or '라이브러리에 넣을 값이 없어'} 지금 값을 그대로 둡니다")
+                    continue
+                values = {**now, **values}                         # 라이브러리에 없는 값은 지우지 않는다
+            if lost:
+                warnings.append(f"재료 {lib.name}: {lost} {'값만 넣습니다' if values else '값을 직접 넣으세요'}")
+            sharing = [p.package_id for p in others if use in material_names(p)]
+            if action == "new" and sharing and (values or entry is not None):
+                warnings.append(f"재료 {use}: 이 프로젝트에 값이 없어 라이브러리 값을 넣습니다. 같은 재료를 쓰는 {', '.join(sharing)}에도 쓰입니다")
+            writes.append(MaterialWrite(use, tuple(sorted(values.items())), self._family(
+                lib, "" if action == "keep" else m.family_of(use) or "", warnings), entry))
         return tuple(plans), tuple(writes)
-
-    @staticmethod
-    def _clash(m: ProjectManifest, package: PackageSpec, name: str, modes: Mapping[str, set[str]]) -> str:
-        """프로젝트의 같은 이름 재료와 이름을 함께 쓸 수 없는 사유(쓸 수 있으면 "")."""
-        here = modes.get(name, set())
-        if here and (COHESIVE in here) != (tape_material_of(package) == name):
-            return "점착 요소(테이프) 재료와 다른 재료는 이름을 함께 쓸 수 없습니다"
-        link = m.card_link(name)
-        return "이 프로젝트의 같은 이름 재료에 재료카드가 연결돼 있습니다" if link is not None and \
-            coupon_card_issue(package, name, link.kind) else ""
 
     def _known_values(self, lib: SpecimenMaterial, warnings: list[str]) -> Iterator[tuple[str, float]]:
         """이 프로그램이 아는 유한한 초기값만(더 새 버전이 등록한 값은 알리고 뺀다)."""
@@ -345,27 +356,24 @@ class SpecimenLibraryService:
         if skipped:
             warnings.append(f"재료 {lib.name}: 이 버전에서 쓸 수 없는 값은 넣지 않습니다({', '.join(skipped)})")
 
-    def _write(self, lib: SpecimenMaterial, use: str, values: Mapping[str, float], warnings: list[str]) -> MaterialWrite:
-        family = lib.family if self._projects.knows_family(lib.family) else ""
-        if family != lib.family:
-            warnings.append(f"재료 {lib.name}: 이 버전의 참고값표에 없는 재료 종류는 넣지 않습니다({lib.family})")
-        return MaterialWrite(use, tuple(sorted(values.items())), family, self._card(lib, warnings))
+    def _family(self, lib: SpecimenMaterial, mine: str, warnings: list[str]) -> str:
+        """함께 넣을 재료 종류("" = 이 프로젝트에서 정한 것(`mine`)을 두거나 넣을 것이 없다)."""
+        if mine or not lib.family or self._projects.knows_family(lib.family):
+            return "" if mine else lib.family
+        warnings.append(f"재료 {lib.name}: 이 버전의 참고값표에 없는 재료 종류는 넣지 않습니다({lib.family})")
+        return ""
 
-    def _card(self, lib: SpecimenMaterial, warnings: list[str]) -> "CardEntry | None":
+    def _card(self, lib: SpecimenMaterial) -> "CardEntry | None":
         """등록할 때의 재료카드가 이 PC의 재료카드 라이브러리에 같은 내용으로 있으면 그 항목."""
         ref = lib.card
-        if ref is None:
+        if ref is None or self._cards is None:
             return None
         try:
-            entry = self._cards.card_files(ref.card_id)[0] if self._cards is not None else None
+            entry = self._cards.card_files(ref.card_id)[0]
         except (MatfitError, OSError) as e:
             _log.info("시편 라이브러리: 재료카드 %s를 쓸 수 없음: %s", ref.card_id, e)
-            entry = None
-        if entry is not None and entry.sha256 == ref.sha256:
-            return entry
-        rest = "값을 직접 넣으세요" if ref.kind == "raw" else "값만 넣습니다"
-        warnings.append(f"재료 {lib.name}: 재료카드 {ref.name or ref.card_id}이(가) 이 PC에 없어 {rest}")
-        return None
+            return None
+        return entry if entry.sha256 == ref.sha256 else None
 
     # -------------------------------------------------------------- 상태
 
@@ -426,12 +434,17 @@ class SpecimenLibraryService:
             to = version.rev
             mine = set(material_names(old))
             given = dict(link.materials)
-            names = {x.name: use for x in spec.materials if (use := given.get(x.name, x.name)) in mine}
-            plans, writes = self._plan_materials(m, spec, names, warnings, overwrite=with_values)
+            names = {x.name: given[x.name] for x in spec.materials if given.get(x.name) in mine}
+            names |= {x.name: x.name for x in spec.materials if x.name in mine - set(names.values()) and x.name not in names}
+            plans, writes = self._plan_materials(m, spec, names, warnings, package_id=package_id, overwrite=with_values)
             ready = self._ready(package_id, ref.recipe_id, version, spec, plans, writes, warnings)
             after = with_library_package(m, ready.package, ready.link, writes)
-            values = tuple(c for p in plans if p.action == "keep" for c in _renamed(p))
-            shared = {p.use for p in plans if p.action == "keep"}
+            warnings += [f"재료 {p.name}은(는) {p.use}(으)로 넣습니다: {p.reason}" for p in plans if p.reason]
+            full = writes if with_values else self._plan_materials(m, spec, names, [], package_id=package_id, overwrite=True)[1]
+            keep = {p.use for p in plans if p.action == "keep"}
+            over = [w for w in full if w.material in keep]                          # 켜면 실제로 바뀌는 재료
+            values = tuple(c for w in over for c in self._write_changes(m, w))
+            shared = {w.material for w in over}
             return UpdatePlan(
                 ref.recipe_id, to, changed_values(shape_values(old), shape_values(ready.package)), values,
                 self._lost(old, _package(after, package_id)),
@@ -439,6 +452,13 @@ class SpecimenLibraryService:
                 tuple(warnings), ""), ready
         except (MatfitError, OSError, ValueError) as e:
             return UpdatePlan(ref.recipe_id, to, (), (), (), (), tuple(warnings), _text(e)), None
+
+    def _write_changes(self, m: ProjectManifest, w: MaterialWrite) -> tuple[ValueChange, ...]:
+        """재료 하나를 라이브러리 것으로 바꿀 때 바뀌는 값·재료 종류·재료카드."""
+        now = self._material(m, w.material)
+        card = CardRef(w.card.card_id, w.card.name, w.card.sha256, w.card.kind) if w.card is not None else None
+        return changed_values(material_values([now]), material_values(
+            [SpecimenMaterial(w.material, w.values, w.family or now.family, card)]))
 
     def _lost(self, old: PackageSpec, new: PackageSpec) -> tuple[str, ...]:
         """형상을 바꾸면 확정이 풀리는 조합 ID."""
@@ -542,14 +562,15 @@ class SpecimenLibraryService:
         """지금 PKG·시편 → 라이브러리 형식. recipe_id = 견주거나 갱신할 시편(None = 참조하는 시편, "" = 새 시편)."""
         ref = parse_ref(link.ref) if link is not None else None
         names = self._names(pkg, link, ref.recipe_id if recipe_id is None and ref is not None else recipe_id or "")
-        base = m.baseline.as_dict()
-        out = []
-        for mat in material_names(pkg):
-            lk = m.card_link(mat)
-            card = None if lk is None else CardRef(lk.card_id, self._projects.card_name(lk), lk.sha256, lk.kind)
-            values = tuple(sorted((k.partition(".")[2], float(v)) for k, v in base.items() if k.partition(".")[0] == mat))
-            out.append(SpecimenMaterial(names.get(mat, mat), values, m.family_of(mat) or "", card))
+        out = [replace(self._material(m, mat), name=names.get(mat, mat)) for mat in material_names(pkg)]
         return LibrarySpecimen(rename_materials(replace(pkg, package_id=""), names), tuple(sorted(out, key=lambda x: x.name)))
+
+    def _material(self, m: ProjectManifest, name: str) -> SpecimenMaterial:
+        """이 프로젝트의 재료 하나(초기값·재료 종류·재료카드)."""
+        lk = m.card_link(name)
+        card = None if lk is None else CardRef(lk.card_id, self._projects.card_name(lk), lk.sha256, lk.kind)
+        values = tuple(sorted((k.partition(".")[2], float(v)) for k, v in m.baseline.as_dict().items() if k.partition(".")[0] == name))
+        return SpecimenMaterial(name, values, m.family_of(name) or "", card)
 
     # -------------------------------------------------------------- 공용
 
@@ -577,6 +598,8 @@ class SpecimenLibraryService:
             body = self._store.content(recipe_id, version.rev)["body"]
         try:
             spec = decode(LibrarySpecimen, body)
+            if lost := unknown_keys(LibrarySpecimen, body):             # 버리고 읽으면 다시 등록할 때 그 값이 사라진다
+                raise ValueError(f"모르는 칸 {', '.join(lost)}")
             check_package(replace(spec.package, package_id=recipe_id))
             if specimen_kind(spec.package) != entry.kind:
                 raise ValueError(f"종류 {specimen_kind(spec.package)}")
@@ -649,10 +672,20 @@ def _all_changes(was: LibrarySpecimen, now: LibrarySpecimen) -> tuple[ValueChang
             *changed_values(material_values(was.materials), material_values(now.materials)))
 
 
-def _renamed(plan: MaterialPlan) -> Iterator[ValueChange]:
-    """재료 값의 차이를 이 프로젝트의 재료 이름으로."""
-    for c in plan.changes:
-        yield replace(c, path=f"materials.{plan.use}.{c.path.rpartition('.')[2]}")
+def _clash(m: ProjectManifest, package: PackageSpec, name: str, use: str, modes: Mapping[str, set[str]]) -> str:
+    """라이브러리 시편 `package`의 재료 `name`이 프로젝트의 재료 이름 `use`를 함께 쓸 수 없는 사유(쓸 수 있으면 "")."""
+    here = modes.get(use, set())
+    if here and (COHESIVE in here) != (tape_material_of(package) == name):
+        return "점착 요소(테이프) 재료와 다른 재료는 이름을 함께 쓸 수 없습니다"
+    link = m.card_link(use)
+    return "이 프로젝트의 같은 이름 재료에 재료카드가 연결돼 있습니다" if link is not None and \
+        coupon_card_issue(package, name, link.kind) else ""
+
+
+def _card_block(packages: Sequence[PackageSpec], material: str, card_kind: str) -> str:
+    """이 재료 이름을 함께 쓰는 시편 때문에 재료카드를 연결할 수 없는 사유(연결할 수 있으면 "")."""
+    who = [p.package_id for p in packages if coupon_card_issue(p, material, card_kind)]
+    return f"같은 재료를 쓰는 {', '.join(who)}에는 {'원본 카드' if card_kind == 'raw' else '재료카드'}를 쓸 수 없습니다" if who else ""
 
 
 __all__ = ["LoadPlan", "LoadResult", "MaterialPlan", "RegisterPlan", "SPECIMEN_SPACE", "SpecimenLibraryService", "SpecimenPick",

@@ -265,6 +265,10 @@ def with_library_package(m: "ProjectManifest", package: PackageSpec, link: Speci
     m = replace(m, baseline=ParameterSet.of(base), material_cards=tuple(sorted(cards, key=lambda lk: lk.material)),
                 material_families=tuple(sorted(families, key=lambda f: f.material)))
     m = place_package(m, package, allow_drop_blocks=True)
+    for w in writes:                         # 함께 쓰는 다른 시편에도 연결할 수 있는 카드여야 한다(`apply_material_card`와 같은 규칙)
+        for p in m.packages:
+            if w.card is not None and (why := coupon_card_issue(p, w.material, w.card.kind)):
+                raise _invalid(f"{p.package_id}의 재료 {w.material}: {why}", "material")
     links = [k for k in m.library_specimens if k.package_id != link.package_id]
     return replace(m, library_specimens=tuple(sorted([*links, link], key=lambda k: k.package_id)))
 

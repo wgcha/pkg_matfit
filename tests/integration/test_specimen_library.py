@@ -15,6 +15,7 @@ from ap_pkg_matfit.domain.compression_spec import default_specimen
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import (Layer, compression_package, frame_package, package_test_issue,
                                            tape_package)
+from ap_pkg_matfit.domain.hashing import to_jsonable
 from ap_pkg_matfit.domain.package_import import ImportedPlacement, PartLink
 from ap_pkg_matfit.domain.specimen_library import SpecimenLink, material_names, specimen_kind
 from ap_pkg_matfit.domain.tape_coupon import default_coupon
@@ -426,3 +427,124 @@ def test_kind_names_cover_every_kind():
     from ap_pkg_matfit.domain.specimen_library import KIND_KO, SIDE_KINDS
     kinds = {k for ks in SIDE_KINDS.values() for k in ks}
     assert kinds == set(KIND_KO) >= {specimen_kind(p) for p in (PKG, BLOCKS, frame_package("f", new_frame()))}
+
+
+# ---------------------------------------------------------------- 재료가 섞이거나 사라지지 않는다
+
+def _emc2(pc):  # noqa: ANN001, ANN202
+    """b = 라이브러리의 emc를 emc_2로 불러온 프로젝트, a = 라이브러리 v2에 다른 재료 emc_2를 더한 프로젝트."""
+    a = pc.project("a", PKG, values=VALUES)
+    register(a, "pkg_a", "std")
+    b = pc.project("b", replace(PKG, package_id="mine"), values={**VALUES, "emc.static_e": 2.5e4})
+    load(b, "std", rename_materials=True)
+    a.project_service.update_package(replace(PKG, layers=(*PKG.layers, Layer("film", 0.05, "emc_2"))))
+    a.project_service.update_baseline({"emc_2.static_e": 5e3, "emc_2.nu": 0.4})
+    register(a, "pkg_a", "std", new=False)
+    return a, b
+
+
+@pytest.mark.parametrize("with_values", [False, True])
+def test_update_never_merges_two_materials(pc, with_values):
+    _a, b = _emc2(pc)
+    lib = b.specimen_library
+    plan = lib.plan_update("std", with_values=with_values)
+    assert plan.error == "" and plan.material_changes == ()
+    before = project_of(b).baseline.as_dict()
+    assert lib.update("std", with_values=with_values).error == ""
+    m = project_of(b)
+    assert [la.material for la in m.package("std").layers] == ["die", "emc_2", "emc_2_2"]
+    base = m.baseline.as_dict()
+    assert {k: base[k] for k in before} == before and (base["emc_2_2.static_e"], base["emc_2_2.nu"]) == (5e3, 0.4)
+    # 라이브러리 이름으로는 서로 엇갈려도 바뀐 값이 없고, 다시 등록하면 원래 이름으로 들어간다
+    assert m.library_link("std").materials == (("emc", "emc_2"), ("emc_2", "emc_2_2"))
+    assert lib.status("std").state == "same" and lib.plan_register("std", "std", False).same
+    b.project_service.update_package(replace(m.package("std"), width_mm=3.0))
+    register(b, "std", new=False)
+    assert material_names(lib.specimen("std").package) == ("die", "emc", "emc_2")
+    assert dict(next(x for x in lib.specimen("std").materials if x.name == "emc_2").values) == {"static_e": 5e3, "nu": 0.4}
+
+
+def test_values_are_not_cleared_when_the_library_has_none_to_give(pc):
+    """원본 카드가 이 PC에 없으면 '재료 초기값도 바꾸기'를 켜도 있던 값을 지우지 않는다."""
+    a = pc.project("a", PKG, values=VALUES)
+    register(a, "pkg_a", "std")
+    b = pc.project("b")
+    load(b, "std")
+    a.project_service.apply_material_card("emc", _card(a, pc.tmp, JH1_H, "card.k").card_id)
+    register(a, "pkg_a", "std", new=False)
+    plan = b.specimen_library.plan_update("std", with_values=True)
+    assert [c.path for c in plan.material_changes if c.path.endswith(".card")] == ["materials.emc.card"]
+    shutil.rmtree(pc.lib / "materials")
+    plan = b.specimen_library.plan_update("std", with_values=True)
+    assert plan.material_changes == () and plan.shared == () and "그대로 둡니다" in " ".join(plan.warnings)
+    assert b.specimen_library.update("std", with_values=True).error == ""
+    assert project_of(b).baseline.as_dict() == VALUES
+
+
+def test_update_lists_everything_it_changes_in_a_material(pc):
+    """켰을 때 바뀌는 재료 종류·재료카드도 보이고, 라이브러리에 없는 값은 지우지 않는다."""
+    a = pc.project("a", PKG, values=VALUES)
+    a.project_service.set_material_families({"emc": ("metal.aluminum", "user")})
+    register(a, "pkg_a", "std")
+    b = pc.project("b")
+    load(b, "std")
+    ps = b.project_service
+    ps.set_material_families({"emc": ("metal.stainless_steel", "user")})
+    ps.apply_material_card("emc", _card(b, pc.tmp, ERODING_C, "card.k").card_id)
+    a.project_service.update_package(replace(PKG, width_mm=3.0))
+    register(a, "pkg_a", "std", new=False)
+    was = project_of(b).baseline.as_dict()
+    paths = {c.path.rpartition(".")[2] for c in b.specimen_library.plan_update("std").material_changes}
+    assert {"card", "family", "static_e"} <= paths
+    assert b.specimen_library.update("std", with_values=True).error == ""
+    m = project_of(b)
+    assert m.material_cards == () and m.family_of("emc") == "metal.aluminum"
+    assert m.baseline.as_dict() == {**was, **VALUES}
+
+
+def test_empty_material_is_filled_only_when_asked(pc):
+    a = pc.project("a", PKG)
+    register(a, "pkg_a", "std")
+    b = pc.project("b", replace(PKG, package_id="mine"))
+    load(b, "std")
+    a.project_service.update_baseline(VALUES)
+    register(a, "pkg_a", "std", new=False)
+    lib = b.specimen_library
+    plan = lib.plan_update("std")
+    assert {c.old for c in plan.material_changes} == {None} and len(plan.material_changes) == len(VALUES)
+    assert plan.shared == ("mine",)
+    assert lib.update("std").error == "" and not project_of(b).baseline.as_dict()
+    assert lib.update("std", with_values=True).error == "" and project_of(b).baseline.as_dict() == VALUES
+
+
+def test_card_is_not_linked_where_another_specimen_cannot_use_it(pc):
+    """값이 빈 이름에 카드를 넣을 때도 그 이름을 함께 쓰는 테이프 시편을 본다."""
+    a = pc.project("a", replace(PKG, layers=(Layer("die", 0.2, "arm"), PKG.layers[1])))
+    a.project_service.apply_material_card("arm", _card(a, pc.tmp, JH1_H, "card.k").card_id)
+    register(a, "pkg_a", "std")
+    b = pc.project("b", tape_package("dcb", default_coupon("dcb")))
+    (plan,) = b.specimen_library.plan_load([SpecimenPick("std")])
+    arm = plan.materials[0]
+    assert (arm.action, arm.use) == ("rename", "arm_2") and "dcb" in arm.reason
+    load(b, "std")
+    m = project_of(b)
+    assert [lk.material for lk in m.material_cards] == ["arm_2"]
+    b.project_service.update_package(m.package("dcb"))                    # 있던 시편은 그대로 저장된다
+
+
+def test_filling_a_shared_empty_material_is_told(pc):
+    a = pc.project("a", PKG, values=VALUES)
+    register(a, "pkg_a", "std")
+    b = pc.project("b", replace(PKG, package_id="mine"))
+    (plan,) = b.specimen_library.plan_load([SpecimenPick("std")])
+    assert len([w for w in plan.warnings if "mine" in w]) == 2
+
+
+def test_unknown_field_from_a_newer_program_is_refused(pc):
+    a = pc.project("a", PKG, values=VALUES)
+    lib = a.specimen_library
+    body = to_jsonable(lib.specimen("pkg_2layer"))
+    body["package"]["taper_deg"] = 3.0
+    lib._store.add_version("newer", "layered", body, {}, "", None)
+    (plan,) = lib.plan_load([SpecimenPick("newer")])
+    assert "더 새 버전" in plan.error and lib.load([SpecimenPick("newer")])[0].error == plan.error
