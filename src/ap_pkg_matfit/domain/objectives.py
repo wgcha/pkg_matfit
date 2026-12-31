@@ -348,8 +348,8 @@ def unmeasured_reason(ev: Evaluation, spec: ObjectiveSpec) -> str:
     if ev.status == "evaluated" or not ev.metrics:
         return ""
     if "sim_failed_early" in ev.notes:
-        return ("해석이 시험보다 먼저 파손해 기울기를 읽는 구간까지 하중이 이어지지 않았습니다 — 이 재료 값의 파손값이 시험에 비해 "
-                "너무 작을 수 있습니다")
+        return ("해석 하중이 시험이 파손하기 전에 크게 떨어져 기울기를 읽는 구간까지 이어지지 않았습니다 — 이 재료 값의 파손값이 시험에 "
+                "비해 너무 작거나, 해석 하중이 크게 떨리는지 곡선 겹쳐 보기에서 확인하세요")
     if "sim_short" in ev.notes:
         return "해석이 기울기를 읽는 변위까지 가지 못했습니다 — 해석 종료 시간을 늘리세요"
     if "insufficient_overlap" in ev.notes:

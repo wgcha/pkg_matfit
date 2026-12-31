@@ -131,7 +131,8 @@ class GoalAdvisor:
             return None
         better = repick.picked(repick.best_of(scored))
         now = "점수를 낸 후보가 없습니다" if past.best_id is None else \
-            "지금 최적 후보는 기울기를 계산하지 못했습니다" if current is None or current.error_pct is None else \
+            "지금 최적 후보는 기울기를 계산하지 못했습니다(해석 하중이 중간에 크게 떨어지거나 떨리면 그렇습니다)" \
+            if current is None or current.error_pct is None else \
             f"지금 최적 후보의 기울기 오차가 {current.error_pct:.0f} %입니다(기준 {limit:g} %)"
         if fits(better):
             assert better is not None

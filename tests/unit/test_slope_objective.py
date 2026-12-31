@@ -96,7 +96,7 @@ def test_simulation_that_breaks_later_in_the_range_is_compared_until_then(spec: 
 def test_simulation_that_breaks_before_the_range_cannot_be_scored(spec: ObjectiveSpec) -> None:
     ev = run(broken(), broken(at=0.2), spec)
     assert (ev.status, ev.loss, ev.metrics[0].simulated) == ("not_evaluated", None, None)
-    assert "sim_failed_early" in ev.notes and "먼저 파손" in unmeasured_reason(ev, spec)
+    assert "sim_failed_early" in ev.notes and "크게 떨어져" in unmeasured_reason(ev, spec)
 
 
 def ringing(size: float, decay: float | None = None) -> np.ndarray:
@@ -131,7 +131,7 @@ def test_partly_broken_simulation_with_a_wrong_modulus_is_not_scored(spec: Objec
     y = scale * K * X * np.where(X <= share * BREAK, 1.0, left) + ringing(ring)
     ev = run(broken(), y, spec)
     assert (ev.status, ev.loss) == ("not_evaluated", None) and "sim_failed_early" in ev.notes
-    assert "먼저 파손" in unmeasured_reason(ev, spec)
+    assert "크게 떨어져" in unmeasured_reason(ev, spec)
 
 
 def test_short_simulation_cannot_be_scored(spec: ObjectiveSpec) -> None:
