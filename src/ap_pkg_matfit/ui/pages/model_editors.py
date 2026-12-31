@@ -19,7 +19,9 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (MAX_BLOCKS, MAX_LAYERS, Block, Layer, PackageSpec, block_centers,
                                            block_layer_indices, block_z_ranges, material_modes, mold_indices,
                                            package_height, validate_package)
-from ap_pkg_matfit.domain.pkg_mesh import PKG_MESH_LABELS, PKG_MESH_LIMITS, PkgMesh, own_values, resolve_mesh
+from ap_pkg_matfit.domain.pkg_mesh import (
+    DEFAULT_PKG_ELEMENT, PKG_ELEMENT_LABELS, PKG_MESH_LABELS, PKG_MESH_LIMITS, PkgMesh, own_values, resolve_mesh,
+)
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
@@ -1478,7 +1480,7 @@ class JigEditor(QWidget):
 class BendMethodEditor(QWidget):
     """굽힘 시험 레시피(방법) 지그·치수(단계 18 E): 시험(3점/4점, 그 방법 케이스가 없을 때만 바꿈), 지그 칸(덮어쓰기,
     0 = 프로필 기본, 묶음은 `jig_groups` 그대로), 받침·압자 재질(`elastic_jig` 시험), 지그↔시편 마찰(`FrictionBox` →
-    `BendMethod.friction_*`), 패키지 메쉬 크기(`BendMethod.pkg_mesh`: 메쉬 설정에서 바꾼 칸만). 칸을 고치면 `edited`; 저장은
+    `BendMethod.friction_*`), 패키지 메쉬 크기(`BendMethod.pkg_mesh`: 메쉬 설정에서 바꾼 칸만)와 요소 계산 방식(`pkg_element`). 칸을 고치면 `edited`; 저장은
     패널이 한다([미리보기]·[시험 레시피 확정]·방법 전환·다시 읽기 때 `method()`를 저장). 손대지 않은 칸은 읽은 값(정확한 float)을 그대로 돌려준다(해시 그대로)."""
     edited = Signal()
 
@@ -1553,6 +1555,12 @@ class BendMethodEditor(QWidget):
             name = QLabel(lab)
             labels.append(name)
             mesh_form.addRow(name, box_)
+        self.element_combo = QComboBox()
+        for value, text in PKG_ELEMENT_LABELS.items():
+            self.element_combo.addItem(text, value)
+        name = QLabel("요소 계산 방식")
+        labels.append(name)
+        mesh_form.addRow(name, self.element_combo)
         self.mesh_note = QLabel("")
         self.mesh_note.setWordWrap(True)
         mesh_form.addRow(self.mesh_note)
@@ -1588,6 +1596,7 @@ class BendMethodEditor(QWidget):
         self.friction.edited.connect(self._changed)
         for sp in self.mesh_spins.values():
             sp.valueChanged.connect(lambda *_a: self._mesh_changed())
+        self.element_combo.currentIndexChanged.connect(lambda *_a: self._mesh_changed())
         self.test_combo.currentIndexChanged.connect(lambda *_a: self._test_changed())
         self.load(None)
 
@@ -1669,7 +1678,8 @@ class BendMethodEditor(QWidget):
         fs, fd, dc = self.friction.values()
         return replace(m, test_id=tid, jig_profile_id=m.jig_profile_id if same or kind is None else kind.default_jig,
                        jig_overrides=tuple(sorted(ov.items())), support_material=sm, punch_material=pm,
-                       friction_static=fs, friction_dynamic=fd, friction_decay=dc, pkg_mesh=self._pkg_mesh(m))
+                       friction_static=fs, friction_dynamic=fd, friction_decay=dc, pkg_mesh=self._pkg_mesh(m),
+                       pkg_element=str(self.element_combo.currentData()))
 
     def mark_saved(self, method: Any) -> None:
         """저장한 방법을 기준으로(칸은 그대로) 미저장 표시를 지운다."""
@@ -1687,6 +1697,8 @@ class BendMethodEditor(QWidget):
                 pass                                    # 없는 메쉬 설정: 저장·미리보기가 까닭을 알린다
         self.mesh_box.setEnabled(self._mesh_base is not None)
         self.mesh_note.setText("")
+        element = DEFAULT_PKG_ELEMENT if method is None else method.pkg_element
+        self.element_combo.setCurrentIndex(max(0, self.element_combo.findData(element)))
         if self._mesh_base is not None:
             now = resolve_mesh(self._mesh_base, method.pkg_mesh)
             for key, sp in self.mesh_spins.items():
@@ -1715,7 +1727,7 @@ class BendMethodEditor(QWidget):
         now = resolve_mesh(self._mesh_base, self._pkg_mesh(self._method))
         swaps = {c.bend_line == "along_length" for c in self._method.conditions} or {False}
         text, warned = mesh_note(tuple(self._targets()), sizes(now), sizes(self._mesh_base), now.max_aspect_ratio,
-                                 swaps=swaps)
+                                 swaps=swaps, bending=self.element_combo.currentData() == "one_point")
         self.mesh_note.setText(text or "대상 PKG를 켜면 요소 수를 보입니다")
         theme.set_tone(self.mesh_note, "warning" if warned else "")
 

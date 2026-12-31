@@ -4,6 +4,9 @@
 `tests/unit/test_legacy_goldens.py`가 본다. 다시 만들려면(의도한 변경일 때만):
 
     python -m tests.fixtures.legacy_bend      # 저장소 루트에서
+
+덱은 GPU Dyna용이다: 예전 카드를 그대로 쓴다. LS-DYNA 굽힘 덱은 카드가 달라졌고(계약 bend-deck-elements)
+`tests/unit/test_bend_deck_elements.py`가 본다.
 """
 from __future__ import annotations
 
@@ -117,7 +120,7 @@ def deck_digest(cfg: dict, workdir: Path) -> dict:
     from ap_pkg_matfit.infrastructure.solvers.mock import mock_response
 
     case = sim_case(cfg)
-    deck = LsDynaDeckBuilder(LocalProjectFiles(workdir), Mat024ErosionEncoder()).build(
+    deck = LsDynaDeckBuilder(LocalProjectFiles(workdir), Mat024ErosionEncoder(), gpu=True).build(
         case, case.setup.output_request, WorkspaceRef("d"))
     model = (workdir / deck.includes[0].path).read_bytes()
     curves = [(n, xk, [float(f"{v:.12g}") for v in x], [float(f"{v:.12g}") for v in y])

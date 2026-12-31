@@ -61,7 +61,7 @@ def jig_test_panel(ctx: PanelContext) -> QWidget:
 class MethodTestPanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame):
     """방법·조합 시험 탭(굽힘). `PanelContext.kinds` 중 연결 종류가 같은 시험이 방법의 시험 후보다."""
     form_fields = ("test_id", "jig_profile_id", "jig_overrides", "support_material", "punch_material",
-                   "friction_static", "friction_dynamic", "friction_decay", "pkg_mesh")
+                   "friction_static", "friction_dynamic", "friction_decay", "pkg_mesh", "pkg_element")
     check_labels = CHECK_LABELS
     fixes = {**FIXES,
              "aspect_ratio": ("jig", "min_elements_per_layer",
