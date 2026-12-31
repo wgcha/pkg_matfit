@@ -49,6 +49,7 @@
 | 36 | [stage36-fill-slots.md](stage36-fill-slots.md) | 동시 해석 칸 비우지 않기: 계획에 '한 회차의 해석 수'가 없는 피팅 단계는 다음 결과 없이 낼 수 있는 후보를 한 번에 받아 해석 하나가 끝나면 바로 다음을 넣음(결과 바이트 불변), 5번 탭 '대기 N개' |
 | 37 | [stage37-shared-slots.md](stage37-shared-slots.md) | 실행 여러 개 함께 돌리기: PC 전체 공유 동시 해석 자리(솔버 실행 설정마다, 로컬 데이터 폴더 job_slots.sqlite3), worker가 실행 중 칸이 남으면 다음 대기 실행을 보조 프로세스(worker --once)로 |
 | 38 | [stage38-bend-goals.md](stage38-bend-goals.md) | 3점·4점굽힘 '맞출 목표'(기울기만·기울기와 강도·파손까지): 첫 파손 전까지만 견주기, 실행 전·후 제안, 이미 푼 후보로 다시 고르기(새 해석 0회), 층별 강도 단면 계산, 에이전트 `goal`(TOOLSET 0.17.0) |
+| 39 | [stage39-brittle-material.md](stage39-brittle-material.md) | 취성 재료 모델 '탄성+파단(취성)'(`brittle`): 소성 없이 인장 파단응력에서 요소 삭제, 모드가 쓰는 파라미터 규칙 한곳, 굽힘 단계에서 강도 찾기 |
 | — | [pkg-mesh-size.md](pkg-mesh-size.md) | 패키지 메쉬 크기 조절: 굽힘 시험 레시피의 크기 칸(바꾼 값만 저장), 확정 해시·실행까지 잇는 길, 요소 수 어림과 경고 |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
 

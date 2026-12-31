@@ -30,6 +30,7 @@ from ap_pkg_matfit.domain.cohesive import uses_param
 from ap_pkg_matfit.domain.dupont_identify import STATIC
 from ap_pkg_matfit.domain.hardening import RATE_EXAMPLE, RATE_KEYS, RATE_PAIR_MSG, RATE_WHERE, RateStart
 from ap_pkg_matfit.domain.material_cards import effective_material_modes
+from ap_pkg_matfit.domain.material_modes import failure_keys, is_static_strength, mode_uses
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, ParameterSet, RawMaterialCard, check_key_overlap, verify_lock,
 )
@@ -69,11 +70,13 @@ NO_SOLVER_MSG = ("솔버 실행 설정 '{}'에 LS-DYNA 실행 명령(솔버 경�
 # 파손 지점의 값도 견주는 시험(3점 굽힘의 파손 변위)은 시험과 해석에 모두 파손이 있어야 점수가 나온다 — 없으면 모든 후보가 계산 못 함으로
 # 끝나므로 돌리기 전에 알린다. 곡선만 보려고 돌릴 수도 있어 막지는 않는다
 NO_FAILURE_VALUE_MSG = ("파손 값이 없어 이대로 실행하면 점수를 내지 못하고 멈춥니다 — 파손 변위도 견주는 시험인데 재료 {}로는 해석에 파손이 "
-                        "나오지 않습니다. 2. 모델 > 시편 설계의 재료 표에서 깨지는 재료의 인장 파단변형률을 넣으세요(재료 모델은 '자동'이나 "
-                        "'탄소성+파단')")
+                        "나오지 않습니다. 2. 모델 > 시편 설계의 재료 표에서 깨지는 재료의 인장 파단변형률을 넣거나(재료 모델은 '자동'이나 "
+                        "'탄소성+파단'), 소성 없이 깨지는 재료면 모델을 '탄성+파단(취성)'으로 바꾸고 인장 파단응력을 넣으세요")
 NO_FAILURE_DATA_MSG = ("케이스 {} 데이터에 파손이 없어 이대로 실행하면 점수를 내지 못하고 멈춥니다 — 파손 변위도 견주는 시험입니다. 하중이 뚝 "
                        "떨어지는 곳까지 잰 데이터를 3. 시험 케이스·데이터에서 등록하세요")
 # 파손 전까지만 견주는 단계('기울기만'·'기울기와 강도')는 해석에서 파손을 끈다. 원본 카드는 글자 그대로 쓰므로 끌 수 없다
+FAILURE_OFF_MSG = ("이 단계의 '맞출 목표'는 해석에서 파손을 끄고 파손 전까지만 견주어 이 값을 찾을 수 없습니다 — '맞출 목표'를 '파손까지'로 "
+                   "바꾸거나 찾을 변수에서 빼세요")
 RAW_EROSION_MSG = ("재료 {}의 원본 카드에 파손 조건(*MAT_ADD_EROSION)이 있어 이 단계의 해석에서 파손을 끌 수 없습니다 — 해석이 시험보다 "
                    "먼저 깨지면 그 앞까지의 곡선으로만 기울기를 견줍니다")
 FAILURE_MARGIN = 1.05       # 파손 전까지만 견주는 단계는 시험의 첫 파손 변위의 이 배까지만 푼다
@@ -889,7 +892,9 @@ class RecipeCompiler:
                     continue
                 if spec is None:
                     continue
-                if k not in lock_keys and spec.role != want_role and name not in joint_ok:
+                if (k not in lock_keys and spec.role != want_role and name not in joint_ok
+                        and not (want_role == "static" and is_static_strength(
+                            mode_of.get(mat, "auto"), name, test_kind.family if test_kind is not None else ""))):
                     bad(f"{path}.material_keys", f"{k}: {_WRONG_ROLE[spec.role]}")
                 kb = project.key_bounds(k, spec, basis.limit_for(k) if basis is not None else None)
                 if name in RATE_KEYS and k not in base_keys and k not in project.manual_bounds():
@@ -956,8 +961,8 @@ class RecipeCompiler:
             told: set[str] = set()                # 아래 경고가 이미 말한 제안(같은 뜻을 두 번 알리지 않는다)
             if judged:
                 hint = f". {SLOPE_HINT}" if goals else ""
-                breakable = set(materials) - {m for m, md in modes if md in ("elastic", "plastic")}     # 이 모델들은 파손 값을 쓰지 않는다
-                if not raw_names and {f"{m}.{n}" for m in breakable for n in EROSION_PARAMS}.isdisjoint(
+                used = {f"{m}.{n}" for m in materials for n in EROSION_PARAMS if mode_uses(mode_of.get(m, "auto"), n)}
+                if not raw_names and used.isdisjoint(
                         (*base_keys, *lock_keys, *st.material_keys)):
                     warn(f"{path}.material_keys", NO_FAILURE_VALUE_MSG.format(", ".join(materials)) + hint)
                     told.add(FAILURE_NOT_SEARCHED)
@@ -971,6 +976,8 @@ class RecipeCompiler:
                     if a.code not in told:
                         warn(f"{path}.objective", a.message)
             if before_failure:
+                for k in failure_keys(st.material_keys):
+                    bad(f"{path}.material_keys", f"{k}: {FAILURE_OFF_MSG}")
                 cases = [c if (seen_curve := curves.get(c.case_id)) is None else
                          end_at_failure(c, seen_curve, objective.failure_rule.drop_fraction) for c in cases]
                 for card in raw_cards:

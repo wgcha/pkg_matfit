@@ -33,6 +33,7 @@ from ap_pkg_matfit.domain.geometry import (
     LAYER_MATERIAL_MODES, PackageSpec, compression_package, frame_package, is_compression, is_imported, is_tape, package_height,
     tape_package,
 )
+from ap_pkg_matfit.domain.material_modes import MODE_KO
 from ap_pkg_matfit.domain.tape_coupon import COUPON_SIZES, coupon_issues
 from ap_pkg_matfit.domain.tape_frame import FRAME_SIZES
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -453,11 +454,13 @@ def _package_patch(ctx: ToolContext, args: Mapping[str, Any]) -> object:
     return fit_budget(data, ("stale_combos", "changed"))
 
 
+MODE_HELP = (f"재료 모델 종류: {', '.join(f'{m} {MODE_KO[m]}' for m in LAYER_MATERIAL_MODES)}. brittle은 소성 없이 인장 파단응력"
+             "(tens_stress, 필수)에서 깨진다")
 _LAYER_ITEM = {"type": "object", "additionalProperties": False, "required": ["index"], "properties": {
     "index": {"type": "integer", "minimum": 0, "description": "package_get layers[].index(지금 있는 층만)"},
     "thickness_mm": {"type": "number", "description": "두께 mm(> 0)"},
     "material": {"type": "string", "maxLength": 32, "description": "재료 이름(영문 소문자·숫자·_)"},
-    "material_model": {"type": "string", "enum": list(LAYER_MATERIAL_MODES), "description": "재료 모델 종류"}}}
+    "material_model": {"type": "string", "enum": list(LAYER_MATERIAL_MODES), "description": MODE_HELP}}}
 _BLOCK_ITEM = {"type": "object", "additionalProperties": False, "required": ["index"], "properties": {
     "index": {"type": "integer", "minimum": 0, "description": "package_get blocks[].index(지금 있는 블록만)"},
     "length_mm": {"type": "number", "description": "블록 길이 mm(> 0)"},
