@@ -49,7 +49,8 @@ def test_explicit_registration_list(tmp_path):
                                 "impact.chit@1", "impact.compact@1", "tape.impact@1", "tape.shear@1",
                                 "tape.static@1")
     assert reg.refs("material") == ("plastic_erosion@1",)
-    assert reg.refs("optimizer") == ("adaptive_lhs@1", "adaptive_lhs@2", "adaptive_lhs@3", "lhs_search@1")  # @3: 재중심·SRSM
+    assert reg.refs("optimizer") == ("adaptive_lhs@1", "adaptive_lhs@2", "adaptive_lhs@3", "lhs_search@1",  # @3: 재중심·SRSM
+                                     "replay@1")                                       # 다시 고르기(계약 stage38)
     assert reg.refs("solver") == ("lsdyna@1", "mock@1")  # 단계 4: lsdyna@1 등록
 
 
