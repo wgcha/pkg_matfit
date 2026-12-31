@@ -203,6 +203,7 @@ class TestPanelFrame(QWidget):
     pkg_tab_requested = Signal()                        # 단계 표시줄 ① PKG를 누름
     run_submitted = Signal(str)                         # 미리보기 실행을 제출함(실행 감시용)
     cases_changed = Signal()                            # 케이스를 추가·삭제함(3·4단계 목록 갱신용)
+    case_renamed = Signal(str, str)                     # 하중 표에서 케이스 이름을 바꿔 저장함(옛 이름, 새 이름)
 
     def __init__(self, title: str, description: str, parent: QWidget | None = None,
                  titles: tuple[str, str, str] = TITLES) -> None:

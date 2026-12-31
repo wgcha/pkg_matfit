@@ -51,6 +51,7 @@
 | 38 | [stage38-bend-goals.md](stage38-bend-goals.md) | 3점·4점굽힘 '맞출 목표'(기울기만·기울기와 강도·파손까지): 첫 파손 전까지만 견주기, 실행 전·후 제안, 이미 푼 후보로 다시 고르기(새 해석 0회), 층별 강도 단면 계산, 에이전트 `goal`(TOOLSET 0.17.0) |
 | 39 | [stage39-brittle-material.md](stage39-brittle-material.md) | 취성 재료 모델 '탄성+파단(취성)'(`brittle`): 소성 없이 인장 파단응력에서 요소 삭제, 모드가 쓰는 파라미터 규칙 한곳, 굽힘 단계에서 강도 찾기 |
 | 40 | [stage40-specimen-library.md](stage40-specimen-library.md) | 시편 라이브러리(전역): PKG(가져온 .k 포함)·테이프·압축 시편의 형상과 재료 이름·초기값을 버전으로 저장, 기본 시편 8개, 불러오기(재료 이름이 겹칠 때 규칙)·등록(갱신)·새 버전 바꾸기. 저장소·창 틀은 단계 25와 공용 |
+| 41 | [stage41-specimen-manage.md](stage41-specimen-manage.md) | PKG·시편(가져온 .k, 테이프, 압축 포함)의 ID 변경·복사·삭제: ID를 가리키는 곳을 모두 따라가게 하고 확정은 그대로, 쓰는 것을 보이고 지우기. 케이스 이름이 PKG·조건을 따라가는 규칙 |
 | — | [pkg-mesh-size.md](pkg-mesh-size.md) | 패키지 메쉬 크기 조절: 굽힘 시험 레시피의 크기 칸(바꾼 값만 저장), 확정 해시·실행까지 잇는 길, 요소 수 어림과 경고 |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
 

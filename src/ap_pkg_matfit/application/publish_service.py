@@ -258,7 +258,7 @@ class PublishService:
         overlays: list[CurveOverlay] = []
         summaries: list[tuple[str, MetricSummary]] = []
         for case, ref in zip(st.cases, st.observations):
-            obs = load_observation(self._files, ref.path, ref.sha256)
+            obs = load_observation(self._files, ref.path, ref.sha256, case_id=case.case_id)
             res = self._result(run_id, st, best.candidate_id, case.case_id, jobs) if best else None
             sim = res.curve(curve) if res is not None else None
             if sim is not None and st.objective is not None:   # 평가와 같은 시작점 정렬(이슈 88)
@@ -282,7 +282,7 @@ class PublishService:
         out = []
         for st in (s for s in plan.stages if s.kind == "validate"):
             for case, ref in zip(st.cases, st.observations):
-                obs = load_observation(self._files, ref.path, ref.sha256)
+                obs = load_observation(self._files, ref.path, ref.sha256, case_id=case.case_id)
                 res, spec = self._result(run_id, st, VALIDATION_CANDIDATE, case.case_id, jobs), specs.get(case.test_id)
                 sim = res.curve("force_time" if obs.target.x_kind == AxisKind.TIME else "force_displacement") if res else None
                 ev = None

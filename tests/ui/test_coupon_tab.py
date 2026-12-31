@@ -10,6 +10,7 @@ from PySide6.QtCore import QEvent, QRectF, Qt
 from PySide6.QtGui import QFocusEvent
 from PySide6.QtWidgets import QApplication
 
+from ap_pkg_matfit.application.project_service import without_package
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
 from ap_pkg_matfit.domain.geometry import is_tape, tape_package
 from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS, default_coupon
@@ -23,6 +24,7 @@ from ap_pkg_matfit.ui.pages.verify_plan import V_PKG
 from ap_pkg_matfit.ui.variable_diagram import ACCENT, CAPTION_HEIGHT, VariableDiagram
 from tests.fixtures.material_card_files import CURVE_E, ERODING_C
 from tests.fixtures.package_models import synthetic_package_bytes
+from tests.fixtures.specimen_dialogs import cancel_manage, confirm_manage
 from tests.fixtures.tape_static import make_tape_project
 
 
@@ -170,35 +172,45 @@ def test_new_copy_delete_ids(tape):
     assert ce.copy_coupon() is None and "먼저 [시편 저장]" in ce.note.text()      # 복사는 저장본 기준
     assert mp.save_package()
     assert ce.copy_coupon() == "dcb_thin" and _coupons(app)["dcb_thin"].tape_thickness_mm == 0.1
-    asked = []
-    ce.confirm_delete = lambda text: asked.append(text) or False
-    assert not ce.delete_coupon() and "dcb_thin" in asked[0] and len(_coupons(app)) == 3
+    asked = cancel_manage(mp)
+    assert not ce.delete_coupon() and asked[0].windowTitle() == "시편 삭제" and len(_coupons(app)) == 3
     # 쓸 수 없는 새 ID(PKG와 겹침 포함)는 편집을 버릴지 묻기 전에 거절한다
     ce.crack_spin.setValue(1.0)
     mp.confirm_switch = lambda _t: pytest.fail("ID를 검사하기 전에 물었다")
     ce.new_id_edit.setText("pkg_a")
     assert ce.new_coupon() is None and "이미 PKG가 쓰는 ID" in ce.note.text() and ce.crack_spin.value() == 1.0
     ce.new_id_edit.clear()
-    ce.confirm_delete = lambda _t: True
+    confirm_manage(mp)
     mp.confirm_switch = lambda _t: "discard"                                    # 저장 안 한 편집은 먼저 묻는다
     ce.crack_spin.setValue(1.0)
     assert ce.delete_coupon() and ce.coupon_id == "dcb" and not mp.unsaved_package()
     assert set(_coupons(app)) == {"dcb", "dcb_2"} and "삭제했습니다" in ce.note.text()
 
 
-def test_a_coupon_used_by_a_case_is_refused_before_any_question(make_window, tmp_path):
-    """케이스가 쓰는 테이프 시편: '삭제할까요?'·저장 여부를 묻기 전에 서비스와 같은 검사(`check_delete_package`)로 거절한다."""
+def test_a_coupon_used_by_a_case_is_deleted_only_with_its_cases(make_window, tmp_path):
+    """케이스가 쓰는 테이프 시편: 케이스도 함께 지운다고 체크해야 [삭제]가 켜진다. 저장 안 한 편집은 먼저 묻는다."""
     _fx, app = make_tape_project(tmp_path, datasets=False)
     mp = make_window(app).pages["model"]
     mp.sub_tabs.setCurrentIndex(mp.pkg_tab_index)
     mp.show_side("tape")
     ce = mp.coupon_editor
     gone = ce.coupon_id
-    ce.confirm_delete = lambda _t: pytest.fail("지울 수 없는 시편인데 '삭제할까요?'를 물었다")
-    mp.confirm_switch = lambda _t: pytest.fail("지울 수 없는 시편인데 편집을 저장할지 물었다")
-    ce.crack_spin.setValue(ce.crack_spin.value() + 1.0)                            # 저장 안 한 편집도 그대로 둔다
-    assert not ce.delete_coupon() and f"시편 {gone}를 쓰는 케이스가 있어 지울 수 없습니다" in ce.note.text()
-    assert mp.unsaved_package() and gone in _coupons(app)
+    cases = app.specimens.usage(gone).cases
+    ce.crack_spin.setValue(ce.crack_spin.value() + 1.0)
+    mp.confirm_switch = lambda _t: "cancel"
+    mp.run_manage_dialog = lambda _dlg: pytest.fail("편집을 어떻게 할지 정하기 전에 삭제 창이 떴다")
+    assert not ce.delete_coupon() and mp.unsaved_package() and gone in _coupons(app)
+    mp.confirm_switch = lambda _t: "discard"
+
+    def without_cases(dlg) -> None:  # noqa: ANN001
+        assert not dlg.ok_btn.isEnabled() and not dlg.submit()
+        assert f"케이스 {len(cases)}개" in dlg.cases_check.text() and cases[0] in dlg.cases_note.text()
+    mp.run_manage_dialog = without_cases
+    assert not ce.delete_coupon() and gone in _coupons(app) and not mp.unsaved_package()
+    confirm_manage(mp)
+    assert ce.delete_coupon() and gone not in _coupons(app) and ce.coupon_id != gone
+    assert not set(cases) & {c.case_id for c in app.project_service.load().cases}
+    assert f"케이스 {len(cases)}개도 함께 지웠습니다" in ce.note.text()
 
 
 # ------------------------------------------------------------------------------ PKG와 재료 이름을 함께 쓸 때
@@ -266,7 +278,8 @@ def test_leftover_targets_do_not_block_the_steps(make_window, project, panel):
     mid = p.new_method()
     kind = "bend" if panel == "bend" else "rig"
     app.recipe_links.set_applies_to(kind, mid, ["pkg_a", "dcb", "gone"])
-    app.project_service.delete_package("gone")
+    ps = app.project_service
+    ps.save(without_package(ps.load(), "gone"))                    # 대상은 그대로 두고 project.json에서만 뺀다
     mp.reload_project()
     assert p.method().applies_to == ("pkg_a",) and set(p._mine()) == {"pkg_a"}
     assert app.recipe_links.confirm_combos(kind, mid, ["pkg_a"])[0].error is None
@@ -332,7 +345,7 @@ def test_test_panels_ignore_coupon_edits(tape):
 def test_coupon_removed_outside_drops_the_edit(tape):
     app, mp, ce, _mt = tape
     ce.crack_spin.setValue(50.0)
-    app.project_service.delete_package("dcb")
+    app.specimens.delete("dcb")
     mp.reload_project()
     assert ce.coupon_id == "" and not mp.unsaved_package() and "시편이 없습니다" in ce.note.text()
 
@@ -340,7 +353,7 @@ def test_coupon_removed_outside_drops_the_edit(tape):
 def test_saving_does_not_bring_back_a_removed_coupon(tape):
     app, mp, ce, _mt = tape
     ce.crack_spin.setValue(50.0)
-    app.project_service.delete_package("dcb")                                    # 다른 창·도구에서 지웠다
+    app.specimens.delete("dcb")                                    # 다른 창·도구에서 지웠다
     assert not mp.save_package() and _coupons(app) == {}
     assert "시편 dcb이(가) 프로젝트에 없습니다" in mp.pkg_message.text() and "[새로 만들기]" in mp.pkg_message.text()
     assert ce.crack_spin.value() == 50.0 and mp.unsaved_package()                # 화면 값은 남는다
@@ -402,7 +415,7 @@ def test_coupon_without_information_can_be_deleted(make_window, project):
     assert "정보 없음" in mp.coupon_preview.status.text()
     assert ce.copy_coupon() is None and ce.new_coupon() == "enf" and ce.ids("enf") == ["enf", "dcb"]
     assert ce.select_coupon("dcb") and not mp.unsaved_package()
-    ce.confirm_delete = lambda _t: True
+    confirm_manage(mp)
     assert ce.delete_coupon() and set(_coupons(mp._app)) == {"enf"} and ce.coupon_id == "enf"
 
 
@@ -624,7 +637,7 @@ def test_new_widgets_and_columns_have_help():
     ids = help_content.items_by_id()
     for name in ("ModelPage.side_buttons.pkg", "ModelPage.side_buttons.tape",
                  *(f"CouponEditor.kind_buttons.{k}" for k in ("dcb", "enf", "dupont")),
-                 *(f"CouponEditor.{k}" for k in ("coupon_combo", "new_id_edit", "new_btn", "copy_btn", "delete_btn",
+                 *(f"CouponEditor.{k}" for k in ("coupon_combo", "new_id_edit", "new_btn", "copy_btn", "rename_btn", "delete_btn",
                                                  "length_spin", "width_spin", "crack_spin", "arm_thickness_spin",
                                                  "arm_material_edit", "tape_thickness_spin", "tape_material_edit"))):
         assert ids[name].text and ids[name].example, name

@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import logging
 import math
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Callable
@@ -35,7 +34,9 @@ from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.application.case_names import assigned_name, mentions, next_case_id
 from ap_pkg_matfit.application.example_loads import filled_text
+from ap_pkg_matfit.application.first_specimens import NEW_PACKAGE
 from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS, assign_needs_confirm, link_for
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.specimens import CaseSpec
@@ -51,7 +52,7 @@ COL = {"velocity": 2, "mass": 3, "end_time": 4, DT2MS_KEY: 5}
 # 방법·조합 화면(단계 18 E): 조건(m:key)·PKG 콤보 칸(바꾸면 바로 `assign_case`)
 COMBO_COLUMNS = ("케이스", "조건", "PKG", "속도 [mm/s]", "질량 [g]", "종료 시간 [s]", "Time step [s]")
 COMBO_COL = {"velocity": 3, "mass": 4, "end_time": 5, DT2MS_KEY: 6}
-C_COND, C_PKG = 1, 2
+C_CASE, C_COND, C_PKG = 0, 1, 2
 C_MODE = 3                        # 케이스마다 방식을 고르는 표(`modes=True`)의 방식 칸. 그 뒤 숫자 열은 하나씩 밀린다
 MODE_HEAD = "방식"
 # 표 머리글(7열을 1280 폭 왼쪽 카드에 가로 스크롤 없이: 숫자 열은 두 줄) · 열 폭 상한(칸 콤보 열, 숫자 열은 두 줄 머리글
@@ -66,10 +67,10 @@ LOAD_LABELS = {key: label.partition(" [")[0] for key, label in BULK_KEYS}      #
 LOAD_HEADS = dict(BULK_KEYS)                                                     # 하중 칸 → 단위를 붙인 이름(오류 글)
 TIMESTEP_TIP = ("Time step(DT2MS, *CONTROL_TIMESTEP) [s]. 음수면 mass scaling: 시간 간격이 |값|×TSSFAC보다 작은 요소에만 "
                 "질량을 더해 그 간격을 지킵니다. 비우면 지정 안 함(굽힘 0 = 끔, 소형충격은 시험기 .k 값 그대로).")
+RENAME_TIP = "두 번 누르면 이름을 바꿀 수 있습니다."
 TIMESTEP_OFF_TIP = "이 시험은 Time step(DT2MS)을 덱에 넣지 않습니다."
 VELOCITY_AUTO_TIP = "끝 변위와 종료 시간에서 계산합니다"
 MASS_TIP = "충격체 질량 [g]. 해석(덱)에는 ton으로 바꿔 넣습니다(1 g = 1e-6 ton)."
-_LOAD_SUFFIX = re.compile(r"_l\d+$")
 _log = logging.getLogger(__name__)
 
 
@@ -81,6 +82,11 @@ def condition_text(condition_id: str | None) -> str:
     return f"{key} · {m}" if sep and key else condition_id
 
 
+def _condition_name(condition_id: str | None) -> str:
+    """새 케이스 이름에 쓰는 조건 이름: 굽힘 `m:key` → key, CHIT은 방법 ID."""
+    return (condition_id or "").partition(":")[2] or condition_id or ""
+
+
 def _num(text: str) -> float:
     try:
         return float(text)
@@ -90,15 +96,6 @@ def _num(text: str) -> float:
 
 def _fmt(v: float) -> str:
     return f"{v:g}"
-
-
-def next_case_id(base: str, taken: set[str]) -> str:
-    """하중 추가 케이스 ID: `<base>_l2`, `_l3` …(base 끝의 `_lN`은 떼고 센다)."""
-    stem = _LOAD_SUFFIX.sub("", base)[:56]
-    n = 2
-    while f"{stem}_l{n}" in taken:
-        n += 1
-    return f"{stem}_l{n}"
 
 
 def _timestep_editable(test_id: str) -> bool:
@@ -193,7 +190,8 @@ class CaseLoadTable(QWidget):
     END_TIP_MANUAL = "직접 정한 값(데이터 등록·시험 레시피 반영 때 다시 계산하지 않음). 칸을 비우면 자동으로 돌아갑니다."
 
     materials_filled = Signal()          # [예제 하중 추가]가 재료 표의 빈칸에 시작값을 넣음(시편 설계 탭을 다시 읽게)
-    assigned = Signal(str)               # 조건·PKG 칸을 바꿔 케이스를 저장함(방법 화면, 인자 = 케이스 ID)
+    assigned = Signal(str)               # 조건·PKG 칸이나 이름을 바꿔 케이스를 저장함(방법 화면, 인자 = 케이스 ID)
+    case_renamed = Signal(str, str)      # 케이스 이름을 바꿔 저장함(옛 이름, 새 이름). `assigned`보다 먼저 낸다
 
     def __init__(self, keep: Callable[[Any], bool] = lambda _c: True, parent: QWidget | None = None,
                  combo: bool = False, noun: str = "PKG", modes: bool = False) -> None:
@@ -218,6 +216,7 @@ class CaseLoadTable(QWidget):
         self._spec_pkg: dict[str, str] = {}
         self.cases: list[Any] = []
         self._shown: list[dict[int, str]] = []        # 행마다 불러온 글(사람이 고친 칸 판정)
+        self._names: dict[str, str] = {}              # 이름을 바꿔 저장했지만 표에는 아직 옛 이름인 케이스 → 새 이름
         self.confirm: Callable[[str], bool] = lambda text: ask(self, "하중(케이스) 삭제", text)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -260,7 +259,8 @@ class CaseLoadTable(QWidget):
             if self.modes:
                 heads.insert(C_MODE, MODE_HEAD)
             self.table = FitTable(heads, "케이스가 없습니다. [하중 추가]로 만드세요.")
-            self.table.set_caps(COMBO_CAPS)
+            self.table.set_caps(COMBO_CAPS, grow=C_CASE)
+            self.table.setTextElideMode(Qt.ElideMiddle)      # 좁은 칸에서도 이름 끝의 PKG가 보이게(front_…mple)
         else:
             self.table = theme.Table(list(COLUMNS), "케이스가 없습니다. [하중 추가]로 만드세요.")
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -374,6 +374,10 @@ class CaseLoadTable(QWidget):
     def _item_changed(self, it: object = None) -> None:
         if self._loading:
             return
+        if isinstance(it, QTableWidgetItem) and it.column() == C_CASE:
+            if it.row() < len(self.cases) and it.text().strip() != self.cases[it.row()].case_id:      # 편집 칸이 닫힌 뒤에 다시 채운다
+                QTimer.singleShot(0, self, lambda old=self.cases[it.row()].case_id, new=it.text().strip(): self.rename_case(old, new))
+            return
         if isinstance(it, QTableWidgetItem) and it.data(theme.FAIL_ROLE) and it.row() < len(self.cases):
             key = next((k for k, c in self.col.items() if c == it.column()), None)     # 빨간 칸을 고치기 시작했다
             if key is not None:
@@ -400,10 +404,12 @@ class CaseLoadTable(QWidget):
         self._marked.clear()                             # 칸을 새로 만든다(빨간 칸 표시는 다음 저장 검사가 다시 단다)
         self._loading = True
         focus = self._focused_cell() if self.combo else None
+        focus = focus and (self._now(focus[0]), focus[1])
         if self.combo:
             self._read_specimens()
         try:
             self.cases = [c for c in cases if self._keep(c)]
+            self._names.clear()
             self._shown = []
             t = self.table
             t.setRowCount(len(self.cases))
@@ -420,7 +426,7 @@ class CaseLoadTable(QWidget):
                 if self.modes:
                     vals = (*vals[:C_MODE], "", *vals[C_MODE:])            # 방식 = 칸 콤보
                 ts_ok, vel_auto, mass_on = _timestep_editable(c.test_id), _velocity_auto(c), self._mass_on(c)
-                fixed = ((0, C_COND, C_PKG, C_MODE) if self.modes else (0, C_COND, C_PKG)) if self.combo else (0, 1)
+                fixed = (*(() if self._renamer else (C_CASE,)), *(self._cell_cols() if self.combo else (1,)))
                 for col, v in enumerate(vals):
                     it = QTableWidgetItem(v)
                     if col in fixed or (col == self.col["mass"] and not mass_on) \
@@ -440,8 +446,8 @@ class CaseLoadTable(QWidget):
                             it.setForeground(QColor(theme.TEXT_MUTED))
                     if col == self.col["velocity"] and (vel_auto or self._row_tip(c, "velocity")):
                         it.setToolTip(VELOCITY_AUTO_TIP if vel_auto else self._row_tip(c, "velocity"))
-                    if col == 0:
-                        it.setToolTip(c.case_id)
+                    if col == C_CASE:
+                        it.setToolTip(c.case_id + (f"\n{RENAME_TIP}" if self._renamer else ""))
                     t.setItem(r, col, it)
                 if self.combo:
                     self._combo_cells(r, c)
@@ -453,6 +459,11 @@ class CaseLoadTable(QWidget):
             self._restore_focus(*focus)
         self.delete_btn.setEnabled(bool(self.cases))
         self.refresh_new_row()
+
+    @property
+    def _renamer(self) -> Any:
+        """케이스 이름을 바꾸는 서비스(방법 화면만, 없으면 None)."""
+        return getattr(self._app, "specimens", None) if self.combo else None
 
     def _cell_cols(self) -> tuple[int, ...]:
         """칸 콤보 열: 조건·대상(+ 방식)."""
@@ -580,7 +591,8 @@ class CaseLoadTable(QWidget):
         (시험 데이터가 붙은 케이스 등)인지 보고, 거절이면 글을 보이고 칸을 저장값으로 돌린 뒤 아무것도 저장하지 않는다(고치던
         하중 글자는 칸에 남는다). 받을 바꾸기면 저장 안 한 하중 편집을 먼저 저장한다(그 행의 속도·종료 시간이 새 방식의 값으로
         잘못 들어가지 않게). 바꿨으면 True(안내 줄도). 거절·실패면 글을 보이고 칸을 저장값으로 돌린다."""
-        case = next((c for c in self.cases if c.case_id == case_id), None)
+        r = self._row_of(case_id)
+        case = self.cases[r] if r >= 0 else None
         if case is None or not test_id or test_id == case.test_id or self._app is None:
             return False
         from ap_pkg_matfit.ui.view_models import describe_error
@@ -633,9 +645,16 @@ class CaseLoadTable(QWidget):
                 w = self.table.cellWidget(r, col)
                 if isinstance(w, CellCombo) and w.pending:
                     w.discard()
-                    if self._set_mode(w.case_id, w.currentData()) if col == C_MODE else self._assign(w.case_id, col):
-                        done.append(w.case_id)
-        for cid in dict.fromkeys(done):
+                    cid = self._now(w.case_id)                           # 앞 칸(조건)이 이름을 바꿨을 수 있다
+                    if col != C_MODE:
+                        cid = self._assign(cid, col)
+                    elif not self._set_mode(cid, w.currentData()):
+                        cid = ""
+                    if cid:
+                        done.append(cid)
+        if self._names:                  # 표가 숨을 때는 부른 쪽이 다시 채우지 않는다: 옛 이름을 남기지 않는다
+            QTimer.singleShot(0, self, lambda: self._reload_keep_typed() if self._names else None)
+        for cid in dict.fromkeys(self._now(cid) for cid in done):
             QTimer.singleShot(0, self, lambda cid=cid: self.assigned.emit(cid))
         return done
 
@@ -654,24 +673,32 @@ class CaseLoadTable(QWidget):
             if w is not None and self._set_mode(case_id, w.currentData(), reload=True):
                 self.assigned.emit(case_id)
             return
-        if self._assign(case_id, col, reload=True):
-            self.assigned.emit(case_id)
+        if cid := self._assign(case_id, col, reload=True):
+            self.assigned.emit(cid)
 
-    def _assign(self, case_id: str, col: int, reload: bool = False) -> bool:
-        """(케이스, 칸)의 조건·PKG 칸 값으로 `assign_case`. 저장했으면 True(안내 줄도). `reload`면 표를 저장본으로 다시
-        채운다(실패·되돌림 때도)."""
-        r = next((i for i, c in enumerate(self.cases) if c.case_id == case_id), -1)
+    def _now(self, case_id: str) -> str:
+        """표의 케이스 이름 → 지금 저장된 이름(표를 다시 채우기 전에 이름을 바꿨을 수 있다)."""
+        return self._names.get(case_id, case_id)
+
+    def _row_of(self, case_id: str) -> int:
+        """지금 저장된 이름이 `case_id`인 행(없으면 -1)."""
+        return next((i for i, c in enumerate(self.cases) if self._now(c.case_id) == case_id), -1)
+
+    def _assign(self, case_id: str, col: int, reload: bool = False) -> str:
+        """(케이스, 칸)의 조건·PKG 칸 값으로 `assign_case`. 저장했으면 그 케이스의 이름(이름에 든 조건·PKG가 따라 바뀐 새 이름, 안내
+        줄도), 아니면 "". `reload`면 표를 저장본으로 다시 채운다(실패·되돌림 때도)."""
+        r = self._row_of(case_id)
         if r < 0:
-            return False
+            return ""
         cond_w = self.table.cellWidget(r, C_COND)
         pkg_w = self.table.cellWidget(r, C_PKG)
         cond = cond_w.currentData() if cond_w is not None else None
         if not cond:
-            return False
+            return ""
         p = pkg_w.currentData() if pkg_w is not None else None
         case = self.cases[r]
         if cond == case.condition_id and p == self._case_package(case):
-            return False                         # 고른 값이 저장값 그대로(목록에서 같은 항목을 다시 고름 등)
+            return ""                         # 고른 값이 저장값 그대로(목록에서 같은 항목을 다시 고름 등)
         pkgs = tuple(self._packages(cond))
         if col == C_COND or p not in pkgs:      # 조건을 바꾸면 그 방법 적용 PKG 중 지금 PKG(없으면 첫 PKG)
             p = p if p in pkgs else (pkgs[0] if pkgs else None)
@@ -680,7 +707,7 @@ class CaseLoadTable(QWidget):
                              "탭에서 켜세요.", "danger")
             if reload:
                 self._reload_keep_typed()
-            return False
+            return ""
         from ap_pkg_matfit.ui.view_models import describe_error
         try:
             note = self._app.recipe_links.assign_case(case_id, cond, p)
@@ -688,12 +715,55 @@ class CaseLoadTable(QWidget):
             self.notice.emit(describe_error(e), "danger")
             if reload:
                 self._reload_keep_typed()
-            return False
+            return ""
+        name = self._follow_name(case_id, (_condition_name(case.condition_id), self._case_package(case) or ""),
+                                 (_condition_name(cond), p))
         if reload:
             self._reload_keep_typed()
-        self.notice.emit(f"{case_id}: 조건 {condition_text(cond)} · {self.noun} {p}" + (f" — {note}" if note else ""),
-                         "warning" if assign_needs_confirm(note) else "success")
-        return True
+        text = f"{name}: 조건 {condition_text(cond)} · {self.noun} {p}" + (f" — {note}" if note else "")
+        if name != case_id:
+            text = f"{text.rstrip('.')}. 케이스 이름도 {case_id}에서 바꿨습니다."
+        self.notice.emit(text, "warning" if assign_needs_confirm(note) else "success")
+        return name
+
+    # ---------------------------------------------------------------- 케이스 이름
+    def _follow_name(self, case_id: str, before: tuple[str, str], after: tuple[str, str]) -> str:
+        """케이스의 (조건 이름, 대상)을 바꿔 저장한 뒤: 이름에 든 옛 조건·대상을 새 것으로 바꾼다. 반환 = 지금 이름."""
+        if self._renamer is None:
+            return case_id
+        try:
+            name = assigned_name(case_id, before, after, {c.case_id for c in self._app.project_service.load().cases})
+            if name != case_id:
+                self._save_name(case_id, name)
+            return name
+        except Exception:  # noqa: BLE001 - 조건·대상은 이미 저장했다. 이름은 칸에서 고칠 수 있다
+            _log.exception("케이스 이름을 바꾸지 못함: %s", case_id)
+            return case_id
+
+    def _save_name(self, old: str, new: str) -> None:
+        self._renamer.rename_case(old, new)
+        self._names[next((k for k, v in self._names.items() if v == old), old)] = new
+        self.case_renamed.emit(old, new)
+
+    def rename_case(self, old: str, new: str) -> bool:
+        """[케이스] 칸에서 고친 이름으로 바꿔 저장한다. 쓸 수 없는 이름이면 까닭을 보이고 칸을 되돌린다. 고치던 하중 글자는 남는다."""
+        if self._renamer is None:
+            return False
+        from ap_pkg_matfit.ui.view_models import describe_error
+        self.commit_pending()
+        old = self._now(old)
+        ok = old != new
+        if ok:
+            try:
+                self._save_name(old, new)
+            except Exception as e:  # noqa: BLE001
+                self.notice.emit(f"케이스 이름을 바꾸지 않았습니다 — {describe_error(e)}", "danger")
+                ok = False
+        self._reload_keep_typed()
+        if ok:
+            self.notice.emit(f"케이스 이름을 바꿨습니다: {old} → {new}.", "success")
+            self.assigned.emit(new)
+        return ok
 
     def _reload_keep_typed(self) -> None:
         if self._app is not None:
@@ -702,11 +772,13 @@ class CaseLoadTable(QWidget):
     def sync_cases(self, cases) -> None:  # noqa: ANN001
         """케이스 목록만 다시 맞춘다(조건 삭제·확정 뒤 등). 사람이 고친 칸(불러온 글과 다른 칸)의 글자만 그대로 두고, 안 고친
         칸은 새 저장값을 보인다 — 확정 뒤 다시 계산된 종료 시간이 옛 글로 남으면 [하중 저장]이 그 값을 직접 정한 값으로 저장한다."""
+        if self.commit_pending() and self._app is not None:
+            cases = self._app.project_service.load().cases
         typed: dict[str, dict[int, str]] = {}
         for r, c in enumerate(self.cases):
             for col in self.col.values():
                 if self._changed_text(r, col) is not None:
-                    typed.setdefault(c.case_id, {})[col] = self.table.item(r, col).text()
+                    typed.setdefault(self._now(c.case_id), {})[col] = self.table.item(r, col).text()
         self.load(cases)
         self._loading = True
         try:
@@ -774,20 +846,21 @@ class CaseLoadTable(QWidget):
             if c.case_id not in changed:
                 continue
             edits, auto = self._edits(r), _velocity_auto(c)
+            cid = self._now(c.case_id)
             with service.hold_lock():
-                fresh = service.load().case(c.case_id)
+                fresh = service.load().case(cid)
                 new = _with_edits(fresh or c, edits)
                 _check_load(new, auto)
                 if fresh is None:
                     continue                  # 그사이 지운 케이스: 저장할 곳이 없다
                 service.update_case(new)
             manual = bool(new.end_time_manual)
-            note = f"{c.case_id} 하중"
+            note = f"{cid} 하중"
             if manual:
                 note += "(종료 시간 직접)"
             if fresh.dataset_id and (auto or not manual):      # 속도를 계산하는 시험은 직접 정한 종료 시간에 속도를 맞춘다
                 try:
-                    service.apply_auto_end_time(c.case_id)
+                    service.apply_auto_end_time(cid)
                     note += "" if manual else "(종료 시간 재계산)"
                 except MatfitError:
                     pass                  # 레시피 미연결 등: 종료 시간은 그대로
@@ -958,7 +1031,7 @@ class CaseLoadTable(QWidget):
 
     def _add_combo_case(self) -> str | None:
         """방법 화면 [하중 추가]: 고른 행이 있으면 그 하중을 복사(데이터·연결 비움)한 뒤 조건·PKG를 적용(`assign_case`).
-        테이프·압축(연결의 `new_case_id`)에서 고른 조건·시편이 그 행과 다르면 ID는 행이 아니라 고른 조건·시편에서 짓는다. 고른 행이 없으면 조건의 새 케이스(`case_for_condition`, 시편 = `specimen_for(PKG)`) → 추가 → 자동 연결(`autolink_new_case`):
+        고른 조건·대상이 그 행과 다르거나 그 행의 이름이 다른 PKG를 가리키면 ID는 행이 아니라 고른 조건·대상에서 짓는다. 고른 행이 없으면 조건의 새 케이스(`case_for_condition`, 시편 = `specimen_for(PKG)`) → 추가 → 자동 연결(`autolink_new_case`):
         확정된 조합이면 바로 연결, 아니면 "조합 m--p 미확정 — [시험 레시피 확정]" 안내."""
         from ap_pkg_matfit.ui.view_models import describe_error
         cond = self.new_cond.currentData()
@@ -972,7 +1045,7 @@ class CaseLoadTable(QWidget):
         links = self._app.recipe_links
         rows = self.selected_rows()
         src = self.cases[rows[0]] if rows else None
-        key = cond.partition(":")[2] or cond
+        key = _condition_name(cond)
         tab_link = RECIPE_LINKS.get(self._kind)
         naming = tab_link.new_case_id if tab_link is not None else ""   # 새 케이스 ID 짓는 법(`RecipeLink.new_case_id`)
         added = ""                                       # 추가한 뒤 실패해도 남는 케이스(조건 새 케이스: 연결만 못 함)
@@ -984,7 +1057,8 @@ class CaseLoadTable(QWidget):
             specs = {sp.specimen_id for sp in m0.specimens}
             tag = self._new_case_tag(src)
             if src is not None and self._linkable(src):
-                other = naming == "target_tag" or (bool(naming) and (src.condition_id != cond or self._case_package(src) != p))
+                other = (naming == "target_tag" or src.condition_id != cond or self._case_package(src) != p
+                         or self._misnamed(src.case_id, p, m0))
                 cid = self.new_id.text().strip() or (self._combo_case_id(naming, key, p, taken, tag) if other
                                                      else next_case_id(src.case_id, taken))
                 link = link_for(src)
@@ -1067,6 +1141,12 @@ class CaseLoadTable(QWidget):
         if done.filled:
             out.append("가상 시험 데이터와 찾아야 할 값은 3. 시험 케이스·데이터에 있습니다")
         return ". ".join(out) + "."
+
+    @staticmethod
+    def _misnamed(case_id: str, package_id: str, m: Any) -> bool:
+        """이름에 든 PKG·시편 ID가 그 케이스의 것이 아닌가(대상을 바꾸기 전 이름이 남은 케이스). 새 프로젝트의 처음 PKG ID는 지웠어도 본다."""
+        others = {q.package_id for q in m.packages} | {NEW_PACKAGE.package_id}
+        return not mentions(case_id, package_id) and any(mentions(case_id, q) for q in others)
 
     def _as_new_mode(self, case: Any) -> Any:
         """방식 칸이 있는 표: 새 케이스를 추가 줄 [방식 ▾]의 시험으로(`RecipeLink.retarget`, 데이터가 없는 새 케이스라 늘 됨)."""

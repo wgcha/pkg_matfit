@@ -310,7 +310,7 @@ class VirtualTestService:
         case = built.case
         if objective is not None and case.dataset_id is not None \
                 and self._files.exists(dataset_meta_path(case.dataset_id)):
-            obs = load_observation(self._files, dataset_meta_path(case.dataset_id))
+            obs = load_observation(self._files, dataset_meta_path(case.dataset_id), case_id=cid)
             ev = evaluate(obs, result, objective, built.geometry.flexure)
         primary = result.curve(built.profile.curve)
         ref = self._files.write_bytes_atomic(

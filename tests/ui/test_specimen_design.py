@@ -35,32 +35,33 @@ def test_without_a_project_the_buttons_say_what_to_do_first(make_window, project
     app = project.app()
     mp = make_window(app).pages["model"]
     todo = "1. 환경에서 프로젝트를 먼저 만들거나 여세요"
-    assert (mp.pkg_copy_btn.text(), mp.pkg_save_btn.text()) == ("새로 만들기", "PKG 저장")
-    for b in (mp.pkg_copy_btn, mp.pkg_save_btn):
+    buttons = (*mp.manage_buttons(), mp.pkg_save_btn)
+    assert [b.text() for b in buttons] == ["새로 만들기", "복사", "ID 변경", "삭제", "PKG 저장"]
+    for b in buttons:
         assert not b.isEnabled() and todo in b.toolTip()
     assert todo in mp.pkg_message.text()
     assert not mp.coupon_editor.isVisibleTo(mp) and not mp.pkg_preview.isVisibleTo(mp)
     assert not mp.save_package() and todo in mp.pkg_message.text()           # 시험 탭의 저장도 이 길로 온다
     away.rename(made)
     mp.reload_project()
-    assert mp.pkg_copy_btn.text() == "PKG 복사" and mp.pkg_copy_btn.isEnabled() and mp.pkg_save_btn.isEnabled()
+    assert all(b.isEnabled() for b in buttons)
     assert mp.pkg_preview.isVisibleTo(mp) and mp.package_editor.isEnabled()
-    assert todo not in mp.pkg_message.text() + mp.pkg_copy_btn.toolTip() + mp.pkg_save_btn.toolTip()
+    assert todo not in mp.pkg_message.text() + "".join(b.toolTip() for b in buttons)
 
 
 def test_first_pkg_is_made_with_the_button(make_window, project):
     app = _empty(project)
     mp = make_window(app).pages["model"]
-    assert mp.pkg_copy_btn.text() == "새로 만들기" and "[새로 만들기]" in mp.pkg_message.text()
+    assert [b.isEnabled() for b in mp.manage_buttons()] == [True, False, False, False] and "[새로 만들기]" in mp.pkg_message.text()
     assert not mp.pkg_save_btn.isEnabled() and not mp.package_editor.isEnabled()
     assert not mp.save_package() and _pkgs(app) == {}                 # 예전에는 ID ""로 저장했다
     mp.pkg_new_id.setText("Bad ID")
-    mp.pkg_copy_btn.click()
+    mp.pkg_new_btn.click()
     assert _pkgs(app) == {} and "소문자" in mp.pkg_message.text()
     mp.pkg_new_id.clear()
-    mp.pkg_copy_btn.click()
+    mp.pkg_new_btn.click()
     assert list(_pkgs(app)) == ["pkg_a"] and len(_pkgs(app)["pkg_a"].layers) == 2
-    assert mp.pkg_copy_btn.text() == "PKG 복사" and mp.pkg_combo.currentData() == "pkg_a"
+    assert all(b.isEnabled() for b in mp.manage_buttons()) and mp.pkg_combo.currentData() == "pkg_a"
     mp.package_editor.length_spin.setValue(9.0)
     mp.pkg_save_btn.click()
     assert _pkgs(app)["pkg_a"].length_mm == 9.0, mp.pkg_message.text()
@@ -120,7 +121,7 @@ def test_delete_asks_about_unsaved_material_values_first(make_window, project):
     mp, ce = _tape_side(make_window, app, "dcb")
     mt, asked = mp.material_table, []
     mt.set_value("tape", "coh_t0", "0.77")
-    ce.confirm_delete = lambda _text: asked.append("확인창") or True
+    mp.run_manage_dialog = lambda dlg: asked.append("확인창") or dlg.submit()
     mp.confirm_switch = lambda to: asked.append(to) or "cancel"
     ce.delete_btn.click()
     assert asked == ["삭제"] and ce.coupon_id == "dcb_demo" and mt.cell_text("tape", "coh_t0") == "0.77"
@@ -274,7 +275,7 @@ def test_step_two_leads_to_the_design_tab_and_the_first_specimen_becomes_the_tar
     assert p.method().applies_to == () and p.steps.steps[1].text().endswith(f": {noun} 없음")
     p.steps.clicked.emit(1)
     assert mp.sub_tabs.currentIndex() == mp.pkg_tab_index and mp._tape_side() == (side == "tape")     # noqa: SLF001
-    new = mp.pkg_copy_btn if side == "pkg" else mp.coupon_editor.new_btn
+    new = mp.pkg_new_btn if side == "pkg" else mp.coupon_editor.new_btn
     new.click()
     first = ("pkg_a" if side == "pkg" else "dcb",)
     assert p.method().applies_to == first
@@ -299,7 +300,7 @@ def test_one_recipe_that_cannot_take_the_pkg_does_not_stop_the_others(make_windo
     stuck, empty = _recipes_without_a_target(app)
     mp = make_window(app).pages["model"]
     mp.pkg_new_id.setText("pkg_new")
-    mp.pkg_copy_btn.click()
+    mp.pkg_new_btn.click()
     svc = app.recipe_links.service("bend")
     assert (svc.method(stuck).applies_to, svc.method(empty).applies_to) == (("pkg_a",), ("pkg_new",))
     said = mp.pkg_message.text()

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFram
                                QSizePolicy, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.project_service import dataset_meta_path
+from ap_pkg_matfit.application.specimen_manage import renamed_study
 from ap_pkg_matfit.application.verify_plan import package_materials
 from ap_pkg_matfit.domain.geometry import COMPRESSION_TESTS, TAPE_TESTS, is_compression, is_specimen
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
@@ -372,6 +373,16 @@ class VerifyPlanPanel(QWidget):
         self.fill_profiles()
         self._fill_all()
         self._edited()
+
+    def names_changed(self, packages: Mapping[str, str], cases: Mapping[str, str]) -> None:
+        """PKG·시편 ID나 케이스 이름을 바꿨다(저장된 설정은 이미 새 이름이다): 편집 중인 설정도 새 이름으로."""
+        if self._svc is None or self._study is None:
+            return
+        self._study = renamed_study(self._study, packages, cases)
+        try:
+            self._saved_hash = study_hash(normalized(self._svc.load_study()))
+        except Exception:  # noqa: BLE001 - 읽지 못하면 다음 자동 저장이 새 이름으로 쓴다
+            self._saved_hash = ""
 
     # ---------------------------------------------------------------- 상태
 

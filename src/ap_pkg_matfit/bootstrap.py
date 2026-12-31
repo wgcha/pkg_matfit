@@ -51,6 +51,7 @@ from ap_pkg_matfit.application.run_reader import RunReader
 from ap_pkg_matfit.application.run_service import RunService
 from ap_pkg_matfit.application.specimen_library import SPECIMEN_SPACE, SpecimenLibraryService
 from ap_pkg_matfit.application.specimen_library_builtin import builtin_specimens
+from ap_pkg_matfit.application.specimen_manage import SpecimenManager
 from ap_pkg_matfit.application.tape_impact_recipes import TAPE_IMPACT_LINK, TapeImpactRecipeService
 from ap_pkg_matfit.application.tape_recipes import TAPE_LINK, TapeRecipeService
 from ap_pkg_matfit.application.tape_shear_recipes import TAPE_SHEAR_LINK, TapeShearRecipeService
@@ -79,8 +80,8 @@ from ap_pkg_matfit.infrastructure.files.version_guard import (
 )
 from ap_pkg_matfit.infrastructure.files.tree_copier import LocalTreeCopier, _ReadOnlyFiles
 from ap_pkg_matfit.infrastructure.files.recipe_library_files import load_builtin_recipes
-from ap_pkg_matfit.infrastructure.files.recipe_io import (YamlJsonRecipeReader, join_case_refs, prune_case_refs,
-                                                         retarget_profile_refs)
+from ap_pkg_matfit.infrastructure.files.recipe_io import (YamlJsonRecipeReader, join_case_refs, package_plan_refs,
+                                                         prune_case_refs, rename_plan_refs, retarget_profile_refs)
 from ap_pkg_matfit.infrastructure.files.user_settings import (
     JsonUserSettings, ReadOnlyUserSettings, default_settings_path,
 )
@@ -183,6 +184,7 @@ class App:
     matnexus_curves: MatNexusCurves | None = None      # 단계 32: MatNexus의 시험 곡선을 받아 시험 데이터로 넣기
     goal_advisor: GoalAdvisor | None = None            # 단계 38: 굽힘 '맞출 목표' 제안(실행 전·후)
     bend_strength: BendStrengthService | None = None   # 단계 38: 굽힘 시험의 첫 파손 하중에서 구한 층별 강도
+    specimens: SpecimenManager | None = None           # 단계 41: PKG·시편 ID 바꾸기·복사·삭제
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -334,7 +336,6 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     links = RecipeLinkService(files, registry, projects, {
         RIG_LINK.kind: rig_recipes, TAPE_LINK.kind: tape_recipes, TAPE_IMPACT_LINK.kind: tape_impact_recipes,
         TAPE_SHEAR_LINK.kind: tape_shear_recipes})
-    projects.attach_methods_for(links.methods_for, links.method_tabs)   # 시편 삭제: 대상으로 켠 시험 레시피가 있으면 거절
     projects.attach_recipe_tabs(links.recipe_tabs)          # 시험 레시피만 있는 시험의 탭도 보인다
     projects.attach_recipe_pruner(prune_case_refs)          # 케이스 삭제 → 레시피 단계 참조 정리
     projects.attach_recipe_joiner(join_case_refs)           # 케이스 추가 → 같은 시험의 피팅 단계에 넣기
@@ -423,7 +424,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                knowledge=knowledge, recipe_library=recipe_library, specimen_library=specimen_library,
                version_guard=version_guard, example_loads=examples,
                matnexus_cards=MatNexusImport(material_cards, *matnexus_server), matnexus_curves=MatNexusCurves(*matnexus_server),
-               goal_advisor=goals, bend_strength=strength)
+               goal_advisor=goals, bend_strength=strength,
+               specimens=SpecimenManager(files, projects, links, package_plan_refs, rename_plan_refs))
 
 
 def backup_settings_on_update() -> Path | None:

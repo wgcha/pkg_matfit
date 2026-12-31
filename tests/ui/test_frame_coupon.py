@@ -16,6 +16,7 @@ from ap_pkg_matfit.domain.tape_frame import new_frame
 from ap_pkg_matfit.ui.coupon_diagram import FRAME_DESCRIPTIONS
 from ap_pkg_matfit.ui.pages.material_table import COHESIVE_COLUMNS, PARAMS
 from ap_pkg_matfit.ui.variable_diagram import ACCENT
+from tests.fixtures.specimen_dialogs import confirm_manage
 
 RATE = {"coh_t1": "0.8", "coh_edot_t": "50", "coh_g1c_inf": "1.2", "coh_edot_g1": "200"}       # 속도 값(예시)
 
@@ -98,7 +99,7 @@ def test_three_kinds(make_window, project):
     mt.extra_check.setChecked(True)
     assert ce.select_kind("dupont") and not mt.extra_check.isChecked()
     assert ce.copy_coupon() == "dupont_2" and set(_frames(app)) == {"dupont", "dupont_2"}
-    ce.confirm_delete = lambda _text: True
+    confirm_manage(mp)
     assert ce.delete_coupon() and set(_frames(app)) == {"dupont"} and ce.coupon_id == "dupont"
 
 

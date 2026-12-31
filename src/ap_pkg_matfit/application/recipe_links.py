@@ -104,9 +104,8 @@ class RecipeLink:
     by_materials: bool = False           # 테이프 이름이 같으면 대상이 여럿이어도 한 계획에 쓴다(계획의 대상은 재료 번호·카드만 정한다)
     per_case_test: bool = False          # 케이스마다 같은 연결·같은 탭의 시험 중 하나를 고른다(`retarget`, 압축: 준정적·충격).
                                          # 확정 해시에 시험이 들어가지 않는 연결만 켠다(굽힘은 방법이 시험을 정한다)
-    new_case_id: str = ""                # 방법 화면 [하중 추가]의 새 케이스 ID: "" = 고른 행을 복사하면 그 ID에 번호, 고른 행이
-                                         # 없으면 "조건키_대상"(굽힘). "condition_target" = 고른 행과 조건·대상이 다르면 그 조건·대상
-                                         # 에서 "조건키_대상"(테이프 정적). "target" = 그때 대상 이름만(테이프 고속: 조건
+    new_case_id: str = ""                # 방법 화면 [하중 추가]의 새 케이스 ID. 고른 행과 조건·대상이 같으면 그 행 ID에 번호, 다르거나
+                                         # 고른 행이 없으면: "" = "조건키_대상"(front_pkg_a), "target" = 대상 이름만(테이프 고속: 조건
                                          # 이름이 길어 좁은 칸에서도 끝 번호가 보이게). "target_tag" = 늘 대상 이름 + 새 케이스
                                          # 방식의 기호(`TestKind.case_tag`) + 1부터 빈 번호(압축: cyl_s1·cyl_i1 — 조건이 하나라
                                          # 조건 키를 넣지 않고, 좁은 칸에서도 시편·방식·번호가 보이게)
@@ -607,15 +606,6 @@ class RecipeLinkService:
                         out.append(ComboStatus(k, m, p, f"{m}{COMBO_SEP}{p}", "미확정", e.message, None, ()))
         return tuple(out)
 
-    def methods_for(self, package: "PackageSpec") -> tuple[str, ...]:
-        """이 PKG(시편)를 대상으로 켠 시험 레시피 이름(종류 순서). 이 대상을 쓸 수 없는 시험에 남은 이름(예: 굽힘 레시피의 테이프
-        시편)과 읽을 수 없는 방법은 뺀다. 시편 삭제를 거절할 때 쓴다."""
-        return tuple(m for _tab, m in self._aimed(package))
-
-    def method_tabs(self, package: "PackageSpec") -> tuple[str, ...]:
-        """`methods_for`의 시험 레시피가 있는 모델 탭의 이름(같은 순서, 겹치지 않게)."""
-        return tuple(dict.fromkeys(tab for tab, _m in self._aimed(package)))
-
     def recipe_tabs(self) -> tuple[str, ...]:
         """시험 레시피가 하나라도 있는 모델 탭 키(카탈로그 순서). 목록을 읽을 수 없는 종류는 뺀다."""
         have = set()
@@ -627,8 +617,9 @@ class RecipeLinkService:
                 continue
         return tuple(dict.fromkeys(k.model_tab for k in TEST_KINDS.all() if k.recipe_link in have))
 
-    def _aimed(self, package: "PackageSpec") -> Iterator[tuple[str, str]]:
-        """이 시편을 대상으로 켠 시험 레시피의 (모델 탭 이름, 방법 ID)."""
+    def aimed(self, package: "PackageSpec") -> Iterator[tuple[str, str]]:
+        """이 PKG·시편을 대상으로 켠 시험 레시피의 (모델 탭 이름, 방법 ID). 종류 순서. 이 대상을 쓸 수 없는 시험에 남은 이름(예: 굽힘
+        레시피의 테이프 시편)과 읽을 수 없는 방법은 뺀다."""
         tabs = {k.recipe_link: k.model_tab_label for k in TEST_KINDS.all() if package_test_issue(package, k.test_id) is None}
         for k in self._combo_kinds(None):
             if k not in tabs:

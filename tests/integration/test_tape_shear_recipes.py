@@ -288,12 +288,10 @@ def test_fast_tests_do_not_take_values_from_each_other(statics):
 def test_a_target_specimen_names_the_tabs_that_use_it(env):
     for cid in SHEAR_CASES:
         env.ps.delete_case(cid)
-    def told() -> str:
-        with pytest.raises(MatfitError) as e:
-            env.ps.delete_package(SHEAR_A)
-        return e.value.message
-    assert told() == (f"시편 {SHEAR_A}를 대상으로 켠 시험 레시피가 있어 지울 수 없습니다: {METHOD}. 테이프 고속 전단 탭의 대상 시편에서 먼저 끄세요")
+    def told() -> tuple[tuple[str, str], ...]:
+        return env.app.specimens.usage(SHEAR_A).methods
+    assert told() == (("테이프 고속 전단", METHOD),)
     env.links.set_applies_to(TAPE_IMPACT_LINK.kind, NORMAL_METHOD, (NORMAL_FRAME, SHEAR_A))
-    assert told().endswith(f": {NORMAL_METHOD}, {METHOD}. 테이프 고속, 테이프 고속 전단 탭의 대상 시편에서 먼저 끄세요")
+    assert told() == (("테이프 고속", NORMAL_METHOD), ("테이프 고속 전단", METHOD))
     env.links.set_applies_to(TAPE_SHEAR_LINK.kind, METHOD, (SHEAR_B,))
-    assert told().endswith(f": {NORMAL_METHOD}. 테이프 고속 탭의 대상 시편에서 먼저 끄세요")
+    assert told() == (("테이프 고속", NORMAL_METHOD),)

@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -100,6 +100,16 @@ def split_combo(recipe_id: str) -> tuple[str, str] | None:
     return m, p
 
 
+def carry_order(confirmed: Sequence[str], wanted: Collection[str]) -> tuple[str, ...]:
+    """이어 옮길 확정 해시를 확정한 순서로(확정 목록에 없는 것은 앞에 — 끝이 최신이다)."""
+    return (*sorted(set(wanted) - set(confirmed)), *(h for h in confirmed if h in wanted))
+
+
+def swapped_targets(applies_to: Sequence[str], old: str, new: str | None) -> tuple[str, ...]:
+    """대상 목록에서 `old`를 `new`로 바꾼 것(None이면 뺀 것). 순서는 그대로, 겹치면 하나만."""
+    return tuple(dict.fromkeys(q for p in applies_to if (q := new if p == old else p) is not None))
+
+
 def condition_method(condition_id: str) -> str:
     """케이스 condition_id의 방법 ID(굽힘 "<m>:<key>" → m, CHIT "<m>" → m)."""
     return str(condition_id).partition(CONDITION_SEP)[0]
@@ -172,6 +182,10 @@ class ComboSource(Protocol):
     def sync_cases(self, method_id: str, package_id: str) -> tuple[str, ...]: ...
 
     def autolink_combo(self, snapshot: Any) -> tuple[str, ...]: ...
+
+    def replace_target(self, method_id: str, old: str, new: str | None) -> bool: ...
+
+    def carry_combo(self, method_id: str, old: str, new: str, hashes: Collection[str]) -> tuple[str, ...]: ...
 
 
 # ---------------------------------------------------------------- 목록 파일(index.json): recipes = 조합 ID, methods = 방법 ID

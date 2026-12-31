@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator, Mapping
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -20,7 +21,8 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 
 __all__ = ["OptimizerSpec", "GateRef", "StageSpec", "ProjectInputs", "ValidationSpec", "PublishSpec",
-           "RecipeSpec", "YamlJsonRecipeReader", "load_recipe_text", "SCHEMA_PATH", "join_case_refs", "prune_case_refs", "retarget_profile_refs"]
+           "RecipeSpec", "YamlJsonRecipeReader", "load_recipe_text", "SCHEMA_PATH", "join_case_refs", "prune_case_refs", "retarget_profile_refs",
+           "package_plan_refs", "rename_plan_refs"]
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "resources" / "schemas" / "recipe-v1.schema.json"
 
@@ -308,3 +310,70 @@ def retarget_profile_refs(files: ProjectFiles, old: str, new: str) -> tuple[str,
         files.write_bytes_atomic(rel, body.encode("utf-8"), kind="recipe")
         out.append(rel)
     return tuple(out)
+
+
+def _plan_files(files: ProjectFiles) -> Iterator[tuple[str, str, str, dict]]:
+    """`recipes/` 계획 파일의 (경로, 형식, 글, 내용). 읽을 수 없는 파일은 건너뛴다."""
+    lister = getattr(files, "list_names", None)
+    for rel in lister("recipes", "") if lister is not None else ():
+        low = rel.lower()
+        fmt = "json" if low.endswith(".json") else "yaml" if low.endswith((".yaml", ".yml")) else None
+        if fmt is None:
+            continue
+        try:
+            text = files.read_bytes(rel).decode("utf-8")
+            data = json.loads(text) if fmt == "json" else yaml.safe_load(text)
+        except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError, MatfitError):
+            continue
+        if isinstance(data, dict):
+            yield rel, fmt, text, data
+
+
+def _plan_package(data: dict) -> object:
+    inputs = data.get("project_inputs")
+    return inputs.get("package") if isinstance(inputs, dict) else None
+
+
+def package_plan_refs(files: ProjectFiles, package_id: str) -> tuple[str, ...]:
+    """계획 대상(`project_inputs.package`)이 `package_id`인 `recipes/` 파일 경로."""
+    return tuple(rel for rel, _fmt, _text, data in _plan_files(files) if _plan_package(data) == package_id)
+
+
+def rename_plan_refs(files: ProjectFiles, packages: Mapping[str, str], cases: Mapping[str, str]) -> tuple[str, ...]:
+    """PKG·시편 ID(`packages`)나 케이스 이름(`cases`)을 바꿀 때 계획 파일의 대상과 단계의 케이스도 옛 이름 → 새 이름으로 바꾼다. YAML은 그
+    이름만 고쳐 주석·서식을 지킨다. 반환 = 바꾼 파일 경로."""
+    out: list[str] = []
+    for rel, fmt, text, data in tuple(_plan_files(files)):
+        swaps: list[tuple[str, str, str]] = []             # (줄 앞에 있는 칸 이름, 옛 이름, 새 이름)
+        target = _plan_package(data)
+        if isinstance(target, str) and target in packages:
+            data["project_inputs"]["package"] = packages[target]
+            swaps.append(("package", target, packages[target]))
+        for st in data["stages"] if isinstance(data.get("stages"), list) else ():
+            if isinstance(st, dict) and isinstance(st.get("cases"), list) and any(c in cases for c in st["cases"] if isinstance(c, str)):
+                swaps += [("", c, cases[c]) for c in st["cases"] if isinstance(c, str) and c in cases]
+                st["cases"] = [cases.get(c, c) if isinstance(c, str) else c for c in st["cases"]]
+        if not swaps:
+            continue
+        body = json.dumps(data, ensure_ascii=False, indent=2) + "\n" if fmt == "json" else _renamed_text(text, swaps, data)
+        files.write_bytes_atomic(rel, body.encode("utf-8"), kind="recipe")
+        out.append(rel)
+    return tuple(out)
+
+
+def _renamed_text(text: str, swaps: list[tuple[str, str, str]], data: dict) -> str:
+    """이름만 고친 YAML. 그 결과가 `data`와 다르면(같은 글이 다른 뜻으로도 쓰임) 전체를 다시 쓴 글(주석은 사라진다)."""
+    names = {old: new for field, old, new in swaps if not field}
+    body = text
+    if names:
+        body = re.sub("|".join(rf"(?<![\w.@-]){re.escape(n)}(?![\w.@-])" for n in sorted(names, key=len, reverse=True)),
+                      lambda m: names[m.group()], body)
+    for field, old, new in swaps:
+        if field:
+            body = re.sub(rf"(\b{field}:[ \t]*['\"]?){re.escape(old)}(?![\w.@-])", rf"\g<1>{new}", body, count=1)
+    try:
+        if yaml.safe_load(body) == data:
+            return body
+    except yaml.YAMLError:
+        pass
+    return yaml.safe_dump(data, allow_unicode=True, sort_keys=False, default_flow_style=None)

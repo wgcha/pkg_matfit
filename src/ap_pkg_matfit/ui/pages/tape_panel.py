@@ -226,7 +226,7 @@ class TapePanel(RecipeLibraryActions, ComboLinkState, SpecimenFlow, TestPanelFra
         self.add_flow_tabs()
         self.loads.hint.setText(LOAD_HINT)
         self.loads.table.setColumnHidden(self.loads.col["mass"], True)     # 충격체가 없다. 그 폭을 시편 이름과 속도에 쓴다
-        self.loads.table.set_caps(LOAD_CAPS)
+        self.loads.table.set_caps(LOAD_CAPS, grow=0)
         for key in ("velocity", "mass"):                                    # 자동 계산하거나 쓰지 않는 값은 한꺼번에 바꿀 수 없다
             self.loads.bulk_key.removeItem(self.loads.bulk_key.findData(key))
         self.load_save_btn.setToolTip("바꾼 종료 시간·Time step만 케이스에 저장합니다(시험 레시피와 무관, 다시 확정 불필요).")

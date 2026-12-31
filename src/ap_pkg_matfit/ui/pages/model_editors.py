@@ -15,6 +15,8 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ap_pkg_matfit.application.method_fields import JIG_LIMITS
+from ap_pkg_matfit.application.project_service import MAX_NEW_PACKAGE_ID
+from ap_pkg_matfit.application.specimen_manage import new_id_problem
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (MAX_BLOCKS, MAX_LAYERS, Block, Layer, PackageSpec, block_centers,
                                            block_layer_indices, block_z_ranges, material_modes, mold_indices,
@@ -165,22 +167,12 @@ def _package_errors(pkg: PackageSpec) -> tuple[Issue, ...]:
     return tuple(i for i in issues if i.severity == "error")
 
 
-PKG_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-PKG_ID_MAX = 21                 # 새 PKG·시편 ID 최대 글자 수(조합 ID 규칙, ProjectService.update_package와 같다)
-PKG_ID_TIP = f"영문 소문자·숫자·_·-, 첫 글자는 소문자나 숫자, {PKG_ID_MAX}자 이내"
+PKG_ID_TIP = f"영문 소문자·숫자·_·-, 첫 글자는 소문자나 숫자, {MAX_NEW_PACKAGE_ID}자 이내"
 
 
 def check_package_id(package_id: str, taken: set[str], what: str = "PKG") -> str:
-    """새 ID 검사: 형식·길이·중복. what = 글에 쓰는 이름("PKG" | "시편"). 문제가 없으면 "", 있으면 안내 글."""
-    if not package_id:
-        return f"새 {what} ID를 입력하세요(예: pkg_b)."
-    if not PKG_ID_RE.fullmatch(package_id):
-        return f"{what} ID 형식 오류: {package_id!r} — {PKG_ID_TIP}"
-    if len(package_id) > PKG_ID_MAX:
-        return f"{what} ID는 {PKG_ID_MAX}자 이내여야 합니다({len(package_id)}자)."
-    if package_id in taken:
-        return f"이미 있는 {what} ID입니다: {package_id}"
-    return ""
+    """새 ID 검사(`new_id_problem`). what = 글에 쓰는 이름("PKG" | "시편"). 문제가 없으면 "", 있으면 안내 글."""
+    return new_id_problem(package_id, taken, what)
 
 
 def issue_summary(issues: tuple[Issue, ...] | list[Issue]) -> str:
