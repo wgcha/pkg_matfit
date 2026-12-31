@@ -39,6 +39,7 @@ def first_failure(curve: CurveSeries, drop: float = FIRST_DROP) -> FirstFailure
 def bend_ratio(curve, until: float) -> float | None    # (50~90 % 하중 구간 기울기) / (10~50 % 구간 기울기). 점이 모자라면 None
 ```
 `dropped`가 참이면 `index` = 떨어지기 직전의 최대점. 떨어지지 않으면 곡선의 최대점이고 `dropped=False`.
+결과 지표의 파손 판정(`curves.detect_failure`: 50 % 급락, 봉우리는 곡선 최대의 5 % 초과)과는 따로 둔다. 20 % 바닥이 5 %보다 엄해서, 지표가 잡음으로 거르는 봉우리는 첫 파손으로도 잡히지 않는다.
 
 ## 3. 목적함수 (`domain/objectives.py`, `resources/profiles`)
 `ObjectiveSpec`에 더하는 것(모두 `OMIT_DEFAULT`):

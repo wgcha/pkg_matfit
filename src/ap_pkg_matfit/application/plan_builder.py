@@ -312,7 +312,7 @@ def goals_of(test_id: str) -> tuple[FitGoal, ...]:
 
 
 def stage_defaults(test_id: str, keys: Iterable[str] = ()) -> tuple[str, str]:
-    """새 Stage의 (목적함수, 게이트 프로필) = 시험 종류 기본(`TEST_KINDS.resolve`, GUI `stage_page._defaults`와 같은 규칙).
+    """새 Stage의 (목적함수, 게이트 프로필) = 시험 종류 기본(`TEST_KINDS.resolve`, GUI의 새 행과 같은 규칙).
     '맞출 목표'가 있는 시험은 찾는 변수 `keys`에 맞는 기본 목표다: 준정적 탄성계수만 찾으면 '기울기만'(계약 stage38-bend-goals)."""
     k = TEST_KINDS.resolve(test_id)
     goal = default_goal(goals_of(test_id), keys, k.objective)
