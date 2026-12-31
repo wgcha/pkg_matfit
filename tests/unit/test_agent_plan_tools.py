@@ -222,7 +222,8 @@ def test_plan_validate_matches_submit_compile(proj):
                   "cases": ["bend_a_front", "bend_a_rear"], "keys": ["die.static_e", "emc.static_e"],
                   "max_evaluations": 30, "wave": 0, "optimizer": "lhs_search@1",
                   "objective_id": "bending_stiffness_v1", "gate_profile": "bending_qualification_v1",
-                  "gate_policy": "stop"}
+                  "gate_policy": "stop", "goal": {"key": "full", "label": "파손까지"}, "goal_advice": []}
+    assert not {"goal", "goal_advice"} & set(data["stages"][1]) and not {"goal", "goal_advice"} & set(data["stages"][2])
     # 픽스처 레시피: 사용자 탐색 범위 3개 + 예전(대체된) 충격 목적함수
     assert data["flags"] == BOUND_FLAGS + ["NONDEFAULT_OBJECTIVE"] and data["flags_error"] is None
     # 호스트 없음: 정책을 읽을 수 없어 닫힌 쪽

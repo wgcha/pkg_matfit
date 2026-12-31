@@ -698,6 +698,12 @@ class KnowledgeService:
             why = e.message if isinstance(e, MatfitError) else type(e).__name__
             return None, f"받은 확정값 {ref}을 확인할 수 없음({why})"
 
+    def received_values(self, run_id: str, stage_id: str) -> tuple[ParameterSet | None, str]:
+        """그 단계가 받은 앞 단계의 확정값과 못 읽은 까닭(파일 식별값을 확인한다). 받지 않는 단계는 (None, "")."""
+        plan = self._plan(run_id)
+        st = next((s for s in self._stages(plan) if s.get("stage_id") == stage_id), None)
+        return (None, "") if st is None else self._lock_read(run_id, plan, st)
+
     def _lock_values(self, run_id: str, plan: Mapping[str, Any], st: Mapping[str, Any]) -> ParameterSet | None:
         return self._lock_read(run_id, plan, st)[0]
 
@@ -771,7 +777,7 @@ class KnowledgeService:
 
     def _facts(self, run_id: str, stage_id: str, search: SearchSpace | None, st: Mapping[str, Any]) -> CauseFacts:
         try:
-            dg = self._reader.stage_digest(str(run_id), stage_id)
+            dg = self._reader.stage_digest(str(run_id), stage_id, goals=False)
         except (MatfitError, KeyError, TypeError, ValueError, AttributeError):
             dg = {}
         ident = dg.get("identifiability") or {}

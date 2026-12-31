@@ -22,3 +22,4 @@ class AppLike(Protocol):
     knowledge: Any              # 단계 22 K1: KnowledgeService(재료 분류·물리 타당성), 없을 수 있음(None)
     example_loads: Any          # ExampleLoadService(예제 하중·예제 시험 데이터), 없을 수 있음(None)
     matnexus_curves: Any        # 단계 32: MatNexusCurves(MatNexus의 시험 곡선 받기), 없을 수 있음(None)
+    goal_advisor: Any           # 단계 38: GoalAdvisor(굽힘 '맞출 목표' 제안, 실행 전·후), 없을 수 있음(None)

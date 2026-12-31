@@ -1022,6 +1022,14 @@
          "maxLength": 2000,
          "type": "string"
         },
+        "goal": {
+         "enum": [
+          "slope",
+          "slope_strength",
+          "full"
+         ],
+         "type": "string"
+        },
         "lock_confirmation": {
          "enum": [
           "auto",
@@ -1958,5 +1966,5 @@
    "tier": "R2"
   }
  },
- "toolset_version": "0.16.0"
+ "toolset_version": "0.17.0"
 }

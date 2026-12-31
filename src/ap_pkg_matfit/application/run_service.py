@@ -10,29 +10,32 @@ import numpy as np
 
 from ap_pkg_matfit.domain.continuation import ContinueBox, plan_continue
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.fit_goals import FitGoal, goal_by_key, goal_of, judges_before_failure
 from ap_pkg_matfit.domain.hashing import content_hash
 from ap_pkg_matfit.domain.nondefault import NondefaultReport
 from ap_pkg_matfit.domain.objectives import GateDecision
 from ap_pkg_matfit.domain.results import StageResult
 from ap_pkg_matfit.domain.refs import RunId
 from ap_pkg_matfit.domain.rig import RigScene
+from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from .legacy_record import V1_RUN_MESSAGE, MigrationCache
 from .nondefault import plan_flags as _plan_flags
 from .nondefault import safe_plan_flags, snapshot_nondefault
+from . import repick
 from ._codec import decode
 from ._snapshot import load_any_plan, load_plan, run_dir, run_mode, write_snapshot
 from .events import TERMINAL, MessageCode, NewEvent, RunEvent, RunStatus
 from .pipeline import (
-    RunCheckpoint, confirmation_valid, guard_lock_stages, lock_confirmation_path, manual_lock_stages, run_ancestors,
-    wave_of_checkpoint,
+    RunCheckpoint, carried_box, confirmation_valid, guard_lock_stages, lock_confirmation_path, manual_lock_stages,
+    run_ancestors, stage_origin_run, wave_of_checkpoint,
 )
 from .ports import (
-    Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, RecipeReader, RecipeSpec, RunStore, RunSummary,
+    Clock, ExecutionProfile, ProfileCatalog, ProjectFiles, PublishSpec, RecipeReader, RecipeSpec, RunStore, RunSummary,
     RunUpdate, WorkerLauncher,
 )
-from .project_service import ProjectService
-from .recipe_compiler import Continuation, RecipeCompiler, RunPlan, StagePlan, stage_waves
+from .project_service import ProjectManifest, ProjectService
+from .recipe_compiler import REPLAY_REF, Continuation, RecipeCompiler, RunPlan, StagePlan, stage_waves
 from .registry import Registry
 from .verify_plan import VerifyPlan
 from .knowledge_service import GUARD_NOTE_REQUIRED, confirmation_block, guard_denial
@@ -43,7 +46,8 @@ if TYPE_CHECKING:
 
     from .knowledge_service import KnowledgeService
 
-__all__ = ["RunRequest", "RunService", "ModelPreview", "StageRow", "stage_waves", "ContinueStage", "ContinuePreview"]
+__all__ = ["RunRequest", "RunService", "ModelPreview", "StageRow", "stage_waves", "ContinueStage", "ContinuePreview",
+           "RepickPreview"]
 
 _RETRYABLE = {str(ErrorCode.LICENSE_UNAVAILABLE), str(ErrorCode.SOLVER_TIMEOUT)}
 # Lock 확정 이유가 필요한 까닭(판정 등급과 별도, 단계 22 K1 §5.6)
@@ -52,6 +56,18 @@ UNJUDGED_NOTE = "물리 타당성을 판정할 수 없습니다"
 _EVENT_PAGE = 1000
 # 추가 탐색(stage17 B)을 시작할 수 있는 끝난 실행
 _CONTINUABLE = (RunStatus.SUCCEEDED, RunStatus.COMPLETED_WITH_WARNINGS, RunStatus.GATE_BLOCKED)
+REPICK_NEEDS_REVIEW = "다시 고른 결과는 자동으로 승인하지 않습니다. 6번 탭에서 검토하고 승인하세요"
+
+
+def _to(label: str) -> str:
+    """따옴표로 묶은 이름에 받침에 맞는 '으로/로'를 붙인다."""
+    tail = (ord(label[-1]) - ord("가")) % 28 if "가" <= label[-1] <= "힣" else 0
+    return f"'{label}'{'로' if tail in (0, 8) else '으로'}"               # 8 = ㄹ 받침
+
+
+def _reviewed(publish: PublishSpec) -> PublishSpec:
+    """사람이 검토하고 승인하는 내보내기 설정(내보낼 것은 그대로)."""
+    return replace(publish, approval_mode="manual", preauthorization_policy=None)
 
 
 def _unfinished(s: RunSummary) -> bool:
@@ -106,6 +122,21 @@ class ContinuePreview:
     budget: int
     box: ContinueBox
     carried: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RepickPreview:
+    """다시 고르기 미리보기(계약 stage38-bend-goals §6): 쓸 후보와 뺀 후보 수, 지금 최적과 새 최적, 이어서 새로 푸는 단계."""
+    run_id: str
+    stage_id: str
+    goal: str                                # 새 목표의 이름(`FitGoal.key`)
+    used: int                                # 다시 계산하는 후보 수(새 해석 0회)
+    skipped: int                             # 해석 결과가 없거나 읽을 수 없어 뺀 후보 수
+    before: repick.PickedCandidate | None    # 지금 최적 후보(없던 실행이면 None)
+    after: repick.PickedCandidate            # 새 목표로 고른 후보
+    next_stages: tuple[str, ...]             # 새 확정값으로 이어서 해석하는 뒤 단계
+    lsdyna_check: bool                       # GPU 실행이라 확정한 값을 LS-DYNA로도 확인한다(해석이 든다)
+    notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -484,13 +515,13 @@ class RunService:
         return self._store.summary(rid)
 
     # -------------------------------------------------------------- 추가 탐색(stage17 B)
-    def _parent_plan(self, run_id: str) -> RunPlan:
+    def _parent_plan(self, run_id: str, what: str = "추가 탐색할") -> RunPlan:
         st = self._store.load(run_id)
         if st.status not in _CONTINUABLE:
-            raise MatfitError(ErrorCode.INVALID_STATE, f"끝난 실행만 추가 탐색할 수 있다(지금 {st.status.value})")
+            raise MatfitError(ErrorCode.INVALID_STATE, f"끝난 실행만 {what} 수 있다(지금 {st.status.value})")
         plan = self._frozen_plan(run_id)
         if plan.mode != "recipe":
-            raise MatfitError(ErrorCode.INVALID_INPUT, "모델 생성 실행은 추가 탐색할 수 없다")
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"모델 생성 실행은 {what} 수 없다")
         return plan
 
     def _stage_file(self, run_id: str, st: StagePlan, name: str) -> object | None:
@@ -565,10 +596,27 @@ class RunService:
         space = replace(tst.search, lower=box.lower, upper=box.upper, initial=box.best,
                         sources=("continued",) * len(keys))
         new_t = replace(tst, search=space, max_evaluations=n)
-        # 앞 Wave 전부 + 같은 Wave의 다른 Stage는 이전 실행 결과를 그대로 가져온다
+        carried = self._carried(run_id, pplan, plan, tst)
+        notes = box.notes
+        if carried:
+            notes += (self._carried_note(carried),)
+        cont = Continuation(run_id, stage_id, res.best_candidate_id, carried, notes)
+        plan = replace(plan, stages=tuple(new_t if s.stage_id == stage_id else s for s in plan.stages),
+                       continuation=cont)
+        preview = ContinuePreview(run_id, stage_id, res.best_candidate_id, n, box,
+                                  tuple(sid for sid, _d in carried))
+        return recipe, sha, recipe_path, profile, plan, preview
+
+    @staticmethod
+    def _carried_note(carried: Sequence[tuple[str, str]]) -> str:
+        return "이전 실행에서 가져옴(다시 풀지 않음): " + ", ".join(sid for sid, _d in carried)
+
+    def _carried(self, run_id: str, pplan: RunPlan, plan: RunPlan, target: StagePlan) -> tuple[tuple[str, str], ...]:
+        """앞 Wave 전부 + 같은 Wave의 다른 Stage는 이전 실행 결과를 그대로 가져온다: (stage_id, 이전 결과 폴더). 가져올 결과가
+        없거나 합격 기준에서 멈췄던 Stage가 있으면 오류."""
         carried: list[tuple[str, str]] = []
         for s in plan.stages:
-            if s.stage_id == stage_id or s.wave > tst.wave:
+            if s.stage_id == target.stage_id or s.wave > target.wave:
                 continue
             ps = next(p for p in pplan.stages if p.stage_id == s.stage_id)
             if s.result_dir != ps.result_dir or s.kind != ps.kind:
@@ -588,15 +636,7 @@ class RunService:
             elif s.kind == "validate" and self._stage_file(run_id, ps, "rank_summary.json") is None:
                 raise MatfitError(ErrorCode.INVALID_INPUT, f"앞 단계 {s.stage_id} 결과가 이전 실행에 없다")
             carried.append((s.stage_id, ps.result_dir))
-        notes = box.notes
-        if carried:
-            notes += ("이전 실행에서 가져옴(다시 풀지 않음): " + ", ".join(sid for sid, _d in carried),)
-        cont = Continuation(run_id, stage_id, res.best_candidate_id, tuple(carried), notes)
-        plan = replace(plan, stages=tuple(new_t if s.stage_id == stage_id else s for s in plan.stages),
-                       continuation=cont)
-        preview = ContinuePreview(run_id, stage_id, res.best_candidate_id, n, box,
-                                  tuple(sid for sid, _d in carried))
-        return recipe, sha, recipe_path, profile, plan, preview
+        return tuple(carried)
 
     def preview_continue(self, run_id: RunId, stage_id: str, budget: int | None = None) -> ContinuePreview:
         """추가 탐색 미리보기(제출 안 함): 새 범위·판정·가져올 Stage·기본 예산."""
@@ -608,17 +648,106 @@ class RunService:
         self._block_v1(run_id)
         rid = str(run_id)
         recipe, sha, recipe_path, profile, plan, _p = self._continue_plan(rid, stage_id, budget)
-        project = self._projects.load()
+        return self._submit_child(rid, recipe, sha, recipe_path, profile, plan, self._projects.load(), {})
+
+    # ---------------------------------------------------------------- 다시 고르기(계약 stage38-bend-goals §6)
+
+    def _repick_goal(self, st: StagePlan, key: str) -> FitGoal:
+        kind = TEST_KINDS.match(st.test_id)
+        goal = goal_by_key(kind.goals if kind is not None else (), key)
+        if goal is None or not judges_before_failure(goal):
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"단계 {st.stage_id}는 '{key}' 목표로 다시 고를 수 없다 — 굽힘 단계를 '기울기만'이나 "
+                                                       "'기울기와 강도'로만 다시 고른다")
+        assert kind is not None and st.objective is not None and st.gate is not None
+        if goal_of(kind.goals, st.objective.objective_id, st.gate.profile_id) is goal:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"단계 {st.stage_id}는 이미 '{goal.label}' 목표로 맞췄다")
+        return goal
+
+    def _parent_inputs(self, run_id: str) -> ProjectManifest:
+        """이전 실행을 제출할 때의 프로젝트(동결 계획과 같은 때의 값). 읽지 못하면 지금 프로젝트."""
+        try:
+            data = self._files.read_json(f"{run_dir(run_id)}/snapshot/inputs.json")
+            project: ProjectManifest = decode(ProjectManifest, data["project"])      # type: ignore[index]
+            return project
+        except (MatfitError, KeyError, TypeError, ValueError):
+            return self._projects.load()
+
+    def _repick_plan(self, run_id: str, stage_id: str, key: str) -> tuple[RecipeSpec, str, str, RunPlan, RepickPreview]:
+        """이전 실행의 동결 계획에서 그 단계의 목표만 바꾼 계획(다시 컴파일하지 않는다)과 미리보기.
+
+        승인 방식은 언제나 '검토 후 승인'으로 둔다: 자동 승인 기준은 원래 목표로 허가받은 것이라, 결과를 보고 목표를 낮춘 실행까지 사람
+        없이 승인하면 안 된다. 스냅샷의 계획도 같이 바꿔 이 실행에서 이어 가는 추가 탐색도 사람이 승인한다."""
+        pplan = self._parent_plan(run_id, "다시 고를")
+        pst = next((s for s in pplan.stages if s.stage_id == stage_id), None)
+        if pst is None or pst.kind != "fit" or pst.search is None or pst.gate is None:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"다시 고를 피팅 단계가 아니다: {stage_id}")
+        goal = self._repick_goal(pst, key)
+        origin = stage_origin_run(self._files, self._store, run_id, stage_id) or run_id
+        past = repick.past_stage(self._files, self._store, run_id, origin, pst)
+        if past is None or not past.candidates:
+            raise MatfitError(ErrorCode.INVALID_STATE, f"이전 실행 {stage_id}에 다시 쓸 해석 결과가 남아 있지 않다 — 새로 실행하세요")
+        if pplan.knowledge is not None and carried_box(self._files, self._store, run_id, stage_id) is None:
+            raise MatfitError(ErrorCode.INVALID_STATE, f"이전 실행 {stage_id}의 탐색 범위를 읽지 못해 물리 타당성을 판정할 수 없다 — 새로 "
+                                                       "실행하세요")
+        objective = self._catalog.objective(goal.objective)
+        gate = replace(self._catalog.gate(goal.gate, pst.gate.policy), policy=pst.gate.policy)
+        scored = repick.rescore(self._files, pst, past, objective)
+        after = repick.picked(repick.best_of(scored))
+        if after is None:
+            raise MatfitError(ErrorCode.INVALID_STATE, f"이전 실행 {stage_id}의 후보에서 기울기를 계산하지 못했다 — '맞출 목표'를 바꿔 새로 "
+                                                       "실행하세요")
+        before = repick.picked(next((e for e in scored if e.candidate_id == past.best_id), None))
+        carried = self._carried(run_id, pplan, pplan, pst)
+        notes: tuple[str, ...] = (f"목표를 {_to(goal.label)} 바꿈",)
+        if past.skipped:
+            notes += (f"해석 결과가 없거나 읽을 수 없어 뺀 후보 {past.skipped}개",)
+        if carried:
+            notes += (self._carried_note(carried),)
+        new = replace(pst, objective=objective, gate=gate, optimizer_ref=REPLAY_REF, max_evaluations=len(past.candidates))
+        plan = replace(pplan, stages=tuple(new if s.stage_id == stage_id else s for s in pplan.stages),
+                       plugin_refs=tuple(sorted({*pplan.plugin_refs, REPLAY_REF})),
+                       publish=_reviewed(pplan.publish),
+                       continuation=Continuation(run_id, stage_id, past.best_id or "", carried, notes, repick=True))
+        snap = self._files.read_json(f"{run_dir(run_id)}/snapshot/recipe_resolved.json")
+        recipe: RecipeSpec = decode(RecipeSpec, snap["recipe"])  # type: ignore[index]
+        # 스냅샷의 계획에도 새 목표를 적는다: 이 실행에서 [추가 탐색…]을 하면 새 목표로 이어진다(탐색 방법은 원래대로)
+        recipe = replace(recipe, publish=_reviewed(recipe.publish), stages=tuple(
+            replace(s, objective=goal.objective, gate=replace(s.gate, profile=goal.gate)) if s.id == stage_id else s
+            for s in recipe.stages))
+        if pplan.publish.approval_mode == "preauthorized":
+            notes += (REPICK_NEEDS_REVIEW,)
+        if after.error_pct is not None and after.error_pct > gate.max_rel_error_pct and gate.policy == "stop":
+            notes += (f"새 후보도 합격 기준({gate.max_rel_error_pct:g} %)을 넘어 이 단계에서 멈춥니다",)
+        preview = RepickPreview(run_id, stage_id, goal.key, len(past.candidates), past.skipped, before, after,
+                                tuple(s.stage_id for s in pplan.stages if s.wave > pst.wave), pplan.verify_profile is not None, notes)
+        return recipe, str(snap["recipe_sha256"]), str(snap["recipe_path"]), plan, preview  # type: ignore[index]
+
+    def preview_repick(self, run_id: RunId, stage_id: str, goal: str = "slope_strength") -> RepickPreview:
+        """다시 고르기 미리보기(제출 안 함): 이전 실행이 푼 후보를 새 목표로 다시 계산한 결과와 이어서 풀 단계."""
+        self._block_v1(run_id)
+        return self._repick_plan(str(run_id), stage_id, goal)[4]
+
+    def repick_run(self, run_id: RunId, stage_id: str, goal: str = "slope_strength") -> RunId:
+        """다시 고르기 실행 제출: `stage_id`의 후보를 새 해석 없이 새 목표로 다시 계산해 고르고, 뒤 단계는 새 확정값으로 이어서
+        해석한다. 프로젝트의 계획 파일은 바꾸지 않는다. 새 실행의 parent_run_id = `run_id`."""
+        self._block_v1(run_id)
+        rid = str(run_id)
+        recipe, sha, recipe_path, plan, _p = self._repick_plan(rid, stage_id, goal)
+        return self._submit_child(rid, recipe, sha, recipe_path, plan.profile, plan, self._parent_inputs(rid), {"goal": goal})
+
+    def _submit_child(self, parent: str, recipe: RecipeSpec, sha: str, recipe_path: str, profile: ExecutionProfile,
+                      plan: RunPlan, project: ProjectManifest, extra: dict[str, str]) -> RunId:
+        """이전 실행에서 이어지는 실행(추가 탐색·다시 고르기)의 스냅샷을 쓰고 제출한다."""
         now = self._clock.now_utc()
         new_id = _run_id(now)
         write_snapshot(self._files, new_id, recipe=recipe, recipe_sha256=sha, recipe_path=recipe_path,
                        profile=profile, project=project, plan=plan, mode="recipe", case_ids=(),
-                       parent_run_id=rid, created_utc=now)
+                       parent_run_id=parent, created_utc=now)
         self._freeze_nondefault(new_id, plan, project)
         fingerprint = content_hash({"recipe_sha256": sha, "project": project,
                                     "observations": [r for s in plan.stages for r in s.observations],
-                                    "continuation": plan.continuation})
-        self._store.create_run(new_id, plan.plan_hash(), fingerprint, rid)
+                                    "continuation": plan.continuation, **extra})
+        self._store.create_run(new_id, plan.plan_hash(), fingerprint, parent)
         return RunId(new_id)
 
     def cancel(self, run_id: RunId) -> None:

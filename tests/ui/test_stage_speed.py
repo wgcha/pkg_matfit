@@ -264,4 +264,7 @@ def test_a_package_plan_has_no_speed_row(project, make_window):
     win = make_window(project.app())
     page = win.pages["stage"]
     page.picker.choose(project.recipe_path)
+    assert page.model.rows and page.speed_row.isHidden()
+    page.table.selectRow(0)                                     # 굽힘 단계를 빼 '맞출 목표' 줄도 없으면 카드 머리 설명이 보인다
+    page.remove_stage()
     assert page.model.rows and page.speed_row.isHidden() and not page._table_hint.isHidden()      # noqa: SLF001

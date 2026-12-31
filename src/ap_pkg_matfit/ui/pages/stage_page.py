@@ -2,7 +2,8 @@
 
 - 최적화: 레시피의 Stage 편집기(직렬/병렬·피팅 키·평가 횟수·게이트·Lock 확정), Wave 미리보기, [선택 Stage만 실행]
   (고른 Stage 행을 그 행의 케이스·피팅 키·평가 횟수로 따로 실행, `recipes/_fit_<stage>.yaml`). 테이프 고속 단계가 있으면
-  속도 고르기 칸(한 속도 카드 / 속도 항까지, `application/speed_plan`)이 단계 표를 바꾼다.
+  속도 고르기 칸(한 속도 카드 / 속도 항까지, `application/speed_plan`)이 단계 표를 바꾼다. 굽힘 단계가 있으면 표 아래 '맞출 목표' 줄이
+  그 단계의 목적함수와 합격 기준을 함께 고르고 까닭을 한 줄로 보인다(단계 38, `domain/fit_goals`·`application/goal_advisor`).
 - 가상검증: 설계안(PKG + 재료카드) × 케이스를 최적화 없이 바로 해석(`VerifyPlanPanel`).
 
 레시피를 고르면 바로 불러와 검증한다. [저장] = 저장 + 자동 검증(결과는 버튼 옆 배지·검사 카드),
@@ -25,7 +26,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
 
 from ap_pkg_matfit.application.dupont_fit import clear_curves, dupont_fit_for, speed_note
 from ap_pkg_matfit.application.fit_advisor import advisor_for
-from ap_pkg_matfit.application.plan_builder import fit_cases, new_plan_path, plan_head, plan_id, plan_target
+from ap_pkg_matfit.application.plan_builder import (fit_cases, goals_of, new_plan_path, plan_head, plan_id, plan_target,
+                                                     stage_defaults)
 from ap_pkg_matfit.application.plan_draft import PlanDraft, draft_plan, next_stage
 from ap_pkg_matfit.application.recipe_combos import specimen_package
 from ap_pkg_matfit.application.run_service import RunRequest
@@ -37,6 +39,7 @@ from ap_pkg_matfit.domain.errors import Issue
 from ap_pkg_matfit.domain.geometry import (COMPRESSION_TESTS, FRAME_TESTS, IMPORTED_TESTS, MIXED_SPECIMEN_MSG, TAPE_TESTS,
                                             is_compression, is_imported, is_specimen, is_tape, mixed_plan_text,
                                             package_test_issue)
+from ap_pkg_matfit.domain.goal_advice import GoalAdvice
 from ap_pkg_matfit.domain.labels import GATE_POLICY_KO, LOCK_MODE_KO
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import _files, theme
@@ -76,14 +79,10 @@ SPLIT_HOW = "한 종류의 단계만 남기고, 나머지는 계획 파일 목�
 ESTIMATE_FIRST = "저장한 뒤 시편 설계 탭의 [초기값 추정]으로 시작값을 넣으세요"
 SPEED_TIP = ("속도가 다른 곡선을 어떻게 쓸지 고르면 단계 표가 그 방식으로 바뀝니다(저장 전). 한 속도 카드는 그 속도의 단계 하나만 "
              "남기고 같은 값을 찾던 다른 단계는 계획에서 뺍니다 — 속도 항까지를 다시 고르면 바탕 단계가 돌아옵니다.")
+GOAL_TIP = ("이 굽힘 단계에서 시험 곡선의 어디까지 맞출지 고릅니다. 고르면 그 단계의 목적함수와 합격 기준이 함께 바뀝니다(저장 전). "
+            "피팅 변수를 바꾸면 기본 목표도 따라 바뀌고, 직접 고른 목표는 그대로 둡니다.")
+OWN_GOAL_NOTE = "계획 파일에서 목적함수나 합격 기준을 직접 고친 단계입니다"
 ADAPTIVE_TIP = "첫 해석 결과로 범위 중심 옮김 · 최적값이 범위 끝이면 그쪽으로 범위 이동 · 충분히 맞으면 일찍 끝냄"
-
-
-def _defaults(test: str) -> tuple[str, str]:
-    """새 행·시험 변경 때 채우는 (목적함수, 게이트 프로필) 표시 기본값(TestKind). 레시피에 그대로 저장되며
-    사용자가 YAML에서 바꿀 수 있다."""
-    k = TEST_KINDS.resolve(test)
-    return k.objective, k.gate_profile
 
 
 def same_kind(pkg: Any, test: str) -> bool:
@@ -168,6 +167,15 @@ class StagePage(QWidget):
         theme.muted(self.speed_note)
         self.speed_row = QWidget()                              # 속도 항을 단계에서 켜고 끄는 시험(`rate_by_stage`)이 있을 때만 보인다
         self.speed_row.setVisible(False)
+        self.goal_combo = QComboBox()
+        self.goal_combo.setPlaceholderText("직접 고름")
+        self.goal_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.goal_combo.setToolTip(GOAL_TIP)
+        self.goal_note = QLabel("")                             # 제안이 있으면 그 글(경고색), 없으면 목표 설명
+        self.goal_note.setWordWrap(True)
+        theme.muted(self.goal_note)
+        self.goal_row = QWidget()                               # 목표를 고를 수 있는 시험(`TestKind.goals`, 굽힘)이 있을 때만 보인다
+        self.goal_row.setVisible(False)
         self.table = theme.Table(COLUMNS, "계획 파일을 불러오면 단계가 표시됩니다.")
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                    | QAbstractItemView.AnyKeyPressed)
@@ -218,6 +226,14 @@ class StagePage(QWidget):
         speed.addWidget(self.speed_note, 1)
         tl.addWidget(self.speed_row)
         tl.addWidget(self.table, 1)
+        goal = QHBoxLayout(self.goal_row)
+        goal.setContentsMargins(0, 0, 0, 0)
+        goal.setSpacing(8)
+        self.goal_label = QLabel("맞출 목표")
+        goal.addWidget(self.goal_label)
+        goal.addWidget(self.goal_combo)
+        goal.addWidget(self.goal_note, 1)
+        tl.addWidget(self.goal_row)
         tl.addWidget(self.keys_warn)
         tl.addWidget(self.message)
         wave, wl = theme.card("실행 순서 미리보기", "같은 열의 단계는 회차를 맞춰 동시에 실행합니다.",
@@ -263,6 +279,7 @@ class StagePage(QWidget):
         self.table.itemSelectionChanged.connect(self._row_selected)
         self.run_stage_btn.clicked.connect(self.run_selected_stage)
         self.speed_combo.activated.connect(self._speed_picked)
+        self.goal_combo.activated.connect(self._goal_picked)
         self.verify.submitted.connect(self.plan_submitted)
         self.table.cellDoubleClicked.connect(self._cell_double_clicked)
         self.pick_btn.clicked.connect(lambda: self.open_picker(self._current()))
@@ -273,6 +290,7 @@ class StagePage(QWidget):
         self._open_only_plan()
         self.mark_unknown_keys()
         self.refresh_speed()                # 3번 탭에서 데이터나 하중의 속도가 바뀌었을 수 있다
+        self.refresh_goal()                 # 2·3번 탭에서 재료 값이나 데이터가 바뀌었을 수 있다
 
     def _open_only_plan(self) -> None:
         """처음 보일 때 아무 계획도 열지 않았고(새 계획도 아님) 계획 파일이 하나뿐이며 그 파일에 단계가 있으면 고른 것처럼 불러온다
@@ -966,7 +984,7 @@ class StagePage(QWidget):
 
     def _new_row(self, test: str, cases: tuple[str, ...], keys: tuple[str, ...] = ()) -> StageRow:
         """새 단계. 피팅 변수를 넣으면 시도 횟수가 변수 수 × 10으로 따라간다."""
-        obj, gate = _defaults(test)
+        obj, gate = stage_defaults(test, keys)
         return StageRow(stage_id=self.model.new_id(r.stage_id for r in self._speed_removed), test=test, cases=cases, material_keys=keys,
                         max_evaluations=suggested_evaluations(len(keys)),
                         optimizer=ADAPTIVE_OPTIMIZER if self.adaptive_check.isChecked() else DEFAULT_OPTIMIZER,
@@ -988,12 +1006,14 @@ class StagePage(QWidget):
         self.update_run_stage()
         if len(self._speed_tests()) > 1:
             self.refresh_speed()
+        if len(self._goal_rows()) > 1:
+            self.refresh_goal()
 
     def refresh_speed(self) -> None:
         """고르기 칸을 지금 프로젝트의 속도와 단계 표에 맞춘다(표가 두 방식과 다르면 "직접 고름")."""
         test = self._speed_test()
         self.speed_row.setVisible(bool(test))
-        self._table_hint.setHidden(bool(test))              # 1280×800 창에서도 단계 표에 두 단계가 다 보이게 자리를 바꾼다
+        self._sync_hint()
         if not test:
             return
         try:
@@ -1056,6 +1076,66 @@ class StagePage(QWidget):
     def _show_speed_tip(self, test: str) -> None:
         picked, note = self._speed_gone
         self.speed_combo.setToolTip(f"⚠ {note}\n\n{SPEED_TIP}" if note and test == picked else SPEED_TIP)
+
+    def _sync_hint(self) -> None:
+        """속도·목표 줄이 보이면 카드 머리 설명을 숨기고, 둘 다 보이면 표에 두 줄 높이를 남긴다(1280×800 창에서도 단계 표에 두 단계가 다
+        보이게 자리를 바꾼다)."""
+        speed, goal, t = bool(self._speed_tests()), bool(self._goal_rows()), self.table
+        self._table_hint.setHidden(speed or goal)
+        bars = t.horizontalHeader().sizeHint().height() + t.horizontalScrollBar().sizeHint().height() + 2 * t.frameWidth()
+        t.setMinimumHeight(bars + 2 * t.verticalHeader().defaultSectionSize() if speed and goal else 0)
+
+    # ---- 맞출 목표(굽힘 단계, 계약 stage38-bend-goals §8)
+    def _goal_rows(self) -> list[int]:
+        """목표를 고를 수 있는 시험의 줄 번호."""
+        return [i for i, r in enumerate(self.model.rows) if goals_of(r.test)]
+
+    def _goal_at(self) -> int:
+        """'맞출 목표' 줄이 보이는 단계: 표에서 고른 줄, 목표가 없는 시험이면 목표가 있는 첫 줄. 없으면 -1."""
+        rows, i = self._goal_rows(), self._current()
+        return i if i in rows else next(iter(rows), -1)
+
+    def refresh_goal(self) -> None:
+        """고르기 칸과 까닭 글을 그 단계의 지금 목적함수·합격 기준에 맞춘다(직접 고친 계획이면 "직접 고름")."""
+        i = self._goal_at()
+        self.goal_row.setVisible(i >= 0)
+        self._sync_hint()
+        if i < 0:
+            return
+        r = self.model.rows[i]
+        goals, now = goals_of(r.test), r.goal
+        self.goal_label.setText(f"{r.stage_id} · 맞출 목표" if len(self._goal_rows()) > 1 else "맞출 목표")
+        combo = self.goal_combo
+        combo.clear()
+        for k, g in enumerate(goals):
+            combo.addItem(g.label, g.key)
+            combo.setItemData(k, g.tip, Qt.ToolTipRole)
+        combo.setCurrentIndex(-1 if now is None else goals.index(now))
+        advice = self._goal_advice(i)
+        self.goal_note.setText(advice[0].message if advice else OWN_GOAL_NOTE if now is None else now.tip)
+        self.goal_note.setToolTip("\n".join(t for a in advice for t in (a.message, *(f"  · 다른 방법: {o}" for o in a.others))))
+        theme.set_tone(self.goal_note, "warning" if advice else "")
+
+    def _goal_advice(self, i: int) -> tuple[GoalAdvice, ...]:
+        """그 단계의 제안(`GoalAdvisor.before`, 계획 검사와 같은 규칙). 피팅 변수를 고르기 전에는 목표도 정해지지 않아 묻지 않는다."""
+        r, advisor = self.model.rows[i], getattr(self._app, "goal_advisor", None)
+        if advisor is None or not r.material_keys:
+            return ()
+        try:
+            return tuple(advisor.before(r.test, r.objective, r.gate_profile, r.material_keys, r.cases, self.recipe_package() or "",
+                                        self.locked_keys(i)))
+        except Exception:  # noqa: BLE001 - 보조 표시: 프로젝트를 읽지 못하면 목표 설명을 보인다
+            return ()
+
+    def _goal_picked(self, k: int) -> None:
+        """고른 목표의 목적함수와 합격 기준을 그 단계에 넣는다(저장 전)."""
+        self.sync_from_table()
+        r, key = self.model.rows[self._goal_at()], str(self.goal_combo.itemData(k))
+        if r.goal is not None and r.goal.key == key:
+            return
+        r.set_goal(key)
+        self._refresh_preview()
+        self._mark_dirty()
 
     def _draft_row(self, test: str, cases: tuple[str, ...], role: str) -> StageRow:
         """계획 초안의 단계: 피팅 변수는 변수 고르기 창이 처음 체크하는 것과 같다(`recommended_keys`)."""
@@ -1141,7 +1221,6 @@ class StagePage(QWidget):
                     it.setToolTip("두 번 누르면 체크로 고릅니다.")
                 t.setItem(i, c, it)
             test = self._combo(TEST_KINDS.ids(), r.test, kind_labels())       # 시험 목록 = 등록된 시험 종류(보이는 글은 표시 이름)
-            test.setToolTip(f"{r.test} · 목적함수 {r.objective} · 합격 기준 세트 {r.gate_profile} · 탐색 방법 {r.optimizer}")
             t.setCellWidget(i, C_TEST, test)
             spin = QSpinBox()
             spin.setRange(1, 100000)
@@ -1191,7 +1270,7 @@ class StagePage(QWidget):
                     spin.blockSignals(True)
                     spin.setValue(suggested_evaluations(len(keys)))
                     spin.blockSignals(False)
-            r.material_keys = keys
+            r.set_keys(keys)
             if spin is not None:
                 spin.setToolTip(f"권장: max(12, 변수 {len(keys)}개 × 10) = {suggested_evaluations(len(keys))}회. "
                                 "적응형 LHS는 이 횟수를 세 회차(1/2·1/4·1/4)로 나눠 진행합니다.")
@@ -1201,8 +1280,6 @@ class StagePage(QWidget):
             test = t.cellWidget(i, C_TEST)
             if test is not None:
                 new = str(test.currentData())
-                if new != r.test and (r.objective, r.gate_profile) == _defaults(r.test):
-                    r.objective, r.gate_profile = _defaults(new)
                 if new != r.test:                      # 시험을 바꾸면 그 시험의 케이스로 자동 채움
                     r.cases = self.cases_for(new, r.lock_from)
                     it = t.item(i, C_CASES)
@@ -1210,7 +1287,7 @@ class StagePage(QWidget):
                         was, self._loading = self._loading, True
                         it.setText(", ".join(r.cases))
                         self._loading = was
-                r.test = new
+                r.set_test(new)
             spin = t.cellWidget(i, C_EVALS)
             if spin is not None:
                 r.max_evaluations = int(spin.value())
@@ -1418,8 +1495,12 @@ class StagePage(QWidget):
         self.wave_label.setText(f"단계 {len(rows)}개 · 실행 차례 {n_w}개" if rows else "단계가 없습니다.")
         problems = self.model.issues()
         self.table.setToolTip("\n".join(f"행 {i + 1}: {m}" for i, m in problems))
+        for i, r in enumerate(rows):
+            if (test := self.table.cellWidget(i, C_TEST)) is not None:
+                test.setToolTip(f"{r.test} · 목적함수 {r.objective} · 합격 기준 세트 {r.gate_profile} · 탐색 방법 {r.optimizer}")
         self.mark_lock_rows()
         self.refresh_speed()
+        self.refresh_goal()
         if problems:
             self.message.setText("편집 중 문제: " + " / ".join(f"행 {i + 1} {m}" for i, m in problems[:3]))
             theme.set_tone(self.message, "warning")

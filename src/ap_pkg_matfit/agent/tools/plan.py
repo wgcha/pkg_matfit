@@ -4,12 +4,14 @@
 - `fit_key_options`: 4. 해석 계획 › 최적화 피팅 키 후보(`ProjectService.fit_key_options`) + 키별 `nondefault`(§9.7.2 BOUNDS).
 - `plan_validate`: `RunService.compile_plan`(제출과 같은 컴파일) → Stage 요약·비용 추정(`agent_policy.plan_jobs`·
   `estimate`, 원문 `plan_estimate`를 대신)·정책 미리보기(`agent_policy.evaluate`, 잠금·장부 기록 없음)·플래그
-  (`NONDEFAULT_*` + `STALE_RECIPE:<case>`). 컴파일 실패는 오류가 아니라 `valid: false` + `issues`.
+  (`NONDEFAULT_*` + `STALE_RECIPE:<case>` + 굽힘의 `GOAL_LOWERED:<단계>`). 컴파일 실패는 오류가 아니라 `valid: false` + `issues`.
 - `bounds_set`: 사용자 탐색 범위·절대 한계를 지금 값에 **병합**(clear 먼저, 그다음 덮어쓰기)해 `set_search_bounds`·
   `set_search_limits`(전체 교체 서비스). 쓰기 전에 `check_bounds`로 전부 검사(하나라도 틀리면 아무것도 쓰지 않음).
 - `plan_draft`: `plan_builder.draft_recipe`로 `recipes/agent_<recipe_id>.yaml`을 만든다(게이트·목적함수·발행 칸은 입력에
   없다 — 합격 기준은 사람만 바꾼다, §9.7.1). 있는 파일은 `expected_recipe_sha256`이 맞아야 덮어쓴다(CONFLICT
-  `recipe_exists`·`recipe_changed`). 저장 뒤 같은 컴파일로 검증한다.
+  `recipe_exists`·`recipe_changed`). 저장 뒤 같은 컴파일로 검증한다. 굽힘 단계의 `goal`(맞출 목표)은 `application/goal_policy`가
+  허락한 것만 받고, 그 밖(합격 기준을 낮추는 것)은 저장하기 전에 POLICY_DENIED `HUMAN_ONLY`다(계약 stage38-bend-goals §9).
+- 굽힘 피팅 단계의 요약 행에는 `goal`·`goal_advice`(실행 전 제안)가 더 있다. 다른 시험의 행에는 없다.
 
 쓰기 도구(`bounds_set`·`plan_draft`)는 `guard.write_project`(§9.4 4단계: 열린 프로젝트 → 잠금 → 전환 검사 → 기대 해시)
 안에서 핸들러 전체를 돈다. 등록: 이 모듈은 `PLAN_TOOLS`만 정의한다(`toolset.build_toolset()` 등록은 P4, §9.13)."""
@@ -24,11 +26,13 @@ from typing import Any, Mapping, Sequence
 import yaml
 
 from ap_pkg_matfit.application import agent_policy as P
+from ap_pkg_matfit.application import goal_policy as GP
 from ap_pkg_matfit.application import plan_builder as PB
 from ap_pkg_matfit.application.dupont_fit import clear_curves
 from ap_pkg_matfit.application.nondefault import bounds_nondefault
 from ap_pkg_matfit.domain.digest import clip_text
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.fit_goals import BEND_GOALS, FULL
 from ap_pkg_matfit.domain.geometry import is_tape
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.nondefault import bounds_flag
@@ -48,6 +52,8 @@ MAX_EVALUATIONS = 2000
 MAX_CASE_IDS = 50
 MAX_ISSUES = 20
 REASON_MAX = 80
+ADVICE_MAX = 300                # goal_advice의 글
+ADVICE_SHORT = 80               # 결과가 상한을 넘을 때
 RECIPE_PATH_MAX = 200
 RECIPE_ID_MAX = 40
 SHA_LEN = 64
@@ -64,6 +70,7 @@ BOUND_SOURCES = ("manual", "catalog", "history")      # bounds_set 범위 출처
 SOURCE_REL_TOL = 1e-6
 PLAN_HINT = ("plan_validate",)
 INVALID_HINTS = ("fit_key_options", "request_human_action")
+HUMAN_HINT = ("request_human_action",)
 
 
 def _hints(**by_code: tuple[str, ...]) -> Mapping[str, tuple[str, ...]]:
@@ -83,7 +90,8 @@ def _issue_rows(issues: Sequence[Issue]) -> list[dict[str, Any]]:
 
 
 def _shrink(data: dict[str, Any], lists: Sequence[str], limit: int = SOFT_RESULT_BYTES) -> dict[str, Any]:
-    """§9.3.5: `stages`는 되도록 줄이지 않고 Stage 안 `cases`·`keys`를 먼저 반씩 줄인다(`<키>_more`), 그다음 `lists`."""
+    """§9.3.5: `stages`는 되도록 줄이지 않고 Stage 안 `cases`·`keys`를 먼저 반씩 줄인다(`<키>_more`), 그다음 `goal_advice`의 글(코드와
+    권하는 목표는 남긴다), 그다음 `lists`."""
     while size_of(data) > limit:
         cands = [(k == "cases", len(st.get(k) or []), i, k) for i, st in enumerate(data.get("stages") or [])
                  for k in ("cases", "keys") if len(st.get(k) or []) > 1]
@@ -94,6 +102,9 @@ def _shrink(data: dict[str, Any], lists: Sequence[str], limit: int = SOFT_RESULT
         keep = n // 2
         st[k] = st[k][:keep]
         st[f"{k}_more"] = int(st.get(f"{k}_more") or 0) + (n - keep)
+    if size_of(data) > limit:
+        for a in (a for st in data.get("stages") or [] for a in st.get("goal_advice") or []):
+            a["message"], a["others"] = clip_text(a["message"], ADVICE_SHORT), []
     return fit_budget(data, lists, limit)
 
 
@@ -111,6 +122,37 @@ def _stage_rows(plan: Any) -> list[dict[str, Any]]:
             "gate_profile": None if st.gate is None else st.gate.profile_id,
             "gate_policy": None if st.gate is None else st.gate.policy})
     return rows
+
+
+def _add_goals(app: Any, rows: Sequence[dict[str, Any]], stages: Sequence[GP.GoalStage], package_id: str) -> None:
+    """'맞출 목표'가 있는 시험의 피팅 단계 행에 `goal`(직접 고친 계획은 null)과 `goal_advice`(실행 전 제안, 없으면 빈 목록)를 더한다."""
+    by_id = {r["stage_id"]: r for r in rows}
+    for i, st in enumerate(stages):
+        if not st.has_goals or st.stage_id not in by_id:
+            continue
+        g = st.goal
+        by_id[st.stage_id].update(
+            goal=None if g is None else {"key": g.key, "label": g.label},
+            goal_advice=[{"code": a.code, "message": clip_text(a.message, ADVICE_MAX), "recommend": a.recommend, "others": list(a.others)}
+                         for a in GP.advise_stage(app.goal_advisor, app.project_files, stages, i, package_id)])
+
+
+def _seen_results(app: Any, datasets: Mapping[str, str | None] | None = None) -> GP.Solved:
+    """시험 데이터의 가장 최근 결과가 '파손까지'인지 보는 판정. `datasets`를 비우면 프로젝트 케이스의 지금 데이터로 본다."""
+    if datasets is None:
+        datasets = {c.case_id: c.dataset_id for c in app.project_service.load().cases}
+    return lambda test, cases: GP.solved_past_failure(app.run_reader, test, cases, datasets)
+
+
+def goal_flags(app: Any, plan: Any) -> list[str]:
+    """`GOAL_LOWERED:<단계>`(판정은 `goal_policy.lowered_flags`). 사람이 4번 탭에서 정한 목표일 수 있어 막지 않고 알린다."""
+    return list(GP.lowered_flags(GP.stages_of_plan(plan), _seen_results(app)))
+
+
+def continued_goal_flags(app: Any, run_id: str) -> list[str]:
+    """이전 실행의 목표 그대로 이어지는 추가 탐색에도 같은 판정을 한다."""
+    stages, datasets = GP.frozen_stages(app.run_reader.plan(run_id))
+    return list(GP.lowered_flags(stages, _seen_results(app, datasets)))
 
 
 def stale_flags(app: Any, plan: Any) -> list[str]:
@@ -166,6 +208,7 @@ def _compile_summary(ctx: ToolContext, app: Any, rel: str, *, profile_id: str | 
     data["plan_hash"] = plan.plan_hash()
     data["profile_id"] = profile.profile_id
     data["stages"] = _stage_rows(plan)
+    _add_goals(app, data["stages"], GP.stages_of_plan(plan), plan.package.package_id)
     jobs = P.plan_jobs(plan, profile, True)
     job_s = None
     if jobs > 0:
@@ -178,7 +221,7 @@ def _compile_summary(ctx: ToolContext, app: Any, rel: str, *, profile_id: str | 
     if with_policy:
         data["policy"] = policy_preview(ctx, app, profile, cost, P.stage_evaluations(plan), mode == "model_only")
     report = rs.plan_flags(plan)
-    data["flags"] = sorted({*report.flags, *stale_flags(app, plan)})
+    data["flags"] = sorted({*report.flags, *stale_flags(app, plan), *goal_flags(app, plan)})
     data["flags_error"] = report.error
     return data
 
@@ -542,11 +585,13 @@ PLAN_VALIDATE = ToolSpec(
         "data: valid(검사 통과), issues[{code, path, message, severity}](실패면 오류 목록, 성공이면 경고), "
         "recipe_sha256(계획 파일 식별값), plan_hash, profile_id, stages[{stage_id, kind, test_id, cases, keys 피팅 변수, "
         "max_evaluations 최대 시도 횟수, wave 실행 차례, optimizer 탐색 방법, objective_id, gate_profile 합격 기준 세트, "
-        "gate_policy 기준 미달 시 동작}], estimate{jobs(솔버 해석 수), job_s, est_wall_s(예상 소요 시간, 같은 설정의 "
+        "gate_policy 기준 미달 시 동작, 굽힘만: goal{key, label} 맞출 목표(직접 고친 계획은 null)·goal_advice[{code, message, "
+        "recommend 권하는 목표, others}]}], estimate{jobs(솔버 해석 수), job_s, est_wall_s(예상 소요 시간, 같은 설정의 "
         "기록이 없으면 null·basis no_history)}, policy{verdict: allowed|needs_approval|denied, reasons}(에이전트 허용 "
         "기준 미리보기 — needs_approval이면 run_submit이 사람 승인을 요청한다), flags(NONDEFAULT_GATE·"
         "NONDEFAULT_OBJECTIVE·NONDEFAULT_END_TIME:<case>·NONDEFAULT_BOUNDS:<key> = 기본값과 다른 설정, STALE_RECIPE:<case>"
-        " = 시험 레시피를 다시 확정해야 함). valid=false는 오류가 아니다: issues를 보고 plan_draft·bounds_set 등으로 고친 뒤 "
+        " = 시험 레시피를 다시 확정해야 함, GOAL_LOWERED:<단계> = '파손까지'로 푼 결과가 나온 케이스를 더 낮은 "
+        "목표로 맞춤). valid=false는 오류가 아니다: issues를 보고 plan_draft·bounds_set 등으로 고친 뒤 "
         "다시 부른다. 합격 기준·목적함수 플래그는 사람이 바꾼 합격 기준이라는 뜻(에이전트가 바꿀 수 없음)."))
 
 
@@ -559,7 +604,7 @@ def _stage_drafts(app: Any, m: Any, stages: Sequence[Mapping[str, Any]]) -> list
         issues.append(Issue(ErrorCode.INVALID_INPUT, path, msg))
 
     tests = set(app.registry.refs("test"))
-    optimizers = set(app.registry.refs("optimizer"))
+    optimizers = set(PB.plan_optimizers(app.registry.refs("optimizer")))
     case_ids = {c.case_id for c in m.cases}
     out = []
     for i, s in enumerate(stages):
@@ -581,7 +626,10 @@ def _stage_drafts(app: Any, m: Any, stages: Sequence[Mapping[str, Any]]) -> list
                 bad(f"{p}.cases", f"프로젝트에 없는 케이스입니다: {c!r}")
         opt = s.get("optimizer") or None
         if opt is not None and opt not in optimizers:
-            bad(f"{p}.optimizer", f"등록되지 않은 탐색 방법입니다: {opt!r} (registry_list kind=optimizer)")
+            bad(f"{p}.optimizer", f"계획에 고를 수 없는 탐색 방법입니다: {opt!r} (registry_list kind=optimizer)")
+        goal = str(s.get("goal") or "")
+        if goal and not PB.goals_of(test):
+            bad(f"{p}.goal", f"맞출 목표(goal)는 굽힘 시험에만 있습니다: {test!r}. 이 단계에서는 빼세요")
         lock_out = str(s.get("lock_output") or "")
         if lock_out and not USER_ID_RE.fullmatch(lock_out):
             bad(f"{p}.lock_output", f"넘길 값 이름(lock_output) 형식이 아닙니다: {lock_out!r}")
@@ -592,7 +640,7 @@ def _stage_drafts(app: Any, m: Any, stages: Sequence[Mapping[str, Any]]) -> list
         out.append(PB.StageDraft(
             stage_id=sid, test=test, cases=cases, material_keys=keys,
             max_evaluations=None if n_eval is None else int(n_eval), optimizer=opt, parallel=bool(s.get("parallel")),
-            lock_output=lock_out, lock_from=lock_from, lock_confirmation=str(s.get("lock_confirmation") or "auto")))
+            lock_output=lock_out, lock_from=lock_from, lock_confirmation=str(s.get("lock_confirmation") or "auto"), goal=goal))
     if issues:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"plan_draft 단계 입력에 문제가 {len(issues)}건 있습니다: {issues[0].message}",
                           issues=tuple(issues))
@@ -632,6 +680,20 @@ def _plan_package(app: Any, m: Any, case_ids: Sequence[str], base: Mapping[str, 
     if not m.packages:
         raise invalid("stages", "프로젝트에 PKG가 없습니다", INVALID_HINTS)
     return str(m.packages[0].package_id)
+
+
+def _refuse_lower_goals(app: Any, stages: Sequence[GP.GoalStage], package_id: str) -> None:
+    """합격 기준을 낮추는 '맞출 목표'면 POLICY_DENIED `HUMAN_ONLY`(판정은 `goal_policy.refusals`, 쓰기 전에 부른다)."""
+    found = GP.refusals(
+        stages, lambda i: GP.advise_stage(app.goal_advisor, app.project_files, stages, i, package_id, FULL), _seen_results(app))
+    if not found:
+        return
+    r = found[0]
+    raise guard.GuardError(
+        ErrorCode.POLICY_DENIED, r.message, hint=HUMAN_HINT, retryable=False,
+        detail=(("reason", "HUMAN_ONLY"), ("stage_id", r.stage_id), ("goal", r.goal), ("why", r.code),
+                *((("run_id", r.run_id),) if r.run_id else ()), ("project_root", guard.root_of(app))),
+        issues=tuple(Issue(ErrorCode.POLICY_DENIED, f"stages.{x.index}.goal", x.message) for x in found))
 
 
 def _plan_draft(ctx: ToolContext, args: Mapping[str, Any]) -> object:
@@ -685,18 +747,21 @@ def _plan_draft(ctx: ToolContext, args: Mapping[str, Any]) -> object:
                                "execution_profile" if row == PB.RECIPE_ISSUE_ROW else f"stages.{row}", msg)
                          for row, msg in issues)
             raise MatfitError(ErrorCode.INVALID_INPUT, f"계획 초안에 문제가 {len(rows)}건 있습니다: {rows[0].message}", issues=rows)
+        model = PB.StageModel.from_recipe(recipe)
+        goal_stages = GP.stages_of_rows(model.rows)
+        _refuse_lower_goals(app, goal_stages, package_id)
         text = PB.recipe_yaml(recipe)
         ref = ps.save_recipe(rel, text)
         if ctx.call_info is not None:
             ctx.call_info.add_created("recipe", rel)
         summary = _compile_summary(ctx, app, rel, with_policy=False)
         if not summary["stages"]:                     # 컴파일 실패: 쓴 초안 행을 보여 준다
-            model = PB.StageModel.from_recipe(recipe)
             summary["stages"] = [{"stage_id": r.stage_id, "kind": "fit", "test_id": r.test, "cases": list(r.cases),
                                   "keys": list(r.material_keys), "max_evaluations": r.max_evaluations, "wave": w,
                                   "optimizer": r.optimizer, "objective_id": r.objective,
                                   "gate_profile": r.gate_profile, "gate_policy": r.gate_policy}
                                  for r, w in zip(model.rows, model.waves(), strict=True)]
+            _add_goals(app, summary["stages"], goal_stages, package_id)
         summary["recipe_sha256"] = ref.sha256
         data = {"recipe_path": rel, "recipe_id": recipe["id"], "revision": revision, "created": created,
                 "package_id": package_id, "execution_profile": recipe["execution_profile"], **summary,
@@ -721,7 +786,15 @@ _STAGE_ITEM = {
                       "description": "탐색 방법 ID(생략 = adaptive_lhs@3 적응형 LHS, registry_list kind=optimizer)"},
         "parallel": {"type": "boolean", "description": "앞 단계와 동시에 실행(같은 실행 차례, 첫 단계는 안 됨)"},
         "lock_output": {"type": "string", "maxLength": 64, "description": "이 단계가 뒤 단계에 넘길 값의 이름(뒤 단계가 받음)"},
-        "lock_from": {"type": "string", "maxLength": 200, "description": "앞 단계 확정값 받기: <앞 단계 ID>.<lock_output>"},
+        "lock_from": {"type": "string", "maxLength": 200,
+                      "description": "앞 단계 확정값 받기: <앞 단계 ID>.<lock_output>. 고속 전단의 바탕은 ENF나 고속 전단 단계만 된다"},
+        "goal": {"type": "string", "enum": [g.key for g in BEND_GOALS],
+                 "description": "굽힘(3점·4점) 단계의 맞출 목표: slope 기울기만(시험이 파손하기 전까지의 탄성계수), slope_strength 기울기와 "
+                                "강도(같은 기준 + 시험의 최대 하중에서 층별 강도 계산, 해석 수 같음), full 파손까지. 생략 = 기본(찾는 변수가 "
+                                "모두 static_e면 slope, 아니면 full). 고를 수 있는 것: 기본 목표, goal_advice의 recommend가 권한 목표, "
+                                "full, 그리고 slope가 되면 slope_strength도. 그 밖과, 같은 시험 데이터의 가장 최근 결과가 full로 푼 것인데 "
+                                "낮추는 것(생략한 기본값 포함)은 POLICY_DENIED HUMAN_ONLY — full로 두거나 request_human_action으로 사람에게 "
+                                "4. 해석 계획 탭의 '맞출 목표'를 부탁한다"},
         "lock_confirmation": {"type": "string", "enum": ["auto", "manual"],
                               "description": "결과 확정 방식: auto 자동 확정(합격 판정이 통과면), manual 검토 후 확정(사람 또는 run_confirm_lock)"}}}
 
@@ -744,16 +817,17 @@ PLAN_DRAFT = ToolSpec(
         "화면: 4. 해석 계획 › 최적화(R1, 기대 해시 필수). 단계 초안으로 계획 파일 recipes/agent_<recipe_id>.yaml을 만들거나 "
         "덮어쓰고 바로 검사한다. 합격 기준은 사람만 바꾼다: 단계의 gate·gate_policy·gate_profile·objective와 publish는 "
         "입력에 없고(주면 INVALID_INPUT) 시험 종류 기본 목적함수·합격 기준 세트, 기준 미달 시 멈춤(stop), 내보내기 "
-        "manual(수동)을 쓴다 — 바꿔야 하면 request_human_action(kind change_acceptance). 생략 기본: cases = 그 시험의 "
+        "manual(수동)을 쓴다 — 바꾸려면 request_human_action(change_acceptance). 굽힘은 goal(맞출 목표)을 고르되 기준을 "
+        "낮추면 POLICY_DENIED HUMAN_ONLY다. 생략 기본: cases = 그 시험의 "
         "fit 케이스, max_evaluations = max(12, 변수 수×10), optimizer = adaptive_lhs@3, PKG = 케이스에 확정된 시험 "
         "레시피의 PKG. 테이프 고속(tape.impact@1)·고속 전단(tape.shear@1)은 lock_from이 없으면 한 속도 카드, 속도 항까지는 "
-        "바탕 단계(정적 시험이나 가장 느린 속도) + lock_from이다. 고속 전단의 바탕은 ENF나 고속 전단 단계만 된다. "
+        "바탕 단계(정적 시험이나 가장 느린 속도) + lock_from이다. "
         "충격 압축(compression.impact@1)도 같고(바탕은 준정적 압축), 준정적 곡선 없이 속도가 다른 충격 곡선뿐이면 "
-        "lock_from 없이 함께 찾는다(role joint). 어느 쪽인지는 사용자에게 묻는다. 같은 파일이 있으면 "
+        "lock_from 없이 함께 찾는다(role joint). 어느 쪽인지 사용자에게 묻는다. 같은 파일이 있으면 "
         "expected_recipe_sha256이 맞아야 덮어쓴다(없으면 CONFLICT recipe_exists, "
         "다르면 recipe_changed). data: recipe_path, recipe_id, revision, created, recipe_sha256, valid, issues, "
-        "package_id, stages, estimate, flags(plan_validate와 같은 뜻), manifest_hash(그대로), "
-        "project_root. valid=false면 issues를 보고 고쳐 다시 부른다. 실행 요청은 run_submit."))
+        "package_id, stages, estimate, flags(뜻은 plan_validate), manifest_hash, "
+        "project_root. valid=false면 issues대로 고쳐 다시 부른다. 실행은 run_submit."))
 
 PLAN_TOOLS: tuple[ToolSpec, ...] = (FIT_KEY_OPTIONS, BOUNDS_SET, PLAN_DRAFT, PLAN_VALIDATE)
 

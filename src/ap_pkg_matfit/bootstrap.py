@@ -17,6 +17,7 @@ from ap_pkg_matfit.application.agent_journal import AgentJournal
 from ap_pkg_matfit.application.approval_service import ApprovalService
 from ap_pkg_matfit.application.agent_approvals import AgentProposalInbox
 from ap_pkg_matfit.application.agent_policy import path_key
+from ap_pkg_matfit.application.bend_strength import BendStrengthService
 from ap_pkg_matfit.application.knowledge_service import KnowledgeService
 from ap_pkg_matfit.application.package_import import PackageImportService, package_mesh_loader
 from ap_pkg_matfit.application.pipeline import RunExecutor
@@ -36,6 +37,7 @@ from ap_pkg_matfit.application.bend_recipes import BEND_LINK, BendRecipeService
 from ap_pkg_matfit.application.cohesive_check import CohesiveCheckService
 from ap_pkg_matfit.application.compression_recipes import COMPRESSION_LINK, CompressionRecipeService
 from ap_pkg_matfit.application.example_loads import ExampleLoadService
+from ap_pkg_matfit.application.goal_advisor import GoalAdvisor
 from ap_pkg_matfit.application.material_card_library import MaterialCardLibrary
 from ap_pkg_matfit.application.matnexus_curves import MatNexusCurves
 from ap_pkg_matfit.application.matnexus_import import MatNexusImport
@@ -99,6 +101,7 @@ from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
 from ap_pkg_matfit.plugins.optimizers.adaptive_lhs import AdaptiveLhsFactory
 from ap_pkg_matfit.plugins.optimizers.adaptive_lhs import AdaptiveLhs2Factory
 from ap_pkg_matfit.plugins.optimizers.adaptive_lhs import AdaptiveLhs3Factory
+from ap_pkg_matfit.plugins.optimizers.replay import ReplayFactory
 from ap_pkg_matfit.plugins.optimizers.lhs_search import LhsSearchFactory
 from ap_pkg_matfit.plugins.test_types.chit_impact import ChitImpact
 from ap_pkg_matfit.plugins.test_types.compact_impact import CompactImpact
@@ -175,6 +178,8 @@ class App:
     example_loads: ExampleLoadService | None = None    # 기능을 시험해 볼 예제 하중·예제 시험 데이터(가상 곡선)
     matnexus_cards: MatNexusImport | None = None       # 단계 31: MatNexus 서버에서 해석 카드를 받아 재료카드 라이브러리에 등록
     matnexus_curves: MatNexusCurves | None = None      # 단계 32: MatNexus의 시험 곡선을 받아 시험 데이터로 넣기
+    goal_advisor: GoalAdvisor | None = None            # 단계 38: 굽힘 '맞출 목표' 제안(실행 전·후)
+    bend_strength: BendStrengthService | None = None   # 단계 38: 굽힘 시험의 첫 파손 하중에서 구한 층별 강도
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -202,6 +207,7 @@ def build_registry(files: LocalProjectFiles, mock_options: MockOptions | None, c
     reg.register("optimizer", AdaptiveLhsFactory.optimizer_ref, AdaptiveLhsFactory())
     reg.register("optimizer", AdaptiveLhs2Factory.optimizer_ref, AdaptiveLhs2Factory())
     reg.register("optimizer", AdaptiveLhs3Factory.optimizer_ref, AdaptiveLhs3Factory())
+    reg.register("optimizer", ReplayFactory.optimizer_ref, ReplayFactory())      # 다시 고르기 실행만 쓴다
     reg.register("solver", MockSolverProvider.solver_ref, MockSolverProvider(files, mock_options, clock))
     reg.register("solver", LsDynaProvider.solver_ref, LsDynaProvider(files, clock))
     return reg
@@ -363,6 +369,10 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     approvals.attach_plausibility(knowledge.check_run)
     approvals.attach_history(knowledge.record_decision)     # 단계 22 K4: 사람 수동 승인 → 피팅 이력(사용자 설정 폴더)
     publisher.attach_plausibility(knowledge.report)
+    strength = BendStrengthService(files, store, registry, catalog, knowledge)
+    publisher.attach_strength(strength.read)
+    goals = GoalAdvisor(files, registry, store, catalog, projects)
+    reader.attach_goals(goals.after, strength.read)
 
     def after_run(run_id: str) -> None:
         """종료 실행: 사전 승인 정책 평가(레시피 옵션) → 검토/부분 리포트(승인 시 카드) 발행."""
@@ -400,7 +410,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                run_reader=reader, line_appender=lines, clock=clock,
                agent_journal=AgentJournal(files, lines, clock), project_lock=lock, project_files=files,
                knowledge=knowledge, recipe_library=recipe_library, version_guard=version_guard, example_loads=examples,
-               matnexus_cards=MatNexusImport(material_cards, *matnexus_server), matnexus_curves=MatNexusCurves(*matnexus_server))
+               matnexus_cards=MatNexusImport(material_cards, *matnexus_server), matnexus_curves=MatNexusCurves(*matnexus_server),
+               goal_advisor=goals, bend_strength=strength)
 
 
 def backup_settings_on_update() -> Path | None:

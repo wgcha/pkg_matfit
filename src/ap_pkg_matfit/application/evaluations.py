@@ -134,6 +134,7 @@ class EvalRequest:
     workspace: WorkspaceRef
     locked_keys: tuple[str, ...] = ()
     lock_static_hash: str | None = None
+    failure_off: bool = False            # 재료의 파손을 모두 끈 입력(`SimulationResult.failure_off`에 적는다)
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,7 +326,7 @@ class EvaluationRunner:
                 failed, _ = detect_failure(curve, req.model.profile.failure_rule)
                 result = dataclasses.replace(result, failure=failed,
                                              failure_source="force_drop" if failed else None)
-        return result
+        return dataclasses.replace(result, failure_off=True) if req.failure_off else result
 
     # -------------------------------------------------------------- 공개
 

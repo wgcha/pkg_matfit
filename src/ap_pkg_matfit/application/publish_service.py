@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import re
 from dataclasses import dataclass
 from typing import Callable, Literal, Sequence
 
+from ap_pkg_matfit.domain.bend_strength import StageStrength, has_values
 from ap_pkg_matfit.domain.curves import (
     AxisKind, CurveBand, CurveSeries, FailureRule, FlexureGeometry, MetricSummary, metric_summary,
 )
@@ -35,7 +37,7 @@ from .evaluations import ModelBuilder, _mid_card_context
 from .events import TERMINAL, MessageCode, NewEvent, RunStatus
 from .example_mark import CARD_NOTE, is_example
 from .ports import Archiver, Clock, MatExporter, ProfileCatalog, ProjectFiles, ReportRenderer, RunStore, RunUpdate
-from .project_service import load_observation
+from .project_service import EROSION_PARAMS, load_observation
 from .recipe_compiler import RunPlan, StagePlan
 from .recipe_links import builds_model, shared_card_context
 from .registry import Registry
@@ -43,6 +45,9 @@ from .solver_check import StageCheck
 from .specimen_loads import VALIDATION_CANDIDATE, SpecimenLoads, drawn, specimen_load_csv
 from .speed_scope import card_note, speed_scope
 from .knowledge_service import PlausibilityReport
+
+
+_log = logging.getLogger(__name__)
 
 
 def _card_context(plan: RunPlan, card_solver: str):  # noqa: ANN202
@@ -67,6 +72,7 @@ PUBLISH_DIR = "publish"
 MANIFEST = "publish/manifest.json"
 MATERIAL_CARD = "publish/material.k"
 SPECIMEN_LOAD = "publish/specimen_load.csv"
+BEND_STRENGTH = "publish/bend_strength.csv"
 HISTORY_DIR = "publish/history"
 SUPERSEDED_SUFFIX = "approved_material.superseded.json"
 _CARD_OUTPUTS = {"lsdyna_mat": "lsdyna@1"}   # publish.outputs 항목 → 카드 솔버
@@ -78,6 +84,7 @@ class CurveOverlay:
     observed: CurveSeries | None
     simulated: CurveSeries | None
     band: CurveBand | None
+    compare_until: float | None = None           # 파손 전까지만 견준 단계의 견준 마지막 변위. 그 밖은 None
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +99,8 @@ class StageReport:
     search_notes: tuple[str, ...] = ()                    # 탐색 범위 이동 기록(SEARCH_SHIFTED, stage15)
     unscored: tuple[str, ...] = ()                        # 평가하지만 점수에 넣지 않은(가중치 0) 지표
     lowpass_hz: float = 0.0                               # 지표를 재기 전에 곡선을 거른 주파수(0 = 거르지 않음)
+    compared: tuple[str, ...] | None = None               # 파손 전까지만 견준 단계가 견준 지표. 그 밖은 None(지표를 모두 견준다)
+    unchecked: tuple[str, ...] = ()                       # 그 단계가 확인하지 않은 파손값(카드에 재료 표의 값이 그대로 나감)
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +131,7 @@ class ReportData:
     given: tuple[tuple[str, float], ...] = ()    # 피팅하지 않고 입력한 테이프 `coh_*` 값(단계 27c). 테이프 시험이 없으면 비어 있다
     validation: tuple[ValidationCase, ...] = ()  # 검증 역할 케이스의 곡선·지표(순위 비교는 `ranks`)
     loads: tuple[SpecimenLoad, ...] = ()         # 소재에 가해진 하중(단계 33). 피팅 단계의 최적 후보와 검증 케이스
+    strengths: tuple[StageStrength, ...] = ()    # 굽힘 단계의 층별 강도(단계 38). 강도를 구하는 목표가 아니면 비어 있다
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +142,20 @@ class PublishManifest:
     decision_id: str | None
     result_hash: str
     parents: tuple[ArtifactRef, ...]
+
+
+def _unchecked(plan: RunPlan, st: StagePlan) -> tuple[str, ...]:
+    """파손 전까지만 견준 단계에서, 카드에 재료 표의 값 그대로 나가는 PKG 재료의 파손값 변수(다른 단계가 찾은 것은 뺀다)."""
+    if not _before_failure(st.objective):
+        return ()
+    found = {k for s in plan.stages if s.search is not None for k in s.search.keys}
+    materials = {la.material for la in plan.package.layers} - {c.material for c in plan.raw_cards}
+    return tuple(sorted(k for k, v in plan.baseline.values if v and k not in found and k.partition(".")[0] in materials
+                        and k.partition(".")[2] in EROSION_PARAMS))
+
+
+def _before_failure(spec: ObjectiveSpec | None) -> bool:
+    return spec is not None and spec.compare_range == "before_failure"
 
 
 def _unscored(spec: ObjectiveSpec | None) -> tuple[str, ...]:
@@ -183,10 +207,23 @@ class PublishService:
         self._save_copy = save_copy            # (사용자가 고른 절대 경로, 바이트): 프로젝트 밖에 사본 저장
         self._loads = SpecimenLoads(files, store, registry, self._plan)
         self._plausibility: Callable[[str], PlausibilityReport | None] | None = None
+        self._strength: Callable[[str], tuple[StageStrength, ...]] | None = None
 
     def attach_plausibility(self, fn: Callable[[str], PlausibilityReport | None]) -> None:
         """실행 물리 타당성 리포트(지금 근거) 함수(단계 22 K1, bootstrap이 KnowledgeService.report로 연결)."""
         self._plausibility = fn
+
+    def attach_strength(self, fn: Callable[[str], tuple[StageStrength, ...]]) -> None:
+        """층별 강도를 읽는 함수(단계 38 §7, bootstrap이 `BendStrengthService.read`로 연결)."""
+        self._strength = fn
+
+    def _strengths(self, run_id: str) -> tuple[StageStrength, ...]:
+        """층별 강도. 읽지 못해도 리포트와 물성 카드는 나온다."""
+        try:
+            return self._strength(run_id) if self._strength is not None else ()
+        except Exception as e:  # noqa: BLE001 - 발행을 막지 않는다
+            _log.warning("층별 강도 %s: %s", run_id, e)
+            return ()
 
     # -------------------------------------------------------------- 리포트 자료
 
@@ -224,15 +261,18 @@ class PublishService:
             sim = res.curve(curve) if res is not None else None
             if sim is not None and st.objective is not None:   # 평가와 같은 시작점 정렬(이슈 88)
                 sim, _ = align_simulated(obs.target, sim, st.objective)
-            overlays.append(CurveOverlay(case.case_id, obs.target, sim, obs.band))
+            ev = next((e for e in best.evaluations if e.case_id == case.case_id), None) if best else None
+            overlays.append(CurveOverlay(case.case_id, obs.target, sim, obs.band, ev.compare_until if ev is not None else None))
             flexure = self._flexure(plan, case)
             for label, c in (("observed", obs.target), ("simulated", sim)):
                 if c is not None and c.x_kind == AxisKind.DISPLACEMENT:
                     rule = st.objective.failure_rule if st.objective else FailureRule()
                     frac = st.objective.stiffness_fraction if st.objective else 0.2
                     summaries.append((f"{case.case_id}:{label}", metric_summary(c, flexure, rule, frac)))
+        compared = tuple(m.name for m in st.objective.metrics) if _before_failure(st.objective) else None  # type: ignore[union-attr]
         return StageReport(st.stage_id, gate, best, candidates, tuple(summaries), tuple(overlays), st.search,
-                           unscored=_unscored(st.objective), lowpass_hz=st.objective.lowpass_hz if st.objective else 0.0)
+                           unscored=_unscored(st.objective), lowpass_hz=st.objective.lowpass_hz if st.objective else 0.0,
+                           compared=compared, unchecked=_unchecked(plan, st))
 
     def _validation(self, run_id: str, plan: RunPlan, jobs: dict[str, object]) -> tuple[ValidationCase, ...]:
         """검증 단계의 케이스마다 시험·해석 곡선과 지표. 지표·정렬은 같은 시험의 피팅 단계(여럿이면 마지막)의 목적함수로 잰다."""
@@ -353,11 +393,13 @@ class PublishService:
             units=plan.units, roles=tuple(sorted((k, roles.get(k.partition(".")[2], "")) for k, _ in plan.units)),
             demo=demo, lsdyna_checks=checks, plausibility=pr,
             given=_given_tape_values(self._files, plan), validation=self._validation(run_id, plan, jobs),
-            loads=self._loads.read(run_id, plan, self._builder(plan).snapshot_for))
+            loads=self._loads.read(run_id, plan, self._builder(plan).snapshot_for), strengths=self._strengths(run_id))
         target = WorkspaceRef(f"{rd}/{PUBLISH_DIR}")
         written: list[ArtifactRef] = list(self._renderer.render(data, target))
         if not drawn(data.loads) and self._remove is not None:
             self._remove(f"{rd}/{SPECIMEN_LOAD}")   # 전에는 읽었는데 그 뒤 해석 결과 파일을 지운 실행: 리포트와 맞춘다
+        if not has_values(data.strengths) and self._remove is not None:
+            self._remove(f"{rd}/{BEND_STRENGTH}")
         summ = self._store.summary(run_id)
         self._commit(run_id, MessageCode.REPORT_WRITTEN, label, summ)
         card_rel = f"{rd}/{MATERIAL_CARD}"

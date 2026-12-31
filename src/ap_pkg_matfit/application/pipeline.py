@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
-from typing import Callable, Collection, Iterator, Literal, Sequence
+from typing import Callable, Collection, Iterator, Literal, Mapping, Sequence
 
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.continuation import plain_note
@@ -20,7 +20,7 @@ from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.plausibility import GUARD_GRADES, Grade, grade_rank
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, MaterialState, ParameterSet, check_key_overlap, make_lock, merge_with_lock,
-    verify_lock, with_raw_cards,
+    verify_lock, with_raw_cards, without_failure,
 )
 from ap_pkg_matfit.domain.objectives import (
     ComparisonSet, Evaluation, GateDecision, RankEntry, RankSummary, align_simulated, check_gate, compare_rank,
@@ -36,7 +36,7 @@ from ap_pkg_matfit.domain.run_view import box_of, last_optimizer_state
 from ap_pkg_matfit.domain.specimens import ObservationSet
 
 from ._codec import decode
-from . import estimate_check, verify_run
+from . import estimate_check, repick, verify_run
 from ._snapshot import _raw_plan, load_any_plan, run_dir
 from .package_import import package_mesh_loader
 from .evaluations import (BuiltModel, EvalOutcome, EvalRequest, EvaluationRunner, ModelBuilder, _mid_card_context,
@@ -51,7 +51,7 @@ from .ports import (
     ProjectFiles, RunStore, RunUpdate, SimulationCase, SolverComponents, _cached_mesh_fingerprint,
 )
 from .project_service import load_observation
-from .recipe_compiler import RunPlan, StagePlan, in_comparison_set, rank_label
+from .recipe_compiler import Continuation, RunPlan, StagePlan, in_comparison_set, rank_label
 from .recipe_links import case_card_context, link_for
 from .registry import Registry
 from .solver_check import CaseCheck, StageCheck, compare_curves, metric_pairs
@@ -353,20 +353,38 @@ class _Ledger:
             except MatfitError:
                 self._parent_records = {}
         prec = self._parent_records.get(self._parent_jobs[job_id])
-        if (prec is None or prec.state != JobState.FINISHED or prec.input_fingerprint != fingerprint
-                or not prec.result_path or not self._ctx.files.exists(prec.result_path)):
+        if prec is None or prec.input_fingerprint != fingerprint:
+            return None
+        return self._adopt(job_id, prec)
+
+    def _adopt(self, job_id: str, prec: JobRecord) -> EvalOutcome | None:
+        """이전 실행의 끝난 잡 결과를 이 실행 잡의 결과로 기록한다. 끝나지 않았거나 읽을 수 없으면 None."""
+        if prec.state != JobState.FINISHED or not prec.result_path or not self._ctx.files.exists(prec.result_path):
             return None
         try:
-            data = self._ctx.files.read_bytes(prec.result_path, prec.result_sha256)
-            result = decode(SimulationResult, json.loads(data))
+            result = repick.past_result(self._ctx.files, prec)
         except MatfitError:
             return None
+        fingerprint = prec.input_fingerprint
         out = EvalOutcome(job_id, "finished", result, None, 1, fingerprint, reused=True)
         meta = self._meta.get(job_id)
         self._ctx.commit(events=(self._ctx.event(
             MessageCode.JOB_REUSED, job_id=job_id, state="finished", detail=f"이전 실행 {prec.job_id}",
             **({"stage_id": meta[0]} if meta is not None else {})),))
         self.record(job_id, JobState.FINISHED, 1, fingerprint, outcome=out)
+        return out
+
+    def replay(self, job_id: str, past: JobRecord | None) -> EvalOutcome:
+        """다시 고르기(계약 stage38-bend-goals §6): 이전 실행의 잡 `past`의 결과를 입력 지문을 견주지 않고 그대로 쓴다(같은 동결
+        계획이다. 지문은 기록만 한다). 중단 전에 이 실행이 이미 옮긴 잡은 그 기록을 쓴다. 쓸 수 없으면 실패로 남긴다."""
+        rec = self._records.get(job_id)
+        out = None if rec is None or rec.state != JobState.FINISHED else self.reusable(job_id, rec.input_fingerprint)
+        if out is None and past is not None:
+            out = self._adopt(job_id, past)
+        if out is None:
+            out = EvalOutcome(job_id, "failed", None, ErrorCode.OUTPUT_MISSING, 1, "",
+                              detail="이전 실행의 해석 결과를 읽지 못했습니다")
+            self.record(job_id, JobState.FAILED, 1, "", outcome=out)
         return out
 
     def prior(self, job_id: str) -> tuple[int, JobState, str] | None:
@@ -418,6 +436,24 @@ class _Ledger:
         ctx.commit(status=status, jobs=(rec,), events=events)
         if outcome is not None:
             self._notify(outcome)
+
+
+class _ReplayRunner:
+    """다시 고르기 단계의 평가 실행기: 이전 실행의 잡 결과만 옮긴다. 해석기를 갖고 있지 않아 새 해석을 낼 수 없다."""
+
+    def __init__(self, ledger: _Ledger, records: Mapping[str, JobRecord], origin: str, run_id: str,
+                 should_cancel: Callable[[], bool]) -> None:
+        self._ledger, self._records, self._origin, self._run_id = ledger, records, origin, run_id
+        self._should_cancel = should_cancel
+
+    def run(self, requests: Sequence[EvalRequest]) -> list[EvalOutcome]:
+        out: list[EvalOutcome] = []
+        for i, r in enumerate(requests):
+            if i % 10 == 0 and self._should_cancel():
+                return out + [EvalOutcome(q.job_id, "cancelled", None, ErrorCode.CANCELLED, 0, "") for q in requests[i:]]
+            past = self._records.get(self._origin + r.job_id[len(self._run_id):])
+            out.append(self._ledger.replay(r.job_id, past))
+        return out
 
 
 class _Ctx:
@@ -644,7 +680,7 @@ class RunExecutor:
                                package_mesh=package_mesh_loader(self._files))
         ledger = _Ledger(ctx)
         cont = plan.continuation
-        if cont is not None:
+        if cont is not None and not cont.repick:
             tst = next(s for s in plan.stages if s.stage_id == cont.stage_id)
             ledger.reuse_parent(cont.parent_run_id, {
                 f"{ctx.run_id}.{tst.stage_id}.c0001.{c.case_id}":
@@ -696,8 +732,11 @@ class RunExecutor:
             if not boundary:
                 fits = [s for s in rows[w] if s.kind == "fit" and s.stage_id not in carried]
                 if fits:
-                    last_cursors = self._run_wave(ctx, plan, fits, resume, state, model, builder, ledger,
-                                                  runner, cctx, units)
+                    # 다시 고르는 단계는 이전 실행의 결과만 읽는다. 같은 차례의 다른 단계는 모두 가져온 것이라 여기 없다
+                    past = self._past_stage(ctx, cont, fits)
+                    last_cursors = self._run_wave(ctx, plan, fits, resume, state, model, builder, ledger, runner if past is None
+                                                  else _ReplayRunner(ledger, past.records, past.origin_run_id, ctx.run_id,
+                                                                     lambda: self._cancel_requested(ctx)), cctx, units, past)
                 for s in rows[w]:
                     if s.kind == "validate" and s.stage_id not in carried:
                         self._run_validation(ctx, plan, s, state, model, builder, ledger, runner, cctx)
@@ -969,13 +1008,16 @@ class RunExecutor:
             rate = stage_rate(case.test_id, st.lock_source, st.search.keys if st.search is not None else ()) \
                 if st.kind == "fit" else material_rate(case.test_id)
             if rate not in by_rate:
-                by_rate[rate] = with_raw_cards(model.resolve(params, plan.material_modes, rate), plan.raw_cards)
+                resolved = model.resolve(params, plan.material_modes, rate)
+                by_rate[rate] = with_raw_cards(without_failure(resolved) if st.no_failure else resolved, plan.raw_cards)
             # 요청별 카드 컨텍스트: 스냅샷 연결 케이스(예: chit)는 시험 레시피 MID 기저(model.k와 같은 매핑)
             out.append(EvalRequest(job_id, models[case.case_id], by_rate[rate],
                                    case_card_context(cctx, case, snapshots),
                                    WorkspaceRef(ws),
                                    locked_keys=lock.keys if lock else (),
-                                   lock_static_hash=lock.static_hash if lock else None))
+                                   lock_static_hash=lock.static_hash if lock else None,
+                                   # 원본 카드는 글자 그대로 쓰므로 파손이 들었는지 다 알 수 없고 끌 수도 없다
+                                   failure_off=st.no_failure and not plan.raw_cards))
         return out
 
     def _check_outcomes(self, outcomes: list[EvalOutcome]) -> None:
@@ -985,12 +1027,23 @@ class RunExecutor:
             if o.status == "failed" and o.error_code == ErrorCode.LICENSE_UNAVAILABLE:
                 raise _RunFailed(ErrorCode.LICENSE_UNAVAILABLE, f"라이선스 재시도 초과: {o.job_id}")
 
+    def _past_stage(self, ctx: _Ctx, cont: Continuation | None, fits: Sequence[StagePlan]) -> repick.PastStage | None:
+        """이 차례가 다시 고르는 단계이면 이전 실행의 후보와 잡 기록, 아니면 None."""
+        if cont is None or not cont.repick or [s.stage_id for s in fits] != [cont.stage_id]:
+            return None
+        parent = cont.parent_run_id
+        origin = stage_origin_run(self._files, self._store, parent, cont.stage_id) or parent
+        past = repick.past_stage(self._files, self._store, parent, origin, fits[0])
+        if past is None:
+            raise _RunFailed(ErrorCode.NOT_FOUND, f"이전 실행 {parent}에 단계 {cont.stage_id}의 결과가 없습니다")
+        return past
+
     # ================================================================ Wave 실행기 (직렬 = Stage 1개 Wave)
 
     def _run_wave(self, ctx: _Ctx, plan: RunPlan, fits: list[StagePlan],
                   resume: tuple[dict[str, StageCursor], str] | None, state: "_State", model: MaterialModel,
-                  builder: ModelBuilder, ledger: _Ledger, runner: EvaluationRunner, cctx: CardContext,
-                  units: dict[str, str]) -> tuple[StageCursor, ...]:
+                  builder: ModelBuilder, ledger: _Ledger, runner: "EvaluationRunner | _ReplayRunner", cctx: CardContext,
+                  units: dict[str, str], past: repick.PastStage | None = None) -> tuple[StageCursor, ...]:
         cursors, phase = resume if resume is not None else ({}, "")
         ctx.planned = sum(s.max_evaluations for s in fits)
         lives: list[_Live] = []
@@ -1010,8 +1063,10 @@ class RunExecutor:
                 c.case_id: load_observation(self._files, ref.path, ref.sha256)
                 for c, ref in zip(st.cases, st.observations)}
             if cur is None:
-                lv = _Live(st, factory.create(st.search, st.seed, st.max_evaluations, st.stage_id), lock,
-                           models, obs, [], 0)
+                opt = factory.create(st.search, st.seed, st.max_evaluations, st.stage_id) if past is None else \
+                    factory.replay(st.search, st.seed, st.stage_id, past.candidates[:st.max_evaluations],  # type: ignore[attr-defined]
+                                   carried_box(self._files, self._store, plan.continuation.parent_run_id, st.stage_id))  # type: ignore[union-attr]
+                lv = _Live(st, opt, lock, models, obs, [], 0)
                 fresh.append(lv)
             else:
                 assert cur.optimizer_state is not None
@@ -1023,9 +1078,10 @@ class RunExecutor:
         for lv in fresh:
             ctx.stage_id = lv.st.stage_id
             ctx.commit(events=(ctx.event(MessageCode.STAGE_STARTED, detail=f"{lv.st.test_id} wave={lv.st.wave}"),))
-            if cont is not None and lv.st.stage_id == cont.stage_id and cont.notes:
+            if cont is not None and lv.st.stage_id == cont.stage_id and (cont.notes or cont.repick):
                 # 추가 탐색(stage17 B): 새 범위 판정을 모니터·리포트 "탐색 범위"에 남긴다
-                head = f"추가 탐색: 이전 실행 {cont.parent_run_id}의 최적 후보 {cont.parent_candidate_id}에서 시작"
+                head = f"추가 탐색: 이전 실행 {cont.parent_run_id}의 최적 후보 {cont.parent_candidate_id}에서 시작" if past is None else \
+                    f"다시 고르기: 이전 실행 {cont.parent_run_id}이 푼 후보 {len(past.candidates)}개를 새 목표로 다시 계산(새 해석 없음)"
                 ctx.commit(events=tuple(ctx.event(MessageCode.SEARCH_SHIFTED, detail=n)
                                         for n in (head, *map(plain_note, cont.notes))))
         base = plan.baseline

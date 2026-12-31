@@ -10,9 +10,11 @@ import numpy as np
 from . import units as U
 from .curves import (
     ABSORBED_ENERGY, AxisKind, CurveSeries, FailureRule, FlexureGeometry, absorbed_energy, crop, impact_features,
-    metric_summary, feature_value, onset_shift_s, overlap_range, pulse_incomplete, resample_common, shift_time,
+    load_span, metric_summary, feature_value, onset_shift_s, overlap_range, pulse_incomplete, resample_common, shift_time,
+    span_slope,
 )
 from .errors import ErrorCode, MatfitError
+from .first_failure import first_failure
 from .hashing import OMIT_DEFAULT, content_hash
 from .lowpass import lowpass
 from .specimens import ObservationSet
@@ -48,9 +50,15 @@ class ObjectiveSpec:
     onset_force_n: float | None = field(default=None, metadata={OMIT_DEFAULT: True})
     # 견주는 구간. "full" = 해석 곡선 전체에서 지표를 구한다. "observed" = 시험 데이터가 있는 시간까지만 견주고 R²도 데이터의 점
     # 수로 본다: 해석은 데이터보다 길게 풀어 하중이 남은 채 끝난 데이터에서는 충격량이 어긋난다.
-    compare_range: Literal["full", "observed"] = field(default="full", metadata={OMIT_DEFAULT: True})
+    # "before_failure"(하중–변위 전용) = 시험 곡선을 첫 파손(`failure_rule.drop_fraction` 강하)까지 자르고 해석도 그 변위까지만 견준다.
+    compare_range: Literal["full", "observed", "before_failure"] = field(default="full", metadata={OMIT_DEFAULT: True})
     # 이 주파수 [Hz] 위의 떨림을 시험·해석 양쪽에서 지운 뒤 지표와 R²을 구한다(0 = 거르지 않음). 시작점은 거르기 전 곡선에서 맞춘다.
     lowpass_hz: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
+    # 강성을 읽는 하중 구간(자른 시험 곡선의 최대 하중 비율, "before_failure"와 함께만). 시험에서 두 하중을 처음 넘는 변위 구간을 정하고
+    # 시험·해석 모두 그 구간의 최소제곱 기울기를 쓴다. None = 예전처럼 최대 하중의 `stiffness_fraction`까지의 점.
+    stiffness_range: tuple[float, float] | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    # 결과에 층별 강도 계산(시험 최대 하중과 찾은 탄성계수로, 해석 없음)을 붙인다.
+    strength: bool = field(default=False, metadata={OMIT_DEFAULT: True})
 
     def __post_init__(self) -> None:
         bad = []
@@ -58,8 +66,9 @@ class ObjectiveSpec:
             bad.append(f"time_align은 none 또는 onset: {self.time_align!r}")
         if self.time_align == "onset" and self.curve != "force_time":
             bad.append("time_align onset은 force_time 곡선에서만 쓴다")
-        if self.compare_range not in ("full", "observed"):
-            bad.append(f"compare_range는 full 또는 observed: {self.compare_range!r}")
+        if self.compare_range not in ("full", "observed", "before_failure"):
+            bad.append(f"compare_range는 full, observed 또는 before_failure: {self.compare_range!r}")
+        bad += self._before_failure_issues()
         if not (isinstance(self.onset_fraction, (int, float)) and 0.0 < self.onset_fraction < 1.0):
             bad.append(f"onset_fraction은 0과 1 사이: {self.onset_fraction!r}")
         f = self.onset_force_n
@@ -74,6 +83,27 @@ class ObjectiveSpec:
             bad.append("lowpass_hz는 compare_range observed와 함께 쓴다")
         if bad:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"목적함수 {self.objective_id}: " + "; ".join(bad))
+
+    def _before_failure_issues(self) -> list[str]:
+        """파손 전까지만 견주는 설정(`before_failure`·`stiffness_range`·`strength`)의 어긋남."""
+        out = []
+        before = self.compare_range == "before_failure"
+        if before and self.curve != "force_displacement":
+            out.append("compare_range before_failure는 force_displacement 곡선에서만 쓴다")
+        if before and (self.failure_required or self.failure_weight > 0 or judges_failure(self)):
+            out.append("compare_range before_failure에는 파손 지점의 지표·파손 일치를 넣을 수 없다")
+        r = self.stiffness_range
+        if r is not None:
+            if not before:
+                out.append("stiffness_range는 compare_range before_failure와 함께 쓴다")
+            if not (isinstance(r, tuple) and len(r) == 2 and all(isinstance(v, (int, float)) for v in r)
+                    and 0.0 <= r[0] < r[1] <= 1.0):
+                out.append(f"stiffness_range는 0과 1 사이의 커지는 두 수: {r!r}")
+        if not isinstance(self.strength, bool):
+            out.append(f"strength는 true 또는 false: {self.strength!r}")
+        elif self.strength and not before:
+            out.append("strength는 compare_range before_failure와 함께 쓴다")
+        return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +127,8 @@ class Evaluation:
     notes: tuple[str, ...] = ()
     # 시간 정렬로 해석 곡선을 앞으로 당긴 양 [s](해석 시작점 − 시험 시작점). 정렬 안 하면 None(JSON에서 빠짐).
     time_shift_s: float | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    # 파손 전까지만 견주는 목적함수(`compare_range` before_failure)가 견준 마지막 변위 [mm]. 다른 목적함수는 None(JSON에서 빠짐).
+    compare_until: float | None = field(default=None, metadata={OMIT_DEFAULT: True})
 
 
 _METRIC_UNITS = {
@@ -147,6 +179,54 @@ def _absorbed_energies(obs, sim, min_fraction: float) -> tuple[float | None, flo
     return (None, None) if rng is None else (absorbed_energy(obs, rng), absorbed_energy(sim, rng))
 
 
+@dataclass(frozen=True, slots=True)
+class BeforeFailure:
+    """파손 전까지만 견주는 목적함수(`compare_range` before_failure)가 시험 곡선에서 정하는 것."""
+    target: CurveSeries                      # 첫 파손까지 자른 시험 곡선
+    until: float                             # 첫 파손 변위 [mm](급락이 없으면 최대 하중의 변위)
+    span: tuple[float, float] | None         # 강성을 읽는 변위 구간. `stiffness_range`가 없거나 정할 수 없으면 None
+
+    def stiffness(self, curve: CurveSeries) -> float | None:
+        """`span`에서 읽은 기울기. 곡선이 그 구간을 다 덮지 않으면 None."""
+        return None if self.span is None else span_slope(curve, *self.span)
+
+
+def before_failure(target: CurveSeries, spec: ObjectiveSpec) -> BeforeFailure:
+    """시험 곡선을 첫 파손까지 자르고 강성을 읽는 변위 구간을 정한다. 평가·결과 요약·피팅 도우미가 같은 구간을 쓴다."""
+    ff = first_failure(target, spec.failure_rule.drop_fraction)
+    until = ff.x if ff.index > 0 else float(target.x[-1])
+    span = load_span(target, *spec.stiffness_range, until) if spec.stiffness_range else None
+    return BeforeFailure(crop(target, target.x[0], until), until, span)
+
+
+def _simulated_break(part: CurveSeries, drop: float, failure_off: bool) -> float | None:
+    """시험의 첫 파손까지 남긴 해석 곡선에서 해석이 먼저 파손한 변위(떨어지기 직전의 최대점). 파손하지 않았으면 None.
+
+    파손을 켠 채 푼 해석은 첫 강하에서 자른다: 한 층만 먼저 깨져도 하중이 다시 올라, 그 뒤까지 견주면 탄성계수가 크게 틀린 후보의
+    기울기가 우연히 맞는다. 파손을 모두 끄고 푼 해석(`SimulationResult.failure_off`)의 강하는 누르개와 시편이 부딪히며 생긴 떨림이라 하중이
+    계속 올라 앞선 봉우리를 되찾는다. 끝까지 되찾지 못한 강하(= 이 구간의 최대점 뒤의 강하)만 자른다."""
+    if not failure_off:
+        ff = first_failure(part, drop, noisy=False)
+        return ff.x if ff.dropped and ff.index > 0 else None
+    peak = int(np.argmax(part.y))
+    top = float(part.y[peak])
+    broke = peak > 0 and top > 0 and bool((part.y[peak:] <= (1.0 - drop) * top).any())
+    return float(part.x[peak]) if broke else None
+
+
+def _simulated_before(cut: BeforeFailure, sim: CurveSeries, spec: ObjectiveSpec,
+                      failure_off: bool) -> tuple[CurveSeries, float, str]:
+    """시험의 첫 파손까지, 그 전에 해석이 먼저 파손하면 거기까지 남긴 해석 곡선 · 견준 마지막 변위 · 강성 구간을 덮지 못한
+    까닭(`sim_failed_early` 해석이 먼저 파손, `sim_short` 해석이 짧게 끝남, 덮었으면 "")."""
+    part = crop(sim, cut.target.x[0], cut.until)
+    broke = _simulated_break(part, spec.failure_rule.drop_fraction, failure_off)
+    if broke is not None:
+        part = crop(part, part.x[0], broke)
+    end = min(cut.until, float(part.x[-1]))
+    missing = cut.span is not None and cut.stiffness(part) is None
+    return part, end, "" if not missing else "sim_short" if broke is None else "sim_failed_early"
+
+
 def _r2(obs, sim, min_fraction: float, n_points: int = 201) -> tuple[float | None, str | None]:
     rng = _common_range(obs, sim, min_fraction)
     if rng is None:
@@ -195,16 +275,28 @@ def evaluate(
             notes.append("sim_pulse_incomplete")       # 해석 종료시간 부족: 지표가 하한값, 종료시간을 늘린다
         if spec.time_align == "onset" and shift is None:
             notes.append("onset_not_found")
-    target, r2_points = observed.target, 201
+    target, r2_points, min_overlap = observed.target, 201, spec.min_overlap_fraction
+    compare_until: float | None = None
     if until_data_ends:
         target, sim_curve = judged_curves(target, sim_curve, spec.lowpass_hz)
         r2_points = max(r2_points, int(target.x.size))
+    cut = before_failure(target, spec) if spec.compare_range == "before_failure" else None
+    if cut is not None:
+        target = cut.target
+        sim_curve, compare_until, missing = _simulated_before(cut, sim_curve, spec, simulated.failure_off)
+        if missing:
+            notes.append(missing)
+        elif cut.span is not None:      # 강성 구간을 덮은 해석은 먼저 파손했어도 파손 전까지의 곡선으로 견준다
+            min_overlap = 0.0
     obs_s, obs_i = _features(target, spec, geom)
     sim_s, sim_i = _features(sim_curve, spec, geom)
+    if cut is not None and spec.stiffness_range is not None:
+        obs_s = replace(obs_s, stiffness=cut.stiffness(target))
+        sim_s = replace(sim_s, stiffness=cut.stiffness(sim_curve))
     results: list[MetricResult] = []
     for m in spec.metrics:
         if m.name == ABSORBED_ENERGY:
-            o, s = _absorbed_energies(target, sim_curve, spec.min_overlap_fraction)
+            o, s = _absorbed_energies(target, sim_curve, min_overlap)
         else:
             o, s = feature_value(m.name, obs_s, obs_i), feature_value(m.name, sim_s, sim_i)
         unit = _METRIC_UNITS[m.name]
@@ -214,11 +306,11 @@ def evaluate(
         rel = 100.0 * abs(s - o) / abs(o)
         verdict = "challenge_pass" if rel <= m.challenge_pct + 1e-9 else "pass" if rel <= m.required_pct + 1e-9 else "fail"
         results.append(MetricResult(m.name, unit, o, s, rel, verdict))  # type: ignore[arg-type]
-    r2, r2_note = _r2(target, sim_curve, spec.min_overlap_fraction, r2_points)
+    r2, r2_note = _r2(target, sim_curve, min_overlap, r2_points)
     if r2_note:
         notes.append(r2_note)
     fmatch = None
-    if observed.failure_observed is not None and simulated.failure is not None:
+    if cut is None and observed.failure_observed is not None and simulated.failure is not None:
         fmatch = observed.failure_observed == simulated.failure
 
     not_eval = False
@@ -246,14 +338,20 @@ def evaluate(
             loss += spec.failure_weight * (0.0 if fmatch else 1.0)
     if not_eval:
         return Evaluation(observed.case_id, tuple(results), r2, fmatch, "not_evaluated", None, tuple(notes),
-                          shift)
-    return Evaluation(observed.case_id, tuple(results), r2, fmatch, "evaluated", loss, tuple(notes), shift)
+                          shift, compare_until)
+    return Evaluation(observed.case_id, tuple(results), r2, fmatch, "evaluated", loss, tuple(notes), shift,
+                      compare_until)
 
 
 def unmeasured_reason(ev: Evaluation, spec: ObjectiveSpec) -> str:
     """곡선은 있는데 목적함수 값을 계산하지 못한 평가의 이유 글. 계산한 평가와, 곡선이 없어 오류 코드가 이유인 평가는 ""."""
     if ev.status == "evaluated" or not ev.metrics:
         return ""
+    if "sim_failed_early" in ev.notes:
+        return ("해석 하중이 시험이 파손하기 전에 크게 떨어져 기울기를 읽는 구간까지 이어지지 않았습니다 — 이 재료 값의 파손값이 시험에 "
+                "비해 너무 작거나, 해석 하중이 크게 떨리는지 곡선 겹쳐 보기에서 확인하세요")
+    if "sim_short" in ev.notes:
+        return "해석이 기울기를 읽는 변위까지 가지 못했습니다 — 해석 종료 시간을 늘리세요"
     if "insufficient_overlap" in ev.notes:
         return "해석과 시험 데이터가 겹치는 구간이 짧아 견주지 못했습니다"
     weighted = {m.name for m in spec.metrics if m.weight > 0}

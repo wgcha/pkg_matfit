@@ -214,6 +214,10 @@ def test_closed_window_is_destroyed_and_leaves_no_live_timer(qapp, make_window, 
     rid = submit_auto(win, project.recipe_path)
     run_worker_thread(app := win.app)
     assert pump(lambda: app.run_service.status(rid).status.value in ("succeeded", "completed_with_warnings"), 20.0)
+    # 끝난 실행의 '맞출 목표' 제안은 배경 작업이다. 그것이 도는 동안 닫으면 창 삭제를 미루는 것이 정상이라 끝난 뒤에 닫는다
+    panel, watch = win.pages["auto"].panel, win.event_bridge.poll_thread
+    assert pump(lambda: panel._goal_asked == rid                              # noqa: SLF001
+                and all(t is watch for t in win.background_threads()), 20.0)
     poller = win.event_bridge._poller                                   # noqa: SLF001
     assert win.testAttribute(Qt.WA_DeleteOnClose) and shiboken6.isValid(poller)
     chart = win.pages["monitor"].panel.overlay

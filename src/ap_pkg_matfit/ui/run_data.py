@@ -360,12 +360,13 @@ class Kpi:
     case_id: str = ""          # 값이 한 케이스의 것이면 그 케이스(테이프 시험)
     detail: str = ""           # 케이스별 값(툴팁)
     reference: bool = False    # 점수에 넣지 않는 지표(무게 0): 합격·불합격 색을 쓰지 않는다
+    compared: bool = True      # 견준 지표인가. 파손 전까지만 맞추는 단계에서는 목적함수의 지표만 견준다
     label: str = ""            # `METRIC_KO` 대신 쓸 이름(거른 곡선에서 잰 최대 충격력)
 
     @property
     def level(self) -> str:
         e = abs(self.error_pct)
-        if self.reference or not np.isfinite(e):
+        if self.reference or not self.compared or not np.isfinite(e):
             return "neutral"
         return "success" if e <= 5.0 else ("warning" if e <= 10.0 else "danger")
 
@@ -397,7 +398,8 @@ def kpis(rows: Sequence[Mapping[str, str]]) -> list[Kpi]:
         sim = [_f(r.get("simulated")) for r in rs]
         err = [abs(_f(r.get("rel_error_pct"))) for r in rs]
         out.append(Kpi(m, rs[0].get("unit", ""), float(np.nanmean(obs)), float(np.nanmean(sim)),
-                       float(np.nanmax(err)) if np.isfinite(err).any() else float("nan")))
+                       float(np.nanmax(err)) if np.isfinite(err).any() else float("nan"),
+                       compared=not any(r.get("uncompared") for r in rs)))
     return out
 
 
@@ -421,8 +423,11 @@ def stage_tests(plan: Mapping[str, Any] | None) -> dict[str, str]:
 def result_rows(rows: Sequence[Mapping[str, str]], plan: Mapping[str, Any] | None,
                 best: Mapping[str, str] | None = None) -> list[Mapping[str, str]]:
     """6번 지표 카드·오차 그래프가 쓰는 metrics.csv 행. 5대 지표 단계(굽힘)는 그대로 두고(요약 행 포함, 최적 후보는 평균 오차로
-    고른다), 그 밖의 단계(흡수 에너지·하중–시간 지표)는 단계 결과의 최적 후보가 평가한 지표만 남긴다(`tape_rows`)."""
+    고른다), 그 밖의 단계(흡수 에너지·하중–시간 지표)는 단계 결과의 최적 후보가 평가한 지표만 남긴다(`tape_rows`). 파손 전까지만 맞춘
+    굽힘 단계는 단계 결과의 최적 후보 행만 남긴다: 견주지 않은 지표의 오차까지 평균하면 다른 후보가 골라진다."""
     tests = stage_tests(plan)
+    own = {sid: str((best or {})[sid]) for sid in _compared(plan) if sid in (best or {})}
+    rows = [r for r in rows if str(r.get("candidate_id")) == own.get(str(r.get("stage_id")), str(r.get("candidate_id")))]
     five = [card_metrics(tests.get(str(r.get("stage_id")), "")) == FIVE_METRICS for r in rows]
     return [*(r for r, f in zip(rows, five) if f), *tape_rows([r for r, f in zip(rows, five) if not f], best)]
 
@@ -445,9 +450,32 @@ def tape_rows(rows: Sequence[Mapping[str, str]], best: Mapping[str, str] | None 
     return [r for r in (*chosen, *best_rows(left)) if r.get("verdict") != "summary"]
 
 
+def _compared(plan: Mapping[str, Any] | None) -> dict[str, set[str]]:
+    """파손 전까지만 견주는 단계(목적함수의 `compare_range` before_failure) → 견준 지표 이름."""
+    specs = {str(st.get("stage_id")): st.get("objective") or {} for st in (plan or {}).get("stages", [])}
+    return {sid: {str(m.get("name")) for m in spec.get("metrics") or ()} for sid, spec in specs.items()
+            if spec.get("compare_range") == "before_failure"}
+
+
+def has_strength(plan: Mapping[str, Any] | None) -> bool:
+    """층별 강도를 구하는 피팅 단계(목적함수의 `strength`)가 있는 계획인가."""
+    return any(st.get("kind") == "fit" and bool((st.get("objective") or {}).get("strength")) for st in (plan or {}).get("stages", []))
+
+
+def compare_until(cand: Candidate | None, case_id: str) -> float | None:
+    """후보의 이 케이스를 견준 마지막 변위(`Evaluation.compare_until`). 곡선 전체를 견준 단계는 None. 겹쳐 보기(`OverlayChart.draw`)의
+    `until`에 그대로 넘긴다."""
+    ev = next((e for e in (cand.evaluations if cand is not None else ()) if str(e.get("case_id")) == case_id), None)
+    x = _f((ev or {}).get("compare_until"))
+    return x if np.isfinite(x) else None
+
+
 def mark_reference(rows: Sequence[Mapping[str, str]], plan: Mapping[str, Any] | None) -> list[Mapping[str, str]]:
     """목적함수의 무게가 0인 지표(점수에 넣지 않고 참고로만 재는 것)의 행에 `reference` 표시를, 거른 곡선에서 잰 최대 충격력의 행에
-    그 이름(`label`)을 더한다."""
+    그 이름(`label`)을, 파손 전까지만 견준 단계가 견주지 않은 지표의 행에 `uncompared` 표시를 더한다."""
+    only = _compared(plan)
+    rows = [{**r, "uncompared": "1"} if (names := only.get(str(r.get("stage_id")))) is not None and str(r.get("metric")) not in names
+            else r for r in rows]
     specs = {str(st.get("stage_id")): st.get("objective") or {} for st in (plan or {}).get("stages", [])}
     zero = {(sid, str(m.get("name"))) for sid, spec in specs.items() for m in spec.get("metrics") or () if not m.get("weight", 1.0)}
     hz = {sid: float(spec.get("lowpass_hz") or 0.0) for sid, spec in specs.items()}

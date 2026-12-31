@@ -305,6 +305,29 @@ def metric_summary(
     return MetricSummary(stiffness, fmax, energy, stress, fdisp, failed)
 
 
+def load_span(curve: CurveSeries, lo: float, hi: float, until: float | None = None) -> tuple[float, float] | None:
+    """`until`까지(없으면 곡선 끝까지)의 최대 하중의 `lo`·`hi` 비율을 처음 넘는 변위 (xa, xb)(선형 보간). 최대 하중이 양수가 아니거나
+    두 변위가 벌어지지 않으면 None."""
+    part = curve if until is None else crop(curve, float(curve.x[0]), float(until))
+    peak = int(np.argmax(part.y))
+    top = float(part.y[peak])
+    if not top > 0:
+        return None
+    xa, xb = (_cross_up(part.x, part.y, f * top, peak) for f in (lo, hi))
+    return (xa, xb) if xa is not None and xb is not None and xb > xa else None
+
+
+def span_slope(curve: CurveSeries, xa: float, xb: float, n_points: int = 101) -> float | None:
+    """변위 xa ~ xb의 최소제곱 기울기(절편 자유, 등간격 보간 점). 곡선이 그 구간을 다 덮지 않으면 None."""
+    eps = 1e-9 * max(abs(xa), abs(xb), xb - xa)
+    if not xb > xa or curve.x[0] > xa + eps or curve.x[-1] < xb - eps:
+        return None
+    x = np.linspace(xa, xb, n_points)
+    dx = x - x.mean()
+    y = np.interp(x, curve.x, curve.y)
+    return float((dx * (y - y.mean())).sum() / (dx * dx).sum())
+
+
 def absorbed_energy(curve: CurveSeries, x_range: tuple[float, float] | None = None) -> float:
     """흡수 에너지 ∫F dδ [mJ](사다리꼴). 하중이 끝까지 떨어지지 않는 곡선에도 값이 있다(`failure_energy`와 다름).
     `x_range`는 곡선 안의 구간이고 양 끝 하중은 선형 보간한다. 없으면 곡선 전체."""

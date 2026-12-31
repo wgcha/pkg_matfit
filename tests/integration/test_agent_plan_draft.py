@@ -111,8 +111,9 @@ def test_draft_writes_default_acceptance_and_validates(proj):
     assert r["id"] == "agent_t1" and r["created_by"] == f"agent:{SESSION}" and r["revision"] == 1
     assert r["publish"]["approval_mode"] == "manual" and "validation" not in r
     s1, s2 = r["stages"]
-    assert s1["gate"] == {"policy": "stop", "profile": "bending_qualification_v1"}
-    assert s1["objective"] == "bending_stiffness_v1"
+    # 굽힘에서 탄성계수만 찾는 단계의 기본 목표는 '기울기만'
+    assert s1["gate"] == {"policy": "stop", "profile": "bending_slope_qualification_v1"}
+    assert s1["objective"] == "bending_slope_v1"
     assert s2["gate"] == {"policy": "stop", "profile": "impact_qualification_v1"}
     assert s2["objective"] == "impact_curve_damage_v2"
     assert s1["optimizer"] == {"id": "adaptive_lhs@3", "max_evaluations": 20}            # max(12, 2 × 10)
@@ -147,7 +148,7 @@ def test_draft_options_and_base_recipe(proj):
     s1 = r["stages"][0]
     assert s1["cases"] == ["bend_a_front"] and s1["optimizer"] == {"id": "lhs_search@1", "max_evaluations": 5}
     assert s1["lock_confirmation"] == "manual"
-    assert s1["gate"] == {"policy": "stop", "profile": "bending_qualification_v1"}   # base 게이트 아님(기본)
+    assert s1["gate"] == {"policy": "stop", "profile": "bending_slope_qualification_v1"}   # base 게이트 아님(기본)
     err = _err(_ctx(app), "plan_draft", {**_draft(app, stages, base_recipe="recipes/none.yaml"),
                                          "recipe_id": "t2"})
     assert err["code"] == "NOT_FOUND" and err["hint"] == ["plan_validate"]
