@@ -144,3 +144,6 @@ def test_kpi_card_of_an_uncompared_metric(qapp):
     assert card.badge.text() == "참고" and "견주지 않은" in card.badge.toolTip() and card.value.text() == "16 N"
     card.set_kpi(Kpi("max_load", "N", 10.0, 16.0, 60.0))
     assert card.badge.text() == "60.0%" and card.badge.toolTip() == ""
+    nan = float("nan")                                                  # 해석을 거기까지 풀지 않아 값이 없는 지표
+    card.set_kpi(Kpi("max_load", "N", 10.0, nan, nan, compared=False))
+    assert (card.value.text(), card.sub.text(), card.badge.text()) == ("-", "견주지 않음", "-")

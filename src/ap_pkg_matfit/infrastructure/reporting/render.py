@@ -466,7 +466,7 @@ def _strength_section(strength: StageStrength | None) -> str:
         h.append(_table(("케이스", "층", "재료", f"인장응력 [{U.STRESS}]", f"참고값표 범위 [{U.STRESS}]", "뜻"), rows, left=3))
     h.append("<ul>" + "".join(f"<li><b>{_esc(cid)}</b>: {_esc(t)}</li>" for cid, t in lines) + "</ul>")
     if rows:
-        picked = "" if any(c.chosen is not None for c in strength.cases) else (
+        picked = "" if all(c.chosen is not None for c in strength.cases if c.choices()) else (
             " 파손한 층을 6번 탭의 '강도'에서 고르면 그 층의 값이 강도가 됩니다.")
         saved = f" 반복마다의 값은 같은 폴더의 <code>{_STRENGTH_FILE}</code>에 있습니다." if has_values((strength,)) else ""
         h.append('<p class="meta">층은 받침 쪽(인장이 큰 면)부터이고 번호는 PKG 층 표와 같습니다(1 = 맨 아래). 층마다 인장이 가장 큰 면의 값입니다.'

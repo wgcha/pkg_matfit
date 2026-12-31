@@ -38,9 +38,10 @@ class StrengthCard(QFrame):
         self._error = ""
         self._task: BackgroundTask | None = None
         self.case_combo = QComboBox()
-        self.case_combo.setMinimumWidth(120)
         self.layer_combo = QComboBox()
-        self.layer_combo.setMinimumWidth(120)
+        for combo in (self.case_combo, self.layer_combo):
+            combo.setMinimumWidth(120)
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)      # 실행을 바꿔 이름이 길어져도 잘리지 않게
         self.table = theme.Table(("층", "재료", f"인장응력 [{U.STRESS}]", f"참고값표 범위 [{U.STRESS}]", "뜻"), NO_ROWS)
         self.table.setSelectionMode(self.table.SelectionMode.NoSelection)
         self.table.setFocusPolicy(Qt.NoFocus)

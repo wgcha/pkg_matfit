@@ -729,7 +729,7 @@ class KpiCard(QFrame):
         self.name.setText(k.label if k is not None and k.label else METRIC_KO.get(self.metric_key, self.metric_key))
         if k is None or not math.isfinite(k.simulated):
             self.value.setText("-")
-            self._set_sub("데이터 없음")
+            self._set_sub("데이터 없음" if k is None or k.compared else "견주지 않음")
             self.badge.setText("-")
             theme.set_badge(self.badge, "neutral")
             return

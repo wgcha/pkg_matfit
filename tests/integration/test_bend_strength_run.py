@@ -13,7 +13,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from ap_pkg_matfit.application import pipeline
 from ap_pkg_matfit.application.bend_strength import AVERAGED, NO_BEST, NO_DATA, NO_LOCK, SCATTER_CURVE, BendStrengthService
 from ap_pkg_matfit.domain.bend_strength import GATE_MISSED, NO_DROP
 from ap_pkg_matfit.domain.curves import BandSpec
@@ -215,19 +214,14 @@ def test_curves_without_a_drop_and_scatter_curves_are_told(tmp_path):
     assert SCATTER_CURVE in got[REAR].notes and got[REAR].layers[0].std is None
 
 
-def test_report_marks_where_the_comparison_stopped(tmp_path, monkeypatch):
-    """최적 후보의 `compare_until`을 겹쳐 보기에 그린다."""
-    real = pipeline.evaluate
-
-    def evaluate(observed, simulated, spec, geom=None):  # noqa: ANN001, ANN202
-        ev = real(observed, simulated, spec, geom)
-        before = spec.compare_range == "before_failure" and ev.compare_until is None
-        return replace(ev, compare_until=first_failure(observed.target, spec.failure_rule.drop_fraction).x) if before else ev
-
-    monkeypatch.setattr(pipeline, "evaluate", evaluate)
-    fx = strength_project(tmp_path, budgets=(4, 2))
+def test_report_marks_where_the_comparison_stopped(finished):
+    """최적 후보의 `compare_until`(시험 대표 곡선의 첫 파손)을 겹쳐 보기에 그린다."""
+    fx, run = finished
     app = fx.app()
-    page, _rows = _publish(app, fx, submit_and_run(app, fx.recipe_path))
+    evs = json.loads(_result(fx, run, "evaluations.json").read_text("utf-8"))
+    until = [e["compare_until"] for c in (evs if isinstance(evs, list) else evs["candidates"]) for e in c["evaluations"]]
+    assert until and until == pytest.approx([first_failure(app.project_service.observation(FRONT).target).x] * len(until))
+    page = (fx.root / "runs" / run / "publish" / "report.html").read_text(encoding="utf-8")
     assert page.count("여기까지 맞춤</text>") == 2
 
 
