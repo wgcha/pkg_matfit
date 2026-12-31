@@ -158,10 +158,12 @@ def test_first_block_rules_and_on_block_range():
 
 def test_block_count_names_and_imported():
     p = pkg2()
-    five = PackageSpec("f", 14.0, 12.0, tuple(Layer(f"l{k}", 0.1, "die", block=k) for k in range(5)),
-                       blocks=(Block("b0", 14.0, 12.0),) + tuple(Block(f"b{k}", 1.0, 1.0, 0, 2.0 * k - 5.0, 0.0)
-                                                                 for k in range(1, 5)))
-    assert "package.blocks" in paths(validate_package(five))
+    def row(n: int) -> PackageSpec:
+        return PackageSpec("f", 14.0, 12.0, tuple(Layer(f"l{k}", 0.1, "die", block=k) for k in range(n)),
+                           blocks=(Block("b0", 14.0, 12.0),) + tuple(Block(f"b{k}", 1.0, 1.0, 0, 2.0 * k - 6.0, 0.0)
+                                                                     for k in range(1, n)))
+    assert validate_package(row(5)) == ()                               # 최대 5개(2026-12-31 사용자 요청)
+    assert paths(validate_package(row(6))) == ["package.blocks"]
     dup = dataclasses.replace(p, blocks=(p.blocks[0], dataclasses.replace(p.blocks[1], name="base")))
     assert "package.blocks" in paths(validate_package(dup))
     bad_name = dataclasses.replace(p, blocks=(p.blocks[0], dataclasses.replace(p.blocks[1], name="Top-1")))
@@ -186,10 +188,10 @@ def test_layer_counts_order_and_membership():
     same_name = dataclasses.replace(p, layers=p.layers[:2] + (dataclasses.replace(p.layers[2], name="sub"),))
     assert "package.layers" in paths(validate_package(same_name))
     total = PackageSpec("t", 14.0, 12.0, tuple(Layer(f"l{k}_{i}", 0.01, "die", block=k)
-                                               for k in range(4) for i in range(11)),
+                                               for k in range(5) for i in range(11)),
                         blocks=(Block("b0", 14.0, 12.0),) + tuple(Block(f"b{k}", 2.0, 2.0, 0, 3.0 * k - 6.0, 0.0)
-                                                                  for k in range(1, 4)))
-    assert "package.layers" in paths(validate_package(total))           # 44 > 40
+                                                                  for k in range(1, 5)))
+    assert "package.layers" in paths(validate_package(total))           # 55 > 50
 
 
 def test_layer_block_must_be_zero_without_blocks():

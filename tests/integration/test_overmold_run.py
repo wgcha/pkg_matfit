@@ -64,9 +64,19 @@ def test_bending_front_and_rear_run_to_the_end(tmp_path):
     assert len(submissions(root, run_id)) == 8                  # 평가 4 × 케이스 2(전면·후면)
 
 
-def test_chit_confirm_roundtrip_run_and_reconfirm_when_turned_off(tmp_path):
+def five_blocks(pid: str, width: float) -> PackageSpec:
+    """솔더 볼층 위 기판, 그 위에 쌓은 다이 둘과 그 둘을 감싸는 몰딩."""
+    return PackageSpec(pid, 14.0, width, (
+        Layer("ball", 0.2, "emc"), Layer("sub", 0.2, "die", block=1), Layer("d1", 0.15, "die", block=2),
+        Layer("d2", 0.1, "die", block=3), Layer("mold", 0.45, "emc", block=4)),
+        blocks=(Block("ball", 14.0, width), Block("sub", 14.0, width, 0), Block("d1", 6.0, width / 2, 1, 0.5),
+                Block("d2", 4.0, width / 4, 2), Block("mold", 14.0, width, 1, overmold=True)))
+
+
+@pytest.mark.parametrize("make", [package, five_blocks])
+def test_chit_confirm_roundtrip_run_and_reconfirm_when_turned_off(tmp_path, make):
     fx = make_chit_project(tmp_path, datasets=False)
-    app, pkg = fx.app(), package("pkg_pop", 14.0)
+    app, pkg = fx.app(), make("pkg_pop", 14.0)
     app.project_service.update_package(pkg)
     res = app.recipe_links.confirm_combos("rig", pt.CHIT_METHOD_ID, ["pkg_pop"])
     assert all(x.error is None for x in res), res
@@ -77,11 +87,32 @@ def test_chit_confirm_roundtrip_run_and_reconfirm_when_turned_off(tmp_path):
     run_id = submit_and_run(app, fx.recipe_path)
     assert app.run_service.status(run_id).status in OK
     # 몰딩을 다이 위로 되돌리면(오버몰드 끔) 형상이 달라져 다시 확정해야 한다
-    stacked = replace(pkg, blocks=(*pkg.blocks[:2], Block("mold", 6.0, 7.0, 1)))
+    top = len(pkg.blocks) - 2
+    stacked = replace(pkg, blocks=(*pkg.blocks[:-1], Block("mold", 4.0, 3.5, top)))
     app.project_service.update_package(stacked)
     res = app.recipe_links.confirm_combos("rig", pt.CHIT_METHOD_ID, ["pkg_pop"])
     assert all(x.error is None for x in res), res
     assert app.rig_recipes.confirmed(pt.CHIT_COMBO_ID).recipe_hash != r.recipe_hash
+
+
+def test_bending_five_blocks_model_checks_pass(tmp_path):
+    root, pkg = tmp_path / "proj", five_blocks("pkg_a", 4.0)
+    app = build_app(root, "mock_test", AppOverrides(clock=FakeClock(), sleep=Sleeper(), launch_worker=False))
+    ps = app.project_service
+    m = pt.create_project(ps, "bending_3point", "demo", "Demo", profile="mock_test", links=app.recipe_links)
+    ps.update_package(pkg)
+    assert ps.load().package("pkg_a") == pkg
+    for case in m.cases:
+        c = truth_curve(app, pkg, case, ParameterSet.of(dict(m.baseline.as_dict())))
+        reps = [CurveSeries(c.x, c.y * s, c.x_kind, c.y_kind, c.x_unit, c.y_unit, source_sha256=None, synthetic=True,
+                            label=f"r{i + 1:02d}") for i, s in enumerate((0.99, 1.01))]
+        ps._register_dataset(case.case_id, reps, BandSpec())
+    run_id = submit_and_run(app, RECIPE, mode="model_only", case_ids=("bend_a_front", "bend_a_rear"))
+    assert app.run_service.status(run_id).status == RunStatus.SUCCEEDED
+    for mdir in (root / "runs" / run_id / "models").iterdir():
+        summary = json.loads((mdir / "model_summary.json").read_bytes())
+        assert all(c["passed"] for c in summary["checks"]), summary["checks"]
+        assert [b.get("mold", -1) for b in summary["blocks"]] == [-1, -1, 4, 4, -1]
 
 
 def test_agent_sees_overmold_flag():

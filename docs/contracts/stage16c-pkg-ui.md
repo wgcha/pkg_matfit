@@ -1,7 +1,7 @@
 # 단계 16 PR C — PKG 탭 다단 블록 화면 계약
 
 배경: PR A(굽힘)·PR B(CHIT)로 블록 PKG가 도메인·덱·Mock까지 들어갔다. 이 PR은 2. 모델 → PKG 탭에서 블록을 만들고 고치는 화면과, 시험 패널의 블록 표시·검사 라벨·경고를 넣는다.
-목업: 프로젝트 공유 폴더 `shots/multi-block/30a`(PKG 탭)·`30b`(범위 초과)·`30c`(시험 안착)·`30d`(쌓는 방식). 결정: 나란히 놓기 허용(SiP), dx·dy = PKG 속성(놓이는 블록 중심 기준), 블록 1 = PKG 외곽, 블록 1~4·블록당 층 1~10, 층 이름 PKG 전체 유일, 범위 밖 = 빨간 칸 + 저장 비활성.
+목업: 프로젝트 공유 폴더 `shots/multi-block/30a`(PKG 탭)·`30b`(범위 초과)·`30c`(시험 안착)·`30d`(쌓는 방식). 결정: 나란히 놓기 허용(SiP), dx·dy = PKG 속성(놓이는 블록 중심 기준), 블록 1 = PKG 외곽, 블록 1~5·블록당 층 1~10, 층 이름 PKG 전체 유일, 범위 밖 = 빨간 칸 + 저장 비활성.
 UI 원칙: 유연성보다 사용성, 필수 요소만, 읽기 쉬운 배치. 문구는 한국어.
 경로는 `src/ap_pkg_matfit/` 기준, 줄 번호는 main 83946ad 기준이며 참고용이다. 이 브랜치는 PR B(`feat/pkg-blocks-chit`) 위에 쌓는다.
 
@@ -13,7 +13,7 @@ UI 원칙: 유연성보다 사용성, 필수 요소만, 읽기 쉬운 배치. �
 ## 1. 파일
 - `ui/pages/model_editors.py` PackageEditor: 블록 수·블록 표·블록별 층 표·실시간 검사. 기존 API(`table`, `layers_spin`, `length/width_spin`, `set_layer_count`, `set_cell`, `set_mode`, `move_layer`, `layers`, `package`, `load`)는 그대로 둔다. 새로: `blocks_spin`, `block_table`, `select_block(k)`, `set_block_count(n)`, `set_block_cell(k, key, text)`, `issues`, 신호 `edited`·`issues_changed`.
 - `ui/pkg_preview.py`(새): 순수 함수 `block_rects(pkg)`(domain `block_centers`·`block_z_ranges` 사용), `chip_states(pkg, issues)`, `box_faces(rects, z_scale)`; 그리기 `draw_plan_section(fig, pkg, sel, issues)`; 위젯 `PkgPreview`(미리보기 카드 + 배치 검사 카드).
-- `ui/pages/model_page.py`: PKG 페이지를 QSplitter(왼쪽 편집, 오른쪽 PkgPreview — 파라미터 적층이면 블록 수 1~4 모두 보임, 상세 .k 가져오기 화면은 숨김). `edited` → 미저장 표시, `issues_changed` → [PKG 저장] 활성·메시지. 형상 같음 비교에 blocks·Layer.block을 더한다. issues가 있으면 단계 표시 "입력 오류". 저장은 `update_package(pkg, allow_drop_blocks=True)`.
+- `ui/pages/model_page.py`: PKG 페이지를 QSplitter(왼쪽 편집, 오른쪽 PkgPreview — 파라미터 적층이면 블록 수 1~5 모두 보임, 상세 .k 가져오기 화면은 숨김). `edited` → 미저장 표시, `issues_changed` → [PKG 저장] 활성·메시지. 형상 같음 비교에 blocks·Layer.block을 더한다. issues가 있으면 단계 표시 "입력 오류". 저장은 `update_package(pkg, allow_drop_blocks=True)`.
 - `application/project_service.py`: 블록 지우기 가드를 키워드 `allow_drop_blocks=False`로 바꾼다(기본은 지금처럼 거절, 편집기만 True). 새 PKG ID는 21자 이하(조합 ID 규칙, 단계 17)로 막는다 — 기존 PKG는 그대로 허용.
 - `application/pipeline.py`: model_summary.json에 `"blocks"`를 **블록이 있을 때만** 넣는다(예전 요약 바이트 불변).
 - `ui/pages/jig_panel.py`(굽힘): CHECK_LABELS·FIXES에 새 검사 2개, `draw_section`에 블록 경로(요약에 blocks가 있을 때만), 미리보기 제출 뒤 컴파일 경고 표시.
@@ -22,7 +22,7 @@ UI 원칙: 유연성보다 사용성, 필수 요소만, 읽기 쉬운 배치. �
 - `tools/capture_screenshots.py`: 블록 장면(1280×720).
 
 ## 2. 위젯
-- **복합재 수**: 폼의 '패키지' 아래 `blocks_spin`(1~4) "복합재(블록) 수 (1~4)". 1이면 왼쪽은 지금 폼(길이·폭·층 수·층 표), 오른쪽은 미리보기(§4). 2 이상이면 길이·폭·층 수 폼 행을 숨기고 블록 표·블록 층 표를 보인다. 오른쪽 미리보기는 블록 수와 상관없이 같은 자리에 늘 보인다(1↔2 전환 때 숨지 않고 나눔 비율 그대로). 목업의 보라색 번호·"새로" 배지는 넣지 않는다.
+- **복합재 수**: 폼의 '패키지' 아래 `blocks_spin`(1~5) "복합재(블록) 수 (1~5)". 1이면 왼쪽은 지금 폼(길이·폭·층 수·층 표), 오른쪽은 미리보기(§4). 2 이상이면 길이·폭·층 수 폼 행을 숨기고 블록 표·블록 층 표를 보인다. 오른쪽 미리보기는 블록 수와 상관없이 같은 자리에 늘 보인다(1↔2 전환 때 숨지 않고 나눔 비율 그대로). 목업의 보라색 번호·"새로" 배지는 넣지 않는다.
 - **블록 표** 열: 블록 | 이름 | 길이 L | 폭 W | 층 수 | 놓이는 곳 | dx | dy | 허용 범위. 안내 문구에 "블록 사이 TIED".
   - 이름·L·W·dx·dy는 타이핑 항목이다(숫자가 아니면 NaN → 빨간 칸). 스핀으로 막지 않는다(30b의 빨간 칸을 보여야 하고, 부모를 줄일 때 자식 dx가 몰래 잘리면 안 됨).
   - 허용 범위 칸 = `±(Lp−L)/2 · ±(Wp−W)/2`, 놓이는 곳·크기가 바뀔 때마다 다시 계산(툴팁 "−5.0 ~ 5.0 mm").
@@ -42,7 +42,7 @@ UI 원칙: 유연성보다 사용성, 필수 요소만, 읽기 쉬운 배치. �
 - 빨간 칸 = 배경 FAIL_BG, 글 FAIL_FG, 툴팁 = 검사 문구. 콤보는 툴팁과 칩으로만 알린다.
 - 저장: issues가 있으면 [PKG 저장]을 끄고 메시지(danger)에 첫 문구 + " 외 N건". `save_package()`도 issues가 있으면 False. 1블록 모드는 지금처럼(버튼 늘 켜짐, 저장 때 오류 표시).
 
-## 4. 미리보기(파라미터 적층 모든 모드: 블록 수 1~4)
+## 4. 미리보기(파라미터 적층 모든 모드: 블록 수 1~5)
 - 카드 제목 "PKG 미리보기 · <pkg> · 저장됨 / 저장 안 됨 / 오류 — 저장 불가".
 - 1블록: 블록 1개(외곽 = PKG, 그림 이름 "PKG 외곽")로 같은 평면·단면·3D를 그리고 폼의 길이·폭·층 편집을 따라 다시 그린다. 범례에 TIED 없음, 안내 글만 1블록 문구. 배치 검사 카드도 같은 자리: 블록 사이 검사 "블록 엣지 ⊂ 놓이는 블록 윗면"·"블록 크기 ≤ 놓이는 블록"·"같은 윗면 겹침 없음"은 "· 해당 없음" 회색 배지(통과), "층 이름 유일"·"같은 재료 키 = 같은 재료 모델"은 실제 검사. 칩·제목용 검사는 `PackageEditor.preview_issues()`(같은 검사) — 1블록 `issues`·빨간 칸·[PKG 저장]은 §3대로 그대로.
 - '평면·단면' 탭: 평면 = 블록 사각형(이름·L×W), 선택 블록 강조, 허용 중심 범위 점선, 부모 중심 → 블록 중심 dx·dy 화살표, 넘침·형제 겹침 빨간 빗금, 블록 클릭 = 선택. 단면 A–A(y = 선택 블록 중심) = 그 y를 지나는 블록의 층 사각형(재료 키 순서 색), TIED 빨간 점선, "두께 과장" 표기.

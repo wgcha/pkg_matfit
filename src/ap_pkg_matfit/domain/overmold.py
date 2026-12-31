@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+CLOSE_EDGES = "만 달라 얇은 요소가 생김"        # `close_edges` 안내에 늘 들어가는 글
 _LINE_TOL = 1e-9          # 이보다 가까운 두께 방향 경계는 같은 선이다(층 두께를 다른 순서로 더한 끝자리 차이)
 
 
@@ -99,6 +100,29 @@ def _layer_keys(s: Solid, wc: np.ndarray) -> np.ndarray:
     return np.array(s.keys, dtype=np.int64)[row]
 
 
+def close_edges(solids: Sequence[tuple[str, Solid]], limits: tuple[float, float, float],
+                axes: tuple[str, str], coarse: float) -> str:
+    """검사 실패 안내: 몰딩 격자의 블록 (이름, Solid) 가운데 엣지(u·v)나 층 경계(w)가 `limits`보다 가깝지만 같지는 않은
+    두 블록 중 가장 가까운 쌍. 격자선이 두 자리를 모두 지나 얇은 요소가 된다. `axes` = u·v 이름, `coarse` = 종횡비 한도
+    (평면 크기 안내용). 없으면 ""."""
+    best: tuple[float, str] | None = None
+    names = (f"{axes[0]} 방향 엣지", f"{axes[1]} 방향 엣지", "두께 방향 층 경계")
+    for axis, (what, limit) in enumerate(zip(names, limits)):
+        marks: list[tuple[float, list[str]]] = []                     # 자리마다 그 자리를 쓰는 블록
+        for w, name in sorted((w, name) for name, s in solids for w in ((s.u0, s.u1), (s.v0, s.v1), s.w)[axis]):
+            if not marks or w - marks[-1][0] > _LINE_TOL:
+                marks.append((w, []))
+            marks[-1][1].append(name)
+        for (a, lower), (b, upper) in zip(marks[:-1], marks[1:]):
+            gap = b - a
+            if gap >= limit * (1.0 - 1e-9) or set(lower) & set(upper) or (best is not None and gap >= best[0]):
+                continue                                              # 두 자리를 모두 쓰는 블록이 있으면 그 블록의 얇은 층이다
+            fix = f", 또는 패키지 메쉬 평면 크기를 {math.floor(gap * coarse * 1e3 + 1e-6) / 1e3:g} mm 이하로" if axis == 2 else ""
+            best = (gap, f"블록 {lower[0]} · {upper[0]}의 {what}가 {gap:.3g} mm{CLOSE_EDGES} — "
+                         f"두 자리를 같게 맞추기{fix}")
+    return best[1] if best else ""
+
+
 def coincident_nodes(points: np.ndarray) -> int:
     """같은 자리에 겹친 절점 수(0 = 맞닿은 면이 모두 절점을 공유한다)."""
     if not len(points):
@@ -106,4 +130,4 @@ def coincident_nodes(points: np.ndarray) -> int:
     return len(points) - len(np.unique(np.round(points / _LINE_TOL).astype(np.int64), axis=0))
 
 
-__all__ = ["MoldedMesh", "Solid", "coincident_nodes", "molded_mesh", "thickness_lines"]
+__all__ = ["CLOSE_EDGES", "MoldedMesh", "Solid", "close_edges", "coincident_nodes", "molded_mesh", "thickness_lines"]

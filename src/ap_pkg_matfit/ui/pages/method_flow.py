@@ -43,6 +43,7 @@ from ap_pkg_matfit.application.method_fields import clash_note, merge_edits
 from ap_pkg_matfit.application.recipe_combos import check_method_id, condition_key, condition_method
 from ap_pkg_matfit.application.recipe_links import RECIPE_LINKS
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.overmold import CLOSE_EDGES
 from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable, condition_text
@@ -812,7 +813,7 @@ class MethodFlow:
             e = self._shown[i]
             label = "입력 검사" if name == "__error__" else self.check_labels.get(name, name)
             it = QListWidgetItem(" · ".join(x for x in (f"✕ {label}", e.package_id, e.key) if x))
-            it.setToolTip(self.fixes.get(name, (None, None, e.result.error))[2])
+            it.setToolTip(self._fix(i, name, e.result.error)[2])
             self.issue_list.addItem(it)
         self.issue_list.setCurrentRow(-1)
         self.issue_list.blockSignals(False)
@@ -822,6 +823,14 @@ class MethodFlow:
         theme.set_tone(self.issue_guide, "")
         if on:
             self.select_issue(0)
+
+    def _fix(self, i: int, name: str, other: str) -> tuple[str | None, str | None, str]:
+        """모델 i의 실패 검사 → (고칠 곳, 칸 키, 안내). 오버몰드 안에서 엣지·층 경계가 아주 가까운 두 블록이 원인이면 검사 상세를 그대로
+        보이고 시편 설계로 보낸다. 모르는 검사면 `other`."""
+        detail = next((c.detail for c in self._shown[i].result.checks if c.name == name), "")
+        if CLOSE_EDGES in detail:
+            return "pkg", None, detail
+        return self.fixes.get(name, (None, None, other))
 
     def select_issue(self, row: int) -> None:
         if not (0 <= row < len(self._issues)):
@@ -834,7 +843,7 @@ class MethodFlow:
         i, name = self._issues[row]
         if self.model_combo.currentIndex() != i:
             self.show_model(i)
-        where, _key, guide = self.fixes.get(name, (None, None, self._shown[i].result.error or "입력 값을 확인하세요."))
+        where, _key, guide = self._fix(i, name, self._shown[i].result.error or "입력 값을 확인하세요.")
         say(self.issue_guide, guide, "danger")
         self.issue_field_btn.setEnabled(where == "pkg" or self.tab_index(where or "") >= 0)
 
@@ -852,7 +861,7 @@ class MethodFlow:
         if not (0 <= row < len(self._issues)):
             return False
         i, name = self._issues[row]
-        where, key, _guide = self.fixes.get(name, (None, None, ""))
+        where, key, _guide = self._fix(i, name, "")
         if where == "pkg":
             self.pkg_tab_requested.emit()
             return True

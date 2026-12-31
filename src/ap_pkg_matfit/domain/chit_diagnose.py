@@ -12,6 +12,7 @@ import numpy as np
 
 from .chit_spec import ChitAssembly
 from .mesh import CheckResult, MeshResult, aspect_ratios, scaled_jacobians
+from .overmold import CLOSE_EDGES
 from .rig import RigPart, RigScene, frame
 
 Vec3 = tuple[float, float, float]
@@ -273,6 +274,8 @@ def diagnose(checks: Sequence[CheckResult], asm: ChitAssembly, mesh: MeshResult,
             if "layer" in roles and "aspect_ratio" in failed:
                 fields = (*fields, "mesh.min_elements_per_layer", "mesh.max_aspect_ratio")
                 thin = " 패키지의 얇은 층 때문이면 '패키지 층당 최소'를 줄이거나 '종횡비 한도'를 올리세요."
+                close = next(c.detail for c in checks if c.name == "aspect_ratio")
+                thin = f" {close}." if close else thin      # 몰딩 안에서 엣지·층 경계가 아주 가까운 두 블록(stage34 §4)
             out.append(CheckIssue("scaled_jacobian" if "scaled_jacobian" in failed else "aspect_ratio",
                                   "요소 품질 불량: " + ", ".join(P.name(p) for p in pids), float(len(bad)),
                                   _v3(pts.min(axis=0)), _v3(pts.max(axis=0)), pids, (), fields,
@@ -305,6 +308,8 @@ def diagnose(checks: Sequence[CheckResult], asm: ChitAssembly, mesh: MeshResult,
             pids = tuple(sorted({int(p) for p in P.epid[sel]}))
         out.append(CheckIssue("min_inplane_size", "얇은 패키지 요소(a·b 폭)", c.value, m_lo, m_hi, pids, (),
                               ("tip.offset_a_mm", "tip.offset_b_mm", "mesh.pkg_size_mm"),
+                              f"{c.detail}. 시편 설계 탭에서 두 블록의 크기나 dx·dy를 고치세요."
+                              if CLOSE_EDGES in c.detail else
                               "블록 엣지와 팁 축 선이 가까워 a·b 폭이 얇은 요소가 생겼습니다. '충격체 팁 오프셋 a·b'로 "
                               "팁 축을 블록 엣지에서 패키지 메쉬 크기의 0.1배 이상 떼거나, 시편 설계 탭에서 블록 dx·dy를 "
                               f"조정하세요(상세: {c.detail or '-'})."))

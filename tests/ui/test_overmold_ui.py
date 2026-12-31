@@ -37,13 +37,49 @@ def test_click_wraps_die_saves_and_reloads(make_window, tmp_path, pump):
     assert ed.overmold_check.isChecked()
     assert ed.package() == MOLDED                       # 기판 위로 내려오고, 전체 높이는 그대로, 크기는 기판과 같게
     assert ed.issues == () and mp.pkg_save_btn.isEnabled()
-    assert ed.overmold_note.text() == "몰딩 두께 0.45 mm(기판 윗면부터) · 다이 위 0.3 mm"
+    assert ed.overmold_note.text() == "감싸는 블록: 2 · 몰딩 두께 0.45 mm(블록 1 윗면부터) · 다이 위 0.3 mm"
     assert mp.save_package(), mp.pkg_message.text()
     assert app.project_service.load().package("pkg_a") == MOLDED
     mp.reload_project()
     assert ed.package() == MOLDED
     ed.select_block(2)
     assert ed.overmold_check.isChecked()
+
+
+def _five(second: Block) -> PackageSpec:
+    """솔더 볼층 위 기판, 그 위 다이 둘, 맨 위 다이에 얹은 몰딩(체크박스를 켜기 전)."""
+    return PackageSpec("pkg_a", 14.0, 4.0, (
+        Layer("ball", 0.2, "emc"), Layer("sub", 0.2, "die", block=1), Layer("d1", 0.15, "die", block=2),
+        Layer("d2", 0.1, "die", block=3), Layer("mold", 0.3, "emc", block=4)),
+        blocks=(Block("ball", 14.0, 4.0), Block("sub", 14.0, 4.0, 0), Block("d1", 5.0, 2.0, 1, -3.0), second,
+                Block("mold", 2.0, 1.0, 3)))
+
+
+@pytest.mark.parametrize("second, thick, above", [
+    (Block("d2", 3.0, 1.0, 2, 0.5), 0.55, "0.3"),               # 쌓은 다이: 0.15 + 0.1 + 0.3
+    (Block("d2", 5.0, 2.0, 1, 3.0), 0.4, "0.25")])              # 나란한 다이: 0.1 + 0.3, 높은 다이(0.15) 위 0.25
+def test_click_wraps_two_dies_down_to_substrate_not_balls(make_window, tmp_path, pump, second, thick, above):
+    before = _five(second)
+    app = _bend_app(tmp_path, STACKED)
+    _win, mp, ed = _model(make_window, app)
+    assert ed.blocks_spin.maximum() == 5
+    ed.blocks_spin.setValue(5)                                  # 화면에서 5개까지 늘어난다
+    _settle(pump)
+    assert ed.block_table.rowCount() == 5 and len(ed.package().blocks) == 5
+    ed.load(before)
+    ed.select_block(4)
+    _click(ed, pump)
+    after = replace(before, layers=(*before.layers[:4], replace(before.layers[4], thickness_mm=thick)),
+                    blocks=(*before.blocks[:4], Block("mold", 14.0, 4.0, 1, overmold=True)))
+    assert ed.package() == after and ed.issues == ()            # 볼층(블록 1)이 아니라 기판(블록 2) 위로 내려온다
+    assert ed.overmold_note.text() == f"감싸는 블록: 3, 4 · 몰딩 두께 {thick:g} mm(블록 2 윗면부터) · 다이 위 {above} mm"
+    assert "놓이는 곳" in ed.overmold_check.toolTip()
+    assert dict(mp.pkg_preview.chips())["✓ 블록 5 몰딩 안에 블록 3 · 블록 4"] is True
+    _click(ed, pump)
+    assert ed.package() == before                               # 고치지 않고 끄면 켜기 전 값
+    _click(ed, pump)
+    assert mp.save_package(), mp.pkg_message.text()
+    assert app.project_service.load().package("pkg_a") == after
 
 
 def test_turning_off_restores_untouched_values(make_window, tmp_path, pump):
@@ -121,6 +157,21 @@ def test_states_for_base_and_die_and_marks(make_window, tmp_path, pump):
     assert mp.pkg_save_btn.isEnabled()
 
 
+def test_bend_preview_names_the_two_dies_that_make_thin_elements(make_window, tmp_path, pump):
+    pkg = _five(Block("d2", 5.0, 2.0, 1, 3.0))
+    pkg = replace(pkg, layers=(*pkg.layers[:3], replace(pkg.layers[3], thickness_mm=0.16), replace(pkg.layers[4], thickness_mm=0.45)),
+                  blocks=(*pkg.blocks[:4], Block("mold", 14.0, 4.0, 1, overmold=True)))
+    _win, mp, _ed = _model(make_window, _bend_app(tmp_path, pkg))
+    bend = mp.bend
+    mp.sub_tabs.setCurrentIndex(mp.bend_tab_index)
+    assert bend.new_method(), bend.message.text()
+    assert bend.apply_and_generate(), bend.message.text()
+    assert pump(lambda: not bend.task_busy(), 120), bend.message.text()
+    _settle(pump)
+    assert "블록 d1 · d2의 두께 방향 층 경계가 0.01 mm만 달라" in bend.issue_guide.text()     # 일반 안내 대신 원인
+    assert bend.goto_issue_field() and mp.sub_tabs.currentIndex() == mp.pkg_tab_index
+
+
 def test_overmold_only_change_marks_geometry_changed():
     from ap_pkg_matfit.ui.pages.model_page import _same_geometry
 
@@ -169,6 +220,26 @@ def test_3d_faces_cut_front_of_mold():
     assert area[top & high].sum() == pytest.approx(14.0 * 1.75)                 # 몰딩 윗면(뒤쪽 절반)
     die_top = np.isclose(quad[:, :, 2].max(axis=1), 0.35) & top & ~emc
     assert area[die_top].sum() == pytest.approx(6.0 * 1.0)                      # 보이는 다이 윗면(앞쪽 절반)
+
+
+def test_preview_shows_both_dies_placed_front_and_back():
+    from matplotlib.figure import Figure
+
+    pkg = PackageSpec("pkg_a", 14.0, 14.0, (
+        Layer("sub", 0.2, "die"), Layer("d1", 0.1, "die", block=1), Layer("d2", 0.2, "die", block=2),
+        Layer("mold", 0.4, "emc", block=3)),
+        blocks=(Block("sub", 14.0, 14.0), Block("d1", 5.0, 4.0, 0, 0.0, 3.0), Block("d2", 5.0, 4.0, 0, 0.0, -3.0),
+                Block("mold", 14.0, 14.0, 0, overmold=True)))
+    nodes, faces, colors, _legend = box_faces(block_rects(pkg), 1.0, {"die": "#111111", "emc": "#222222"})
+    emc = np.array([c == "#222222" for c in colors])
+    assert nodes[faces][emc][:, :, 1].min() == pytest.approx(3.0)              # 뒤쪽 다이 중심까지 몰딩을 잘라 둘 다 보인다
+    fig = Figure()
+    draw_plan_section(fig, pkg, 3)                                             # 몰딩 중심 y = 0에는 다이가 없다
+    sx = fig.axes[1]
+    assert "y = 블록 2 중심" in sx.get_xlabel()
+    assert _facecolors(sx, 0.0, 0.25)[-1] != _facecolors(sx, 5.0, 0.25)[-1]
+    draw_plan_section(fig, pkg, 2)
+    assert "y = 블록 3 중심" in fig.axes[1].get_xlabel()
 
 
 def test_bend_section_draws_die_over_mold():
