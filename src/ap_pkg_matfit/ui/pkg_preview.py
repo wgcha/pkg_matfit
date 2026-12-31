@@ -20,6 +20,7 @@ import numpy as np
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QTabWidget, QVBoxLayout, QWidget
 
+from ap_pkg_matfit.domain.ball_array import BallPlan, array_errors, ball_plan
 from ap_pkg_matfit.domain.errors import Issue
 from ap_pkg_matfit.domain.geometry import (
     Block,
@@ -39,6 +40,9 @@ BASE_FACE, BASE_EDGE = "#EEF2F7", "#64748B"
 BAD_FACE, BAD_EDGE = "#FEE2E2", "#DC2626"
 RANGE_COLOR = "#7C3AED"
 MARGIN_COLOR = "#6B7280"
+BALL_EDGE = "#475569"
+MASK_COLOR = "#B45309"
+MAX_3D_BALLS = 2500      # 3D에서 볼을 하나씩 그리는 한도(넘으면 층 상자로 그린다)
 Z_TARGET = 0.15          # 3D 높이 ≈ max(L, W)의 15%
 _TOL = 1e-9
 _BLOCK_PATH = re.compile(r"^package\.blocks\[(\d+)\](?:\.(\w+))?$")
@@ -81,6 +85,7 @@ class BlockRect:
     ok: bool = True                                      # 값이 모두 유한·양수(그릴 수 있음)
     overmold: bool = False                               # 오버몰드(다이를 감싸는 몰딩) 블록인가
     mold: int = -1                                       # 이 블록을 감싸는 몰딩 블록(-1 = 없음)
+    balls: BallPlan | None = None                        # 이 블록의 첫 층이 볼 배열이면 볼 자리(블록 1만)
 
     @property
     def x0(self) -> float:
@@ -120,6 +125,15 @@ def _with_blocks(pkg: PackageSpec) -> PackageSpec:
     return replace(pkg, blocks=(Block(SINGLE_NAME, pkg.length_mm, pkg.width_mm),))
 
 
+def _ball_plan(pkg: PackageSpec) -> BallPlan | None:
+    """그릴 볼 자리. 볼 배열이 아니거나 값이 틀리면 None(층 상자로 그린다)."""
+    if pkg.balls is None or not pkg.layers:
+        return None
+    h, bad = float(pkg.layers[0].thickness_mm), []
+    array_errors(pkg.balls, h, pkg.length_mm, pkg.width_mm, lambda *e: bad.append(e))
+    return None if bad or not _finite(h) or h <= 0 else ball_plan(pkg.balls, h, pkg.length_mm, pkg.width_mm)
+
+
 def block_rects(pkg: PackageSpec) -> tuple[BlockRect, ...]:
     """블록별 평면 사각형·z 범위·층. 중심 = domain `block_centers`(누적 dx·dy), z = `block_z_ranges`.
     숫자가 아닌 값(NaN)이 든 블록은 ok=False(그리지 않음)."""
@@ -151,7 +165,8 @@ def block_rects(pkg: PackageSpec) -> tuple[BlockRect, ...]:
         if par >= 0:
             ok = ok and out[par].ok
         out.append(BlockRect(k, b.name, par, float(cx), float(cy), L, W, float(z0), float(z1), tuple(layers),
-                             allow, pc, ok, k > 0 and bool(b.overmold), inside[k]))
+                             allow, pc, ok, k > 0 and bool(b.overmold), inside[k],
+                             _ball_plan(pkg) if k == 0 and ok else None))
     return tuple(out)
 
 
@@ -261,7 +276,8 @@ def _layer_chips(pkg: PackageSpec, errs: Sequence[Issue]) -> tuple[Chip, ...]:
     names = [la.name for la in pkg.layers]
     dup = sorted({n for n in names if names.count(n) > 1})
     modes = [i.message for i in errs if (m := _LAYER_PATH.match(i.path)) and m.group(2) == "material_model"]
-    return (Chip("층 이름 유일", not dup, ("중복: " + ", ".join(dup)) if dup else ""),
+    balls = [i.message for i in errs if i.path.startswith("package.balls")]
+    return ((Chip("볼 배열", not balls, "\n".join(balls)),) if pkg.balls is not None else ()) + (Chip("층 이름 유일", not dup, ("중복: " + ", ".join(dup)) if dup else ""),
             Chip("같은 재료 이름 = 같은 재료 모델", not modes, "\n".join(modes)))
 
 
@@ -282,7 +298,7 @@ def box_faces(rects: Sequence[BlockRect], z_scale: float,
     """층마다 상자(절점 (N,3), 면 (F,4), 면별 색, 범례 (이름, 색)). z는 `z_scale`배. ok가 아닌 블록은 건너뛴다.
     오버몰드가 있으면 `_cut_faces`로 몰딩 앞쪽을 잘라 안쪽 다이가 보이게 한다."""
     colors = dict(colors or {})
-    if any(r.ok and r.mold >= 0 and rects[r.mold].ok for r in rects):
+    if any(r.ok and (r.mold >= 0 and rects[r.mold].ok or _drawn_balls(r)) for r in rects):
         return _cut_faces([r for r in rects if r.ok], z_scale, colors)
     nodes: list[tuple[float, float, float]] = []
     faces: list[tuple[int, ...]] = []
@@ -305,9 +321,14 @@ def box_faces(rects: Sequence[BlockRect], z_scale: float,
     return n, f, face_colors, list(legend.items())
 
 
+def _drawn_balls(r: BlockRect) -> bool:
+    """3D에서 볼을 하나씩 그릴 블록인가."""
+    return r.balls is not None and r.balls.count <= MAX_3D_BALLS
+
+
 def _cut_faces(rects: Sequence[BlockRect], z_scale: float,
                colors: dict[str, str]) -> tuple[np.ndarray, np.ndarray, list[str], list[tuple[str, str]]]:
-    """오버몰드가 있는 PKG의 `box_faces`: 몰딩에서 앞쪽(y < 가장 뒤 다이의 중심)을 뺀 모양의 겉면만 낸다(다이가 모두 보인다).
+    """오버몰드나 볼 배열이 있는 PKG의 `box_faces`: 볼은 하나씩, 몰딩에서 앞쪽(y < 가장 뒤 다이의 중심)을 뺀 모양의 겉면만 낸다(다이가 모두 보인다).
     블록이 서로 붙고 감싸므로 전체를 한 격자의 칸으로 나누고 빈 칸과 맞닿은 면만 남긴다(칸 크기를 고르게 해 뒤 면이 앞에
     그려지지 않는다)."""
     legend: dict[str, str] = {}
@@ -330,8 +351,16 @@ def _cut_faces(rects: Sequence[BlockRect], z_scale: float,
             out += list(np.linspace(a, b, max(1, math.ceil((b - a) / size - 1e-9)) + 1)[1:])
         return np.array(out)
 
-    xs = lines([v for r in rects for v in (r.x0, r.x1)], step)
-    ys = lines([v for r in rects for v in (r.y0, r.y1)] + list(cuts.values()), step)
+    us: list[float] = []                                                    # 볼 옆면 자리
+    vs: list[float] = []
+    for r in rects:
+        if _drawn_balls(r):
+            c, h = r.balls.centers(), r.balls.side_mm / 2.0
+            for out, col in ((us, 0), (vs, 1)):
+                mid = np.unique(c[:, col])
+                out += [*(mid - h).tolist(), *(mid + h).tolist()]
+    xs = lines([v for r in rects for v in (r.x0, r.x1)] + us, step)
+    ys = lines([v for r in rects for v in (r.y0, r.y1)] + list(cuts.values()) + vs, step)
     zs = lines([v for r in rects for _n, _m, a, b in r.layers for v in (a, b)], math.inf)
     xc, yc, zc = (0.5 * (v[:-1] + v[1:]) for v in (xs, ys, zs))
     names = list(legend)
@@ -341,7 +370,13 @@ def _cut_faces(rects: Sequence[BlockRect], z_scale: float,
         if r.index in cuts:
             iy = iy[yc[iy - 1] > cuts[r.index]]
         for _name, mat, z0, z1 in r.layers:
-            cell[np.ix_(ix, iy, np.flatnonzero((zc > z0) & (zc < z1)) + 1)] = names.index(mat)
+            iz = np.flatnonzero((zc > z0) & (zc < z1)) + 1
+            value: Any = names.index(mat)
+            if _drawn_balls(r) and z0 == r.z0:                              # 볼 사이는 빈 칸
+                gx, gy = np.meshgrid(xc[ix - 1], yc[iy - 1], indexing="ij")
+                hit = r.balls.inside(np.column_stack([gx.ravel(), gy.ravel()])).reshape(gx.shape)
+                value = np.where(hit, value, -1)[:, :, None]
+            cell[np.ix_(ix, iy, iz)] = value
     corner = np.array([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)])
     sides = ((0, 0, -1), (0, 0, 1), (0, -1, 0), (1, 0, 0), (0, 1, 0), (-1, 0, 0))      # _HEX_FACES 순서
     full = np.argwhere(cell >= 0)
@@ -406,6 +441,25 @@ def _hatch(ax, box: tuple[float, float, float, float], **kw: Any) -> None:  # no
     x, y, w, h = box
     ax.add_patch(Rectangle((x, y), w, h, facecolor=(0.86, 0.15, 0.15, 0.10), edgecolor=TIED_COLOR,
                            hatch="////", linewidth=0.9, zorder=6, **kw))
+
+
+def _draw_balls(ax, r: BlockRect, color: str, top: bool) -> None:  # noqa: ANN001
+    """평면의 볼(해석에 쓰는 사각 기둥 크기 그대로)과 마스킹 사각형. `top` = 블록 1을 골랐을 때 위 블록보다 앞에 그린다."""
+    from matplotlib.collections import PolyCollection
+    from matplotlib.patches import Rectangle
+
+    c, h = r.balls.centers(), r.balls.side_mm / 2.0
+    corner = np.array([(-h, -h), (h, -h), (h, h), (-h, h)])
+    z = 2.75 if top else 2.005
+    edge = 0.3 if len(c) <= 2500 else 0.0
+    ax.add_collection(PolyCollection(c[:, None, :] + corner[None], facecolors=color, edgecolors=BALL_EDGE, linewidths=edge,
+                                     zorder=z), autolim=False)
+    clip = Rectangle((r.x0, r.y0), r.length, r.width, transform=ax.transData)
+    for a0, a1, b0, b1 in r.balls.masks:
+        box = Rectangle((a0, b0), a1 - a0, b1 - b0, facecolor="none", edgecolor=MASK_COLOR, hatch="....", linewidth=1.0,
+                        linestyle=(0, (3, 2)), zorder=z + 0.01)
+        ax.add_patch(box)
+        box.set_clip_path(clip)
 
 
 _LABEL_BOX = dict(boxstyle="square,pad=0.12", facecolor="white", edgecolor="none", alpha=0.85)
@@ -566,6 +620,8 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
         pl.fit(t, (f"{r.label} · {r.name} {r.length:g}×{r.width:g}" + (" (몰딩)" if r.overmold else ""),
                    f"{r.label} · {r.name}", r.label,
                    str(r.index + 1), ""), box)
+    if base.balls is not None:
+        _draw_balls(ax, base, colors.get(base.layers[0][1], "#CBD5E1"), top=sel == 0)
     for r in rects[1:]:
         if r.ok and r.on_block >= 0 and rects[r.on_block].ok:
             for box in _overflow(r, rects[r.on_block]):
@@ -654,6 +710,8 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
     handles = [Patch(facecolor=c, edgecolor="#475569", linewidth=0.5, label=m) for m, c in colors.items()]
     if len(rects) > 1:                   # 1블록은 블록 사이 TIED가 없다
         handles.append(Line2D([], [], color=TIED_COLOR, linestyle=(0, (3, 2)), label="TIED(블록 사이)"))
+    if base.balls is not None and base.balls.masks:
+        handles.append(Patch(facecolor="none", edgecolor=MASK_COLOR, hatch="....", label="마스킹(볼 없음)"))
     if range_handle is not None:
         handles.append(range_handle)
     ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.0),
@@ -665,8 +723,14 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
     labels: list[tuple[float, float, str]] = []
     for r in cut:
         for name, mat, z0, z1 in r.layers:                      # 몰딩 안 다이는 몰딩 위에 그린다(몰딩이 n자로 남는다)
-            sx.add_patch(Rectangle((r.x0, z0), r.length, z1 - z0, facecolor=colors.get(mat, "#CBD5E1"),
-                                   edgecolor="#334155", linewidth=0.6, zorder=3 if r.mold < 0 else 3.5))
+            spans = [(r.x0, r.length)]
+            if r.balls is not None and z0 == r.z0:              # 단면에서 가장 가까운 줄의 볼
+                half = r.balls.pitch_mm / 2.0
+                spans = [(x - r.balls.side_mm / 2.0, r.balls.side_mm) for x in r.balls.columns(yA - half, yA + half).tolist()]
+            for x0, w in spans:
+                sx.add_patch(Rectangle((x0, z0), w, z1 - z0, facecolor=colors.get(mat, "#CBD5E1"),
+                                       edgecolor="#334155", linewidth=0.6 if len(spans) <= 60 else 0.2,
+                                       zorder=3 if r.mold < 0 else 3.5))
             labels.append(((z0 + z1) / 2, r.x1, f"{name} · {mat} {fmt_mm(z1 - z0)}"))
         if r.index > 0 and r.mold < 0:                          # 몰딩 안 다이의 밑면은 몰딩 밑면 TIED에 들어 있다
             sx.plot([r.x0, r.x1], [r.z0, r.z0], color=TIED_COLOR, linestyle=(0, (3, 2)), linewidth=1.4, zorder=5)

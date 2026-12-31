@@ -17,8 +17,8 @@ from ap_pkg_matfit.domain.first_failure import first_failure
 from ap_pkg_matfit.domain.fit_goals import goal_of
 from ap_pkg_matfit.domain.friction import friction_issues
 from ap_pkg_matfit.domain.geometry import (
-    BLOCK_BEND_TESTS_MSG, FRAME_TESTS, PackageSpec, is_compression, is_specimen, mixed_package_text, mixed_plan_text,
-    package_test_issue, tape_material_of,
+    BALL_BEND_TESTS_MSG, BLOCK_BEND_TESTS_MSG, FRAME_TESTS, PackageSpec, is_compression, is_specimen, mixed_package_text,
+    mixed_plan_text, package_test_issue, tape_material_of,
 )
 from ap_pkg_matfit.domain.goal_advice import (
     FAILURE_NOT_SEARCHED, NO_FAILURE_IN_DATA, SLOPE_HINT, advise_before, used_material_names,
@@ -84,6 +84,8 @@ BALL_SOFT_MSG = (f"{{}} MPa는 솔더 합금의 E보다 훨씬 작습니다 — 
                  "값을 넣으면 두 번 낮아집니다. 솔더 본래 값(약 50000 MPa)을 넣으세요")
 BALL_GPU_MSG = (f"재료 {{}}의 모델 '{MODE_KO[BALL_LAYER]}'은 방향별 재료 카드(*MAT_ORTHOTROPIC_ELASTIC)를 씁니다. GPU Dyna가 이 카드를 "
                 "푸는지는 확인하지 못했으니 LS-DYNA 결과와 먼저 견주세요")
+BALL_ARRAY_GPU_MSG = ("볼 배열은 볼 하나가 요소 하나라 완전 적분 요소(ELFORM -1)로 풀어야 하는데, GPU Dyna가 이 요소를 푸는지는 확인하지 "
+                      "못했습니다(굽힘은 1점 적분으로 풉니다). LS-DYNA 결과와 먼저 견주세요")
 FAILURE_MARGIN = 1.05       # 파손 전까지만 견주는 단계는 시험의 첫 파손 변위의 이 배까지만 푼다
 REPLAY_REF = "replay@1"     # 이전 실행의 후보를 그대로 내놓는 최적화기(다시 고르기). 계획 파일에는 쓸 수 없다
 # 다단 블록 PKG를 받는 시험 레시피 연결 종류: 굽힘(bend, 단계 16 PR A)·CHIT 시험기(rig, 단계 16 PR B)
@@ -677,6 +679,8 @@ class RecipeCompiler:
                 warn(f"baseline.{mat}.static_e", BALL_SOFT_MSG.format(f"{e:g}"))
         if balls and profile.solver_mode == "gpu":
             warn("execution_profile.solver_mode", BALL_GPU_MSG.format(", ".join(balls)))
+        if package is not None and package.balls is not None and profile.solver_mode == "gpu":
+            warn("execution_profile.solver_mode", BALL_ARRAY_GPU_MSG)
         # 속도 항 짝의 한쪽만 재료 값에 있고 다른 쪽을 단계가 찾으면(함께 맞춤의 p 고정) 기준값만으로는 짝이 비어도 실행에서는 찬다
         searched_rates = {k for st in recipe.stages for k in st.material_keys if k.partition(".")[2] in RATE_KEYS} \
             if mode == "recipe" else set()
@@ -741,6 +745,8 @@ class RecipeCompiler:
             if package is not None and package.blocks and (link is None or link.kind not in BLOCK_LINK_KINDS):
                 # 다단 블록 PKG는 굽힘(연결 종류 bend)과 CHIT(rig)만 지원(단계 16 PR B): 그 밖(간이 충격 등)은 거절
                 bad("package.blocks", f"케이스 {c.case_id}({c.test_id}): {BLOCK_BEND_TESTS_MSG}")
+            elif package is not None and package.balls is not None and (link is None or link.kind not in BLOCK_LINK_KINDS):
+                bad("package.balls", f"케이스 {c.case_id}({c.test_id}): {BALL_BEND_TESTS_MSG}")
             for i in reg.get("test", c.test_id).validate(c):  # type: ignore[attr-defined]
                 bad(f"{path}.{i.path}", i.message, i.code)
             if model is not None and profile.solver_ref in reg.refs("solver"):

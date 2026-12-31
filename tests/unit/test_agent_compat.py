@@ -317,7 +317,6 @@ def test_remove_toe_added_only_an_optional_field_in_0_19_0():
 def test_ball_layer_added_only_an_enum_value_in_0_20_0():
     """0.19.0 → 0.20.0(계약 ball-layer §6): `package_patch` 층 재료 모델에 `ball_layer`(볼층 등가)만 더했다."""
     new = _current()
-    assert TOOLSET_VERSION == "0.20.0" and _old()["toolset_version"] == "0.20.0"
     assert not [n for n, t in new["tools"].items() if t["since"] == "0.20.0"]
     old = copy.deepcopy(new)
     new["toolset_version"], old["toolset_version"] = "0.20.0", "0.19.0"
@@ -325,3 +324,11 @@ def test_ball_layer_added_only_an_enum_value_in_0_20_0():
     layer["material_model"]["enum"].remove("ball_layer")
     assert compat_issues(old, new) == [] and version_issues(old, new) == []
     assert version_issues(old, {**new, "toolset_version": "0.19.0"})         # 값을 더했는데 그대로면 실패
+
+
+def test_balls_added_only_a_result_field_in_0_21_0():
+    """0.20.0 → 0.21.0(계약 ball-array §7): `package_get` 결과에 `balls`(볼 배열)만 더했다. 도구와 입력 칸은 그대로다."""
+    new = _current()
+    assert TOOLSET_VERSION == "0.21.0" and _old()["toolset_version"] == "0.21.0"
+    assert not [n for n, t in new["tools"].items() if t["since"] == "0.21.0"]
+    assert "balls" in build_toolset().get("package_get").description

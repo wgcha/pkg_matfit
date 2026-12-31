@@ -50,6 +50,9 @@ def value_labels(params: Iterable[tuple[str, str, float]], family_name: Callable
     layer = {"name": "이름", "thickness_mm": "두께 [mm]", "material": "재료", "bonded_to_below": "아래층과 붙임", "block": "블록"}
     out |= {f"layers.*.{k}": ValueLabel(f"층 {{}} {lab}") for k, lab in layer.items()}
     out["layers.*.material_model"] = ValueLabel("층 {} 재료 모델", choices=MODE_KO)
+    out |= {"balls.diameter_mm": ValueLabel("볼 지름 [mm]"), "balls.pitch_mm": ValueLabel("볼 간격 [mm]")}
+    mask = {"length_mm": "길이", "width_mm": "폭", "offset_x_mm": "가운데 x", "offset_y_mm": "가운데 y"}
+    out |= {f"masks.*.{k}": ValueLabel(f"마스킹 {{}} {lab} [mm]") for k, lab in mask.items()}
     out |= {f"materials.*.{p}": ValueLabel(f"{{}} {head}", scale) for p, head, scale in params}
     out["materials.*.family"] = ValueLabel("{} 재료 종류", text=lambda v: family_name(str(v)))
     out["materials.*.card"] = ValueLabel("{} 재료카드")

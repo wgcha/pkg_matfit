@@ -44,8 +44,11 @@ from .geometry import (
     is_imported,
     is_layered,
     mold_indices,
+    package_balls,
     package_height,
     package_test_issue,
+    split_balls,
+    split_shift,
     validate_package,
 )
 from .rig import (
@@ -267,6 +270,8 @@ NEW_DRAFT_MESH = ChitMeshSpec(tip_axial_size_mm=2.0, tip_cap_size_mm=1.0, tip_ca
 # ---------------------------------------------------------------- 사양 검사
 
 # 다단 블록 PKG(단계 16 PR B). 전면 타점 한도는 가정(사용자 확인 전): PCB가 꼭짓점 높이를 정하는 경우를 없앤다
+BALL_DIRECT_REAR_MSG = ("직접 부착에서 뒤집어 놓으면 팁이 볼을 때리는데, 볼 배열은 이 배치를 지원하지 않습니다. 볼 배열을 끄고 재료 모델을 "
+                        "'볼층 등가(방향별)'로 두세요")
 BLOCK_TIP_OUTSIDE_MSG = "블록 PKG 전면 타점은 PKG 외곽 안이어야 한다"
 RIG_BOARD_DIRECT_MSG = ("직접 부착은 지그·PCB 없이 충격면에 붙이는데 시험기 파일의 PCB(파트 {})가 '그대로 사용'이다 — '시험기' 탭에서 "
                         "그 PCB와 지그의 역할을 '빼기'로 바꾸라")
@@ -310,6 +315,11 @@ def _validate_chit(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
 
     def bad(path: str, msg: str) -> None:
         issues.append(Issue(ErrorCode.INVALID_INPUT, f"chit.{path}", msg))
+
+    if pkg.balls is not None and not issues:
+        if spec.load_type == "direct" and spec.side == "rear":
+            bad("side", BALL_DIRECT_REAR_MSG)
+        pkg = split_balls(pkg)
 
     def need_pos(obj: object, path: str, fields: Sequence[str]) -> None:
         for f in fields:
@@ -543,6 +553,7 @@ def build_assembly(config: RigConfig, rig_parts: Sequence[RigPart], spec: ChitSp
     issues = tuple(i for i in validate_chit(spec, pkg) if i.severity == "error")
     if issues:
         raise MatfitError(ErrorCode.INVALID_INPUT, "CHIT 사양이 올바르지 않다", issues=issues)
+    pkg = split_balls(pkg)
     mount = _mount_part(config, rig_parts)
     origin = assembly_origin(config, mount)
 
@@ -711,6 +722,7 @@ def _chit_blocks(spec: ChitSpec, pkg: PackageSpec, n_face: float) -> tuple[ChitB
     zr = block_z_ranges(pkg)
     centers = block_centers(pkg)
     inside = mold_indices(pkg)
+    ball0 = package_balls(pkg)
     out: list[ChitBlock] = []
     for k, blk in enumerate(pkg.blocks):
         if k == 0:
@@ -724,7 +736,8 @@ def _chit_blocks(spec: ChitSpec, pkg: PackageSpec, n_face: float) -> tuple[ChitB
             z.append(z[-1] + float(pkg.layers[i].thickness_mm))
         out.append(ChitBlock(blk.name, k, int(blk.on_block), ca + u - ha, ca + u + ha, cb + s * v - hb,
                              cb + s * v + hb, int(groups[k][0]), tuple(float(n_face) + s * zz for zz in z),
-                             inside[k]))
+                             inside[k], ball0.moved(rot, -1.0 if rot else 1.0, s, ca, cb)
+                             if k == 0 and ball0 is not None else None))
     return tuple(out)
 
 
@@ -764,10 +777,12 @@ def chit_warnings(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
     """검사 실패가 아닌 CHIT 형상 경고(severity="warning"). 블록 PKG 전면에서 팁 꼭짓점 높이를 정하는 블록(apex
     최대 항)이 팁 축을 덮지 않으면(d_b > 0) 팁이 그 블록 모서리에 먼저 닿는다. 블록이 없거나 후면이거나 사양
     오류가 있으면 ()."""
-    if not is_layered(pkg) or not getattr(pkg, "blocks", ()) or spec.side != "front":
+    if not is_layered(pkg) or not pkg.blocks or spec.side != "front":     # 블록이 없으면 볼 배열이어도 모서리가 없다
         return ()
     if any(i.severity == "error" for i in validate_chit(spec, pkg)):
         return ()
+    shift = split_shift(pkg)
+    pkg = split_balls(pkg)
     t = spec.tip
     blocks = _chit_blocks(spec, pkg, 0.0)   # PCB 면 n = 0: contact_block이 블록 0 PCB 쪽 면 기준으로 비교(조립과 같은 선택)
     ta = float(spec.placement.offset_a_mm) + float(t.offset_a_mm)
@@ -777,14 +792,14 @@ def chit_warnings(spec: ChitSpec, pkg: PackageSpec) -> tuple[Issue, ...]:
     if best is None or best[2] <= _TIP_TOL:
         return ()
     name = blocks[best[0]].name
-    return (Issue(ErrorCode.INVALID_INPUT, f"package.blocks[{best[0]}]",
+    return (Issue(ErrorCode.INVALID_INPUT, f"package.blocks[{best[0] - shift}]",
                   f"팁이 블록 {name} 모서리에 먼저 닿는다(팁 축에서 {best[2]:.6g} mm) — 타점 또는 블록 dx·dy 확인",
                   "warning"),)
 
 
 def chit_geometry(recipe: RigRecipe, setup: TestSetup) -> Geometry:
     """레시피 → Geometry(chit=조립 형상). layers는 패키지 순서 그대로(layers[0] = PCB에 붙는 층)."""
-    spec, pkg = recipe.chit, recipe.package
+    spec, pkg = recipe.chit, split_balls(recipe.package)
     asm = build_assembly(recipe.rig, recipe.rig_parts, spec, pkg)
     z = [0.0]
     layers = tuple(pkg.layers)

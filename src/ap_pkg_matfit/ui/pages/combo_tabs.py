@@ -42,7 +42,7 @@ NOT_APPLIED = "—"
 
 
 def package_makeup(pkg: Any) -> str:
-    """구성 칸: '적층 n층' / '블록 n' / '가져온 모델' / 테이프 시편 종류('DCB'·'ENF'·'듀폰 프레임') / 압축 시편 모양('원기둥'·
+    """구성 칸: '적층 n층' / '블록 n'(볼 배열이면 뒤에 '· 볼 배열') / '가져온 모델' / 테이프 시편 종류('DCB'·'ENF'·'듀폰 프레임') / 압축 시편 모양('원기둥'·
     '직육면체'·'원뿔대')."""
     if is_imported(pkg):
         return "가져온 모델"
@@ -52,9 +52,10 @@ def package_makeup(pkg: Any) -> str:
         shape = pkg.compression.shape if pkg.compression is not None else ""
         return SHAPE_LABELS.get(shape, "").partition("(")[0]
     blocks = getattr(pkg, "blocks", ()) or ()
+    tail = " · 볼 배열" if getattr(pkg, "balls", None) is not None else ""
     if len(blocks) >= 2:
-        return f"블록 {len(blocks)}"
-    return f"적층 {len(pkg.layers)}층"
+        return f"블록 {len(blocks)}{tail}"
+    return f"적층 {len(pkg.layers)}층{tail}"
 
 
 def state_text(st: Any) -> str:

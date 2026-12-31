@@ -448,6 +448,8 @@ class FitAdvisor:
                 flags.add("NO_STACK")
                 notes.append(f"PKG {pid}: 적층 정보 없음(적층 PKG가 아님)")
                 continue
+            if pk.balls is not None:       # 볼 배열(맨 아래 층)은 굽힘을 받지 않는다
+                stack = tuple(s for s in stack if s.z_bottom > 0.0)
             if pk.blocks:
                 flags.add("BLOCK_PKG_APPROX")
             moduli: dict[str, float] = {}

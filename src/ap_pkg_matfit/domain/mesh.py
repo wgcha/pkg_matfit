@@ -11,6 +11,7 @@ from typing import Literal
 
 import numpy as np
 
+from .ball_array import ball_mesh
 from .errors import ErrorCode, MatfitError
 from .geometry import BlockGeom, Geometry, RigidCylinder
 from .hashing import canonical_json
@@ -448,7 +449,8 @@ def _oriented(nodes: np.ndarray, faces: np.ndarray, normal: tuple[float, float, 
 
 def _mesh_hexa_blocks(geo: Geometry, spec: MeshSpec) -> MeshResult:
     """블록마다 따로 격자를 만들고(블록 사이 절점 공유 없음) TIED 세트로 잇는다(계약 stage16 §4).
-    오버몰드는 몰딩과 그 안의 블록을 격자 하나로 만든다(계약 stage34 §3)."""
+    오버몰드는 몰딩과 그 안의 블록을 격자 하나로 만든다(계약 stage34 §3).
+    볼 배열(블록 0번)은 볼마다 요소 하나를 만들고, 볼의 절점을 slave로 위 블록 밑면에 묶는다(계약 ball-array §3)."""
     tx, ty = spec.target_size_x_mm, spec.target_size_y_mm
     must_x = [0.0] + [j.center_x for j in geo.jigs]
     rear = geo.orientation == "rear"
@@ -460,12 +462,23 @@ def _mesh_hexa_blocks(geo: Geometry, spec: MeshSpec) -> MeshResult:
     sides: list[list[tuple[np.ndarray, tuple[float, float, float]]]] = []
     iface_sets: list[tuple[str, str, np.ndarray, np.ndarray]] = []
     offset = 0
-    ny_ref = 1
+    balls = geo.blocks[0].balls
+    ny_ref = 1 if balls is None else max(1, math.ceil(geo.width_mm / ty - 1e-9))
     for bg in geo.blocks:
         if bg.mold >= 0:                # 몰딩 안 블록: 몰딩 차례에 함께 만든다
             bottoms.append(np.zeros((0, 4), dtype=np.int64))
             tops.append(np.zeros((0, 4), dtype=np.int64))
             sides.append([])
+            continue
+        if bg.balls is not None:
+            bm = ball_mesh(bg.balls, bg.layer_z[0], bg.layer_z[-1])
+            elems.append(bm.elements + offset)
+            part_of.append(np.full(len(bm.elements), bg.part_ids[0]))
+            node_blocks.append(bm.points)
+            bottoms.append(bm.faces_low + offset)
+            tops.append(bm.faces_high + offset)
+            sides.append([(f + offset, (nx_, ny_, 0.0)) for f, (nx_, ny_) in bm.sides])
+            offset += len(bm.points)
             continue
         inner = [c for c in geo.blocks if c.mold == bg.index]
         nbrs = [c for c in geo.blocks if c.on_block == bg.index or c.index == bg.on_block]
@@ -546,8 +559,10 @@ def _mesh_hexa_blocks(geo: Geometry, spec: MeshSpec) -> MeshResult:
     jig_surf: list[np.ndarray] = []
     jig_node_idx: list[np.ndarray] = []
     for m, cyl in enumerate(geo.jigs):
-        jn, je, js = _jig_block(cyl, _jig_ny(cyl, ny_ref, geo, spec), offset, geo.jig.arc_divisions,
-                                geo.jig.radial_thickness_fraction)
+        jig_ny, arc = _jig_ny(cyl, ny_ref, geo, spec), geo.jig.arc_divisions
+        if touches_balls(geo, cyl):
+            jig_ny, arc = _ball_jig_divisions(cyl, balls.side_mm, jig_ny, arc)  # type: ignore[union-attr]
+        jn, je, js = _jig_block(cyl, jig_ny, offset, arc, geo.jig.radial_thickness_fraction)
         node_blocks.append(jn)
         elems.append(je)
         part_of.append(np.full(len(je), 101 + m))
@@ -575,6 +590,8 @@ def _mesh_hexa_blocks(geo: Geometry, spec: MeshSpec) -> MeshResult:
     exposed_faces, contact_side = (bottoms, -1.0) if rear else (tops, 1.0)
     exposed: list[np.ndarray] = []
     for bg in geo.blocks:
+        if bg.balls is not None:           # 볼 윗면은 위 블록에 묶인다
+            continue
         children = [c for c in geo.blocks if c.on_block == bg.index and c.index > 0]
         f = exposed_faces[bg.index]
         if children:
@@ -584,6 +601,10 @@ def _mesh_hexa_blocks(geo: Geometry, spec: MeshSpec) -> MeshResult:
         exposed += [_oriented(nodes, f, n) for f, n in sides[bg.index] if len(f)]
     exposed_set = np.concatenate(exposed)
     flat_set = _oriented(nodes, tops[0] if rear else bottoms[0], (0.0, 0.0, -contact_side))
+    if balls is not None:                  # 볼 바닥·옆면 + 볼 사이로 보이는 위 블록 밑면
+        flat_set = np.concatenate([flat_set, *(_oriented(nodes, f, n) for f, n in sides[0]),
+                                   *(_oriented(nodes, (tops if rear else bottoms)[c.index], (0.0, 0.0, -contact_side))
+                                     for c in geo.blocks[1:] if c.on_block == 0 and c.mold < 0)])
     top_set, bottom_set = (flat_set, exposed_set) if rear else (exposed_set, flat_set)
     seg_sets = [SegmentSet(1, "specimen_top", top_set + 1), SegmentSet(2, "specimen_bottom", bottom_set + 1)]
     seg_sets += [SegmentSet(11 + m, f"{cyl.name}_surface", jig_surf[m] + 1)
@@ -603,6 +624,8 @@ def _mesh_hexa_blocks(geo: Geometry, spec: MeshSpec) -> MeshResult:
         else:        # 위 블록 밑면(−z) ↔ 놓이는 블록 윗면(+z)
             slave, master, sn = bottoms[c.index], tops[par.index], -1.0
         master = master[_overlaps(nodes, master, c)]
+        if par.balls is not None:    # 볼은 위 블록 요소보다 작을 수 있어, 볼 절점을 위 블록 면에 묶는다(slave ↔ master)
+            slave, master, sn = master, slave, -sn
         seg_sets.append(SegmentSet(TIED_SET_BASE + 2 * n, f"tied_{c.name}_slave",
                                    _oriented(nodes, slave, (0.0, 0.0, sn)) + 1))
         seg_sets.append(SegmentSet(TIED_SET_BASE + 2 * n + 1, f"tied_{c.name}_master",
@@ -642,6 +665,22 @@ def _jig_ny(cyl: RigidCylinder, ny: int, geo: Geometry, spec: MeshSpec) -> int:
     small = cyl.radius * min(math.pi / n, f)
     dy_max = 0.5 * spec.max_aspect_ratio * small
     return max(ny, math.ceil((cyl.y_max - cyl.y_min) / dy_max - 1e-9))
+
+
+def touches_balls(geo: Geometry, cyl: RigidCylinder) -> bool:
+    """이 지그가 볼 쪽 면에 닿는가: 전면은 받침, 후면은 압자."""
+    return bool(geo.blocks) and geo.blocks[0].balls is not None and (cyl.role == "punch") == (geo.orientation == "rear")
+
+
+BALL_ARC_MAX = 128          # 볼에 닿는 지그의 반원 분할 수 한도
+
+
+def _ball_jig_divisions(cyl: RigidCylinder, side: float, ny: int, arc: int) -> tuple[int, int]:
+    """볼에 닿는 지그의 (축 방향, 호) 분할 수. 축 방향 절점은 볼마다 한 줄 이상 걸리게 볼 변 이하로, 호는 볼 변의 절반 이하로 나눈다.
+    성기면 절점이 볼 사이에만 놓여 접촉을 놓치거나, 평평한 토막 모서리를 볼이 넘을 때 하중이 튄다."""
+    n = math.ceil(math.pi * cyl.radius / (side / 2.0) - 1e-9)
+    return (max(ny, math.ceil((cyl.y_max - cyl.y_min) / side - 1e-9)),
+            max(arc, min(BALL_ARC_MAX, n + n % 2)))
 
 
 def _deformable_mask(mesh: MeshResult, geo: Geometry) -> np.ndarray:
@@ -755,7 +794,8 @@ def check_mesh(mesh: MeshResult, geo: Geometry, spec: MeshSpec) -> tuple[CheckRe
     gaps, gap_msgs = [], []
     top_z = sp[:, 2].max() if len(sp) else math.nan
     if geo.blocks:              # 블록 경로(보완 12-14): 원호와 시편 윗면 절점의 실제 최소 연직 간격
-        block_gaps, block_msgs = _block_arc_gaps(mesh, geo, idx, jig_pts, target_gap)
+        block_gaps, block_msgs = (_block_arc_gaps(mesh, geo, idx, jig_pts, target_gap) if geo.blocks[0].balls is None else
+                                  _face_arc_gaps(mesh, geo, idx, target_gap, "punch"))
         gaps.extend(block_gaps)
         gap_msgs.extend(block_msgs)
     for cyl in () if geo.blocks else geo.jigs:
@@ -778,6 +818,10 @@ def check_mesh(mesh: MeshResult, geo: Geometry, spec: MeshSpec) -> tuple[CheckRe
     worst_gap = max(gaps) if gaps else math.inf
     out.append(_res("mid_span_gap", worst_gap <= gap_tol, worst_gap,
                     f"|gap - {target_gap}| <= {gap_tol}", ";".join(gap_msgs)))
+    if geo.blocks and geo.blocks[0].balls is not None:      # 볼 배열: 받침이 볼(또는 기판 밑면)에 틈·관통 없이 닿는가
+        s_gaps, s_msgs = _face_arc_gaps(mesh, geo, idx, 0.0, "support")
+        worst_s = max(s_gaps, default=math.inf)
+        out.append(_res("support_gap", worst_s <= gap_tol, worst_s, f"|gap| <= {gap_tol}", ";".join(s_msgs)))
 
     # 초기 관통
     pen_msgs = []
@@ -805,6 +849,8 @@ def check_mesh(mesh: MeshResult, geo: Geometry, spec: MeshSpec) -> tuple[CheckRe
             for name, pts in jig_pts.items():
                 inside = ((pts[:, 2] > z0 + pen_tol) & (pts[:, 2] < z1 - pen_tol)
                           & (pts[:, 0] > x0) & (pts[:, 0] < x1) & (pts[:, 1] >= y0) & (pts[:, 1] <= y1))
+                if bg.balls is not None:                       # 볼 사이 빈 곳에는 지그가 들어갈 수 있다
+                    inside &= bg.balls.inside(pts[:, :2], pen_tol)
                 if inside.any():
                     pen_msgs.append(f"{name}: 블록 {bg.name} 내부 지그 절점 {int(inside.sum())}개")
     elif len(sp):
@@ -833,7 +879,7 @@ def check_mesh(mesh: MeshResult, geo: Geometry, spec: MeshSpec) -> tuple[CheckRe
         out.append(_check_tied(mesh, geo, idx, sets))
         out.append(_check_inplane(mesh, geo, spec, idx, hint=molded_close_edges(
             [(b.name, b.index, b.mold, _solid(b)) for b in geo.blocks], (spec.target_size_x_mm, spec.target_size_y_mm),
-            math.inf, ("x", "y")) or _INPLANE_HINT))
+            math.inf, ("x", "y")) or _INPLANE_HINT, skip=ball_parts(geo.blocks)))
     return tuple(out)
 
 
@@ -871,6 +917,32 @@ def _block_arc_gaps(mesh: MeshResult, geo: Geometry, idx: dict[int, int], jig_pt
     return gaps, msgs
 
 
+def _face_arc_gaps(mesh: MeshResult, geo: Geometry, idx: dict[int, int], target_gap: float, role: str
+                   ) -> tuple[list[float], list[str]]:
+    """볼 배열 모델에서 지그(`role` = punch·support)마다 원호와 마주 보는 면의 가장 작은 연직 간격. 볼 면은 절점보다 넓으므로
+    면의 x 범위까지 거리로 잰다."""
+    gaps: list[float] = []
+    msgs: list[str] = []
+    side = 1.0 if role == "punch" else -1.0            # 압자는 윗면(+z), 받침은 밑면(−z)을 본다
+    found = next((s for s in mesh.segment_sets if s.name == ("specimen_top" if role == "punch" else "specimen_bottom")), None)
+    faces = np.zeros((0, 4, 3)) if found is None or not len(found.segments) else \
+        mesh.nodes[_index_elements(mesh.nodes, found.segments, mesh.node_ids)]
+    for cyl in (c for c in geo.jigs if c.role == role):
+        on = (faces[:, :, 1].max(axis=1) >= cyl.y_min) & (faces[:, :, 1].min(axis=1) <= cyl.y_max)
+        lo, hi = faces[on, :, 0].min(axis=1), faces[on, :, 0].max(axis=1)
+        d = np.maximum(np.maximum(lo - cyl.center_x, cyl.center_x - hi), 0.0)
+        near = d < cyl.radius
+        if not near.any():
+            gaps.append(math.inf)
+            msgs.append(f"{cyl.name}: 닿을 면 없음")
+            continue
+        face = (side * faces[on][near][:, :, 2]).max(axis=1)
+        g = float((side * cyl.center_z - np.sqrt(cyl.radius**2 - d[near] ** 2) - face).min())
+        gaps.append(abs(g - target_gap))
+        msgs.append(f"{cyl.name}: gap={g:.6g}")
+    return gaps, msgs
+
+
 def _block_bonded_mismatch(mesh: MeshResult, geo: Geometry, idx: dict[int, int]) -> list[str]:
     bad: list[str] = _molded_mismatch(mesh, geo.blocks, idx)
     molds = {bg.mold for bg in geo.blocks}
@@ -898,6 +970,10 @@ def _molded_mismatch(mesh: MeshResult, blocks: Sequence[BlockGeom], idx: dict[in
     return out
 
 
+def ball_parts(blocks: Sequence[BlockGeom]) -> tuple[int, ...]:
+    return tuple(p for b in blocks if b.balls is not None for p in b.part_ids)
+
+
 def _block_node_ids(mesh: MeshResult, bg: BlockGeom) -> set[int]:
     mask = np.isin(mesh.element_part_ids, list(bg.part_ids))
     return set(np.unique(mesh.elements[mask]).tolist())
@@ -916,7 +992,7 @@ def _check_tied(mesh: MeshResult, geo: Geometry | None, idx: dict[int, int], set
     for c in blocks[1:]:
         if c.mold >= 0:                 # 몰딩 안 블록은 몰딩과 한 덩어리로 묶인다
             continue
-        par = blocks[c.on_block]
+        par = blocks[c.on_block] if blocks[c.on_block].balls is None else c      # 볼 절점은 위 블록 면 안에 들어야 묶인다
         slave, master = sets.get(f"tied_{c.name}_slave"), sets.get(f"tied_{c.name}_master")
         if slave is None or master is None or not len(slave.segments) or not len(master.segments):
             msgs.append(f"{c.name}: TIED 세트 없음")
@@ -962,13 +1038,14 @@ _INPLANE_HINT = "블록 엣지와 지그 선이 가까워 얇은 요소 — dx �
 
 
 def _check_inplane(mesh: MeshResult, geo: Geometry | None, spec: MeshSpec | None, idx: dict[int, int], *,
-                   targets: tuple[float, float] | None = None, hint: str = _INPLANE_HINT) -> CheckResult:
+                   targets: tuple[float, float] | None = None, hint: str = _INPLANE_HINT,
+                   skip: Sequence[int] = ()) -> CheckResult:
     """시편 요소의 x·y 폭 최솟값 ≥ 0.1 × target(블록 엣지·지그 선이 가까워 생기는 얇은 요소).
-    targets·hint를 주면 spec의 target·지그 문구 대신 쓴다(CHIT: x = a, y = b)."""
+    targets·hint를 주면 spec의 target·지그 문구 대신 쓴다(CHIT: x = a, y = b). skip = 보지 않는 파트(볼: 요소 크기가 볼 크기다)."""
     if targets is None:
         targets = (spec.target_size_x_mm, spec.target_size_y_mm)  # type: ignore[union-attr]
     tx, ty = targets
-    layer_pids = [p.part_id for p in mesh.parts if p.role == "layer"]
+    layer_pids = [p.part_id for p in mesh.parts if p.role == "layer" and p.part_id not in skip]
     mask = np.isin(mesh.element_part_ids, layer_pids)
     if not mask.any() or np.count_nonzero(~np.isin(mesh.elements[mask], mesh.node_ids)):
         return _res("min_inplane_size", False, None, f">= {MIN_INPLANE_FRACTION} × target", "시편 요소 없음")

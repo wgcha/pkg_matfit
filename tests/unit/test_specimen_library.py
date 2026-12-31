@@ -13,6 +13,7 @@ from ap_pkg_matfit.application.project_service import check_package
 from ap_pkg_matfit.application.recipe_library_store import RecipeLibraryStore
 from ap_pkg_matfit.application.specimen_library import SPECIMEN_SPACE, check_specimen_id
 from ap_pkg_matfit.application.specimen_library_builtin import builtin_specimens
+from ap_pkg_matfit.domain.ball_array import BallArray, BallMask
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import Block, Layer, PackageSpec
 from ap_pkg_matfit.domain.hashing import sha256_bytes
@@ -20,6 +21,7 @@ from ap_pkg_matfit.domain.specimen_library import (
     KIND_KO, SIDE_KINDS, LibrarySpecimen, SpecimenMaterial, back_names, changed_values, material_names, material_values,
     rename_materials, shape_values, size_text, specimen_kind)
 from ap_pkg_matfit.infrastructure.files.project_files import LocalProjectFiles
+from ap_pkg_matfit.ui.specimen_library_model import value_labels
 from tests.fixtures.make_project import FakeClock
 
 BLOCKS = PackageSpec("p", 14.0, 14.0, (Layer("sub", 0.2, "sub"), Layer("mold", 0.5, "emc", block=1)),
@@ -87,6 +89,22 @@ def test_block_shape_values_count_from_one():
     v = shape_values(BLOCKS)
     assert (v["blocks.2.on_block"], v["layers.2.block"], v["blocks.1.length_mm"]) == (1, 2, 14.0)
     assert "pkg.length_mm" not in v                                      # 외곽은 첫 블록과 같다
+
+
+def test_ball_array_values_are_compared_and_named():
+    """볼 간격이나 마스킹만 바꿔도 라이브러리는 달라진 시편으로 본다."""
+    layers = (Layer("ball", 0.2, "solder"), Layer("sub", 0.3, "sub"))
+    a = PackageSpec("p", 10.0, 8.0, layers, balls=BallArray(0.3, 0.6))
+    b = replace(a, balls=BallArray(0.3, 0.5, (BallMask(4.0, 3.0, 1.0),)))
+    plain = replace(a, balls=None)
+    assert not [k for k in shape_values(plain) if k.startswith(("balls", "masks"))]
+    keys = {c.path: (c.old, c.new) for c in changed_values(shape_values(a), shape_values(b))}
+    assert keys["balls.pitch_mm"] == (0.6, 0.5) and set(keys) == {"balls.pitch_mm"} | {
+        f"masks.1.{n}" for n in ("length_mm", "width_mm", "offset_x_mm", "offset_y_mm")}
+    labels = value_labels(())
+    assert set(keys) - {"balls.pitch_mm"} == {f"masks.1.{k.split('.')[2]}" for k in labels if k.startswith("masks.")}
+    assert labels["balls.pitch_mm"].label == "볼 간격 [mm]"
+    assert size_text(a).endswith("2층 · 볼 배열") and size_text(plain).endswith("2층")
 
 
 def test_material_values_are_flat():

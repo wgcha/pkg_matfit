@@ -5,8 +5,10 @@ import dataclasses
 import math
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Iterable, Literal
+from typing import TYPE_CHECKING, Iterable, Literal, Sequence
 
+from .ball_array import BallArray, BallPlan, array_errors, ball_plan, roller_sag, uncovered
+from .ball_layer import BALL_LAYER
 from .compression_spec import CompressionAssembly, CompressionSpecimen, cleaned, footprint, specimen_errors
 from .curves import FlexureGeometry
 from .errors import ErrorCode, Issue, MatfitError
@@ -36,8 +38,10 @@ MAX_BLOCKS: int = 5
 MAX_TOTAL_LAYERS: int = 50
 _BLOCK_NAME_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 _BLOCK_TOL = 1e-9
+_SUPPORT_TILT_MM = 0.01      # 두 받침이 닿는 높이가 이보다 다르면 경고(실제 시험에서는 PKG가 기운다)
 _PUNCH_Z_TOL = 1e-6          # 4점 두 가압 원통 중심 z 차이 한도(mm)
 BLOCK_BEND_TESTS_MSG = "블록 PKG는 3점·4점굽힘과 CHIT 충격에서만 지원한다"     # 간이 충격 등 그 밖 시험 거절
+BALL_BEND_TESTS_MSG = "볼 배열 PKG는 3점·4점굽힘과 소형충격에서만 쓸 수 있습니다"
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +73,7 @@ class PackageSpec:
     """`kind="layered"`: 층 적층(기존). `kind="imported"`: 가져온 .k 조립(단계 9) — `layers`는 연결 재료 키마다
     1개인 '재료 슬롯'(두께 합 = 패키지 높이), length/width = 배치 회전 뒤 장착면 투영 bbox(파생값).
     `blocks`(단계 16)가 있으면 다단 블록 PKG: `blocks[0]` = PKG 외곽(length/width), `layers`는 블록 순서로 평탄화.
+    `balls`가 있으면 맨 아래 층(layers[0])을 솔더 볼 하나하나로 만든다(계약 ball-array). 형상·메쉬는 `split_balls`로 본다.
     `kind="tape"`: 테이프 시편 — `tape`(DCB·ENF, 단계 27)나 `frame`(듀폰 프레임, 단계 28) 가운데 하나가 원본이고
     length/width·`layers`(판·테이프·판 또는 창판·테이프)는 거기서 늘 다시 만드는 파생값이다. 만들 때는 `tape_package`나
     `frame_package`만 쓴다.
@@ -84,6 +89,7 @@ class PackageSpec:
     tape: TapeCoupon | None = field(default=None, metadata={OMIT_DEFAULT: True})
     frame: TapeFrame | None = field(default=None, metadata={OMIT_DEFAULT: True})
     compression: CompressionSpecimen | None = field(default=None, metadata={OMIT_DEFAULT: True})
+    balls: BallArray | None = field(default=None, metadata={OMIT_DEFAULT: True})
 
     def __post_init__(self) -> None:
         if is_compression(self) and self.compression is not None:
@@ -209,6 +215,36 @@ def mixed_package_text(pkgs: Iterable[PackageSpec]) -> str:
     return MIXED_SPECIMEN_MSG if len({is_compression(p) for p in pkgs if not is_tape(p)}) > 1 else ""
 
 
+def split_balls(pkg: PackageSpec) -> PackageSpec:
+    """형상·메쉬에서 보는 PKG: 볼 배열이면 볼층만 블록 1(블록 0번)로 떼고, 그 위 층을 같은 크기의 블록으로 올린다. 볼과 그 위 층은
+    절점을 공유하지 않고 블록끼리처럼 TIED로 묶인다. 층 순서(= 파트 ID)는 그대로다. 볼 배열이 아니거나 이미 볼층만의 블록이면 그대로."""
+    if pkg.balls is None or not is_layered(pkg) or not pkg.layers:
+        return pkg
+    blocks = pkg.blocks or (Block("pkg", float(pkg.length_mm), float(pkg.width_mm)),)
+    if sum(la.block == 0 for la in pkg.layers) < 2:
+        return pkg if pkg.blocks else dataclasses.replace(pkg, blocks=blocks)
+    taken, name = {b.name for b in blocks}, "balls"
+    while name in taken:
+        name += "_"
+    base = dataclasses.replace(blocks[0], on_block=0)
+    upper = tuple(dataclasses.replace(b, on_block=b.on_block + 1) for b in blocks[1:])
+    layers = tuple(la if i == 0 else dataclasses.replace(la, block=la.block + 1) for i, la in enumerate(pkg.layers))
+    return dataclasses.replace(pkg, layers=layers, blocks=(
+        Block(name, float(pkg.length_mm), float(pkg.width_mm)), base, *upper))
+
+
+def split_shift(pkg: PackageSpec) -> int:
+    """`split_balls`가 블록 번호를 민 만큼(0 또는 1). 저장된 PKG의 칸을 가리키는 알림 경로를 되돌릴 때 쓴다."""
+    return len(split_balls(pkg).blocks) - len(pkg.blocks)
+
+
+def package_balls(pkg: PackageSpec) -> BallPlan | None:
+    """볼 배열의 놓인 모양(PKG 밑면 가운데 기준). 볼 배열이 아니면 None."""
+    if pkg.balls is None:
+        return None
+    return ball_plan(pkg.balls, float(pkg.layers[0].thickness_mm), float(pkg.length_mm), float(pkg.width_mm))
+
+
 def package_height(pkg: PackageSpec) -> float:
     if is_imported(pkg) and pkg.imported is not None:
         return float(pkg.imported.height_mm)
@@ -323,6 +359,7 @@ class BlockGeom:
     layer_z: tuple[float, ...]               # 층 경계 절대 z (len = 층 수 + 1)
     part_ids: tuple[int, ...] = ()           # layers와 같은 순서의 층 파트 ID(= 평탄 층 순서 1..N)
     mold: int = field(default=-1, metadata={OMIT_DEFAULT: True})    # 이 블록을 감싸는 몰딩 블록 인덱스(없으면 -1)
+    balls: BallPlan | None = field(default=None, metadata={OMIT_DEFAULT: True})   # 볼 배열 블록(블록 0번만): (u, v) = (x, y)
 
 
 @dataclass(frozen=True, slots=True)
@@ -411,7 +448,43 @@ def validate_package(pkg: PackageSpec) -> tuple[Issue, ...]:
         for i, la in enumerate(pkg.layers):
             if getattr(la, "block", 0) != 0:
                 bad(f"package.layers[{i}].block", f"블록이 없는 PKG의 층 block은 0이어야 한다: {la.block!r}")
+    if pkg.balls is not None:
+        _validate_balls(pkg, bad, ok=not issues)
     return tuple(issues)
+
+
+def _validate_balls(pkg: PackageSpec, bad, ok: bool) -> None:  # noqa: ANN001
+    """볼 배열 규칙(계약 ball-array §2). 경로 `package.balls.<칸>`. `ok` = 층·블록에 다른 오류가 없음(배치까지 본다)."""
+    if not is_layered(pkg):
+        bad("package.balls", "볼 배열은 층을 쌓은 PKG에서만 씁니다")
+        return
+    if not pkg.layers:
+        return
+    first = pkg.layers[0]
+    if first.material_model == BALL_LAYER:
+        bad("package.layers[0].material_model", f"층 {first.name}: 볼 배열은 볼을 하나씩 만들므로 솔더 본래 재료를 씁니다. 재료 모델 "
+                                                "'볼층 등가(방향별)'와 함께 쓰면 두 번 약해집니다")
+    array_errors(pkg.balls, float(first.thickness_mm) if _pos(first.thickness_mm) else 0.0, pkg.length_mm, pkg.width_mm,
+                 lambda name, msg: bad(f"package.balls.{name}" if name else "package.balls", msg))
+    same = [i for i, la in enumerate(pkg.layers) if i > 0 and la.block == first.block]
+    if same and not pkg.layers[same[0]].bonded_to_below:
+        bad(f"package.layers[{same[0]}].bonded_to_below", f"볼 배열 위 층 {pkg.layers[same[0]].name}은 볼에 붙어 있어야 합니다")
+    if not ok:
+        return
+    if not same and len(pkg.blocks) < 2:
+        bad("package.balls", "볼 위에 붙을 층이 없습니다. 볼층 위에 기판 층을 더하세요")
+        return
+    if same:
+        return
+    view, centers = split_balls(pkg), block_centers(pkg)
+    rects = [(cx - b.length_mm / 2, cx + b.length_mm / 2, cy - b.width_mm / 2, cy + b.width_mm / 2)
+             for b, (cx, cy) in zip(view.blocks, centers) if b.on_block == 0]
+    try:
+        loose = uncovered(package_balls(pkg), rects)  # type: ignore[arg-type]
+    except (ValueError, ZeroDivisionError, OverflowError):      # 볼 치수 오류는 위에서 알렸다
+        return
+    if loose:
+        bad("package.balls.masks", f"볼 {loose:,}개가 위 블록 밑면을 벗어나 붙을 곳이 없습니다. 그 자리를 마스킹하세요")
 
 
 def _validate_tape(pkg: PackageSpec) -> tuple[Issue, ...]:
@@ -714,7 +787,7 @@ def _validate(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
         ls = jig.load_span_mm
         if not _pos(ls) or not ls < jig.support_span_mm:
             bad("jig.load_span_mm", "4점 하중 스팬은 0보다 크고 지지 스팬보다 작아야 한다")
-    if getattr(pkg, "blocks", ()) and not issues:
+    if (pkg.blocks or pkg.balls) and not issues:
         issues.extend(i for i in _block_layout(pkg, setup)[1] if i.severity == "error")
     return issues
 
@@ -730,7 +803,7 @@ def validate_setup(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
 def setup_warnings(pkg: PackageSpec, setup: TestSetup) -> list[Issue]:
     """검사 실패가 아닌 형상 경고(severity="warning"). 블록 PKG 전면에서 가압선 열린 구간 (x − R, x + R) 안에
     블록 엣지가 있으면 경고한다(엣지 = x ± R은 경고 없음). 블록이 없거나 형상 오류가 있으면 빈 목록."""
-    if not is_layered(pkg) or not getattr(pkg, "blocks", ()) or _validate(pkg, setup):
+    if not is_layered(pkg) or not (pkg.blocks or pkg.balls) or _validate(pkg, setup):
         return []
     return [i for i in _block_layout(pkg, setup)[1] if i.severity == "warning"]
 
@@ -745,15 +818,29 @@ def _orient_layers(layers: tuple[Layer, ...], orientation: str) -> tuple[Layer, 
                  for la, f in zip(reversed(layers), new_flags))
 
 
+def _body(blocks: Sequence[BlockGeom]) -> BlockGeom:
+    """PKG 외곽을 덮는 바닥 블록. 볼 배열이면 볼 위에 놓인 블록 가운데 가장 넓은 것이다."""
+    if blocks[0].balls is None:
+        return blocks[0]
+    return max((b for b in blocks if b.on_block == 0), key=lambda b: (b.x1 - b.x0) * (b.y1 - b.y0))
+
+
 def _block_layout(pkg: PackageSpec, setup: TestSetup
                   ) -> tuple[tuple[BlockGeom, ...], list[Issue], tuple[RigidCylinder, ...], float]:
     """블록 PKG의 굽힘 좌표 배치(계약 stage16 §3): (블록들, 오류·경고, 지그, 총 높이 H).
-    PKG·지그 치수 검사를 통과한 입력에서만 부른다."""
+    PKG·지그 치수 검사를 통과한 입력에서만 부른다. 볼 배열은 `split_balls`로 나눈 블록으로 돌려준다(알림 경로는 저장된 PKG 기준)."""
     issues: list[Issue] = []
     jig = setup.jig
+    shift, has_blocks = split_shift(pkg), bool(pkg.blocks)
+    pkg = split_balls(pkg)
+    ball0 = package_balls(pkg)
+
+    def where(k: int) -> str:
+        return f"package.blocks[{k - shift}]" if has_blocks and k >= shift else "package.balls"
+
     if jig.kind not in ("three_point", "four_point"):
-        issues.append(Issue(ErrorCode.INVALID_INPUT, "package.blocks",
-                            f"{BLOCK_BEND_TESTS_MSG}: {setup.test_id}"))
+        issues.append(Issue(ErrorCode.INVALID_INPUT, "package.blocks" if has_blocks else "package.balls",
+                            f"{BLOCK_BEND_TESTS_MSG if has_blocks else BALL_BEND_TESTS_MSG}: {setup.test_id}"))
     along_length = setup.bend_line == "along_length"
     rear = setup.orientation == "rear"
     length = float(pkg.width_mm if along_length else pkg.length_mm)
@@ -783,7 +870,10 @@ def _block_layout(pkg: PackageSpec, setup: TestSetup
             z = [total - v for v in reversed(z)]
             layers = _orient_layers(layers, "rear")
             pids = tuple(reversed(pids))
-        blocks.append(BlockGeom(b.name, k, int(b.on_block), x0, x1, y0, y1, layers, tuple(z), pids, inside[k]))
+        balls = None
+        if k == 0 and ball0 is not None:                      # PKG (x, y) → 시험 (x, y): 위 블록 식과 같은 회전·뒤집기
+            balls = ball0.moved(along_length, 1.0, -1.0 if rear else 1.0, 0.0, width / 2.0)
+        blocks.append(BlockGeom(b.name, k, int(b.on_block), x0, x1, y0, y1, layers, tuple(z), pids, inside[k], balls))
 
     off = float(setup.span_offset_mm)
     jl = jig.jig_length_mm if jig.jig_length_mm > 0 else width + 2.0
@@ -802,6 +892,11 @@ def _block_layout(pkg: PackageSpec, setup: TestSetup
         후면은 바닥 블록(맨 위, 전 길이)이 최댓값을 정한다."""
         best = -math.inf
         for bg in blocks:
+            if bg.balls is not None:            # 후면에서 볼을 누른다: 볼 사이로 들어가는 만큼 낮다
+                sag = roller_sag(bg.balls, x, rp, jy0, jy1)
+                if rear and sag is not None:
+                    best = max(best, bg.layer_z[-1] + gap + rp - sag)
+                continue
             if bg.x0 <= x + rp + tol and bg.x1 >= x - rp - tol:
                 d = max(0.0, bg.x0 - x, x - bg.x1)
                 top = bg.layer_z[-1]
@@ -810,26 +905,38 @@ def _block_layout(pkg: PackageSpec, setup: TestSetup
 
     # 지지: 윗점 = 블록 1 밑면(전면 0, 후면 = 위 블록들 사이 높이). 후면은 위 블록이 지지선에 걸리면 안 된다.
     # 후면에서 몰딩(오버몰드)이 두 지지선을 모두 덮으면 몰딩 면이 받침에 닿는다(계약 stage34 §3)
-    base = blocks[0]
+    base = _body(blocks)
     if rear:
         base = min((bg for bg in blocks if pkg.blocks[bg.index].overmold and bg.x0 <= off - half - rs + tol
-                    and bg.x1 >= off + half + rs - tol), key=lambda bg: bg.layer_z[0], default=blocks[0])
+                    and bg.x1 >= off + half + rs - tol), key=lambda bg: bg.layer_z[0], default=base)
     zs = base.layer_z[0] - rs
+    lifts = [0.0, 0.0]
+    if ball0 is not None and not rear:         # 받침은 볼 바닥(z = 0)에, 볼이 없으면 기판 밑면에 닿는다
+        plan, floor = blocks[0].balls, blocks[0].layer_z[-1]
+        assert plan is not None
+        zs = -rs
+        for k, xs in enumerate((off - half, off + half)):
+            sag = roller_sag(plan, xs, rs, jy0, jy1)
+            lifts[k] = floor if sag is None else min(sag, floor)
+        if abs(lifts[0] - lifts[1]) > _SUPPORT_TILT_MM:
+            issues.append(Issue(ErrorCode.INVALID_INPUT, "package.balls.masks", (
+                f"두 받침이 닿는 높이가 {abs(lifts[0] - lifts[1]):.3g} mm 다릅니다(한쪽만 볼에 닿음). 해석은 PKG를 기울이지 않고 받침 "
+                "높이를 맞춥니다. 마스킹이나 스팬 이동을 확인하세요"), "warning"))
     for xs in (off - half, off + half) if rear else ():
         for bg in blocks[1:]:
-            if bg.mold >= 0 or bg.index == base.index or (base.index > 0 and bg.layer_z[0] >= base.layer_z[0] - tol):
+            if bg.mold >= 0 or bg.index == base.index or (base.index > _body(blocks).index and bg.layer_z[0] >= base.layer_z[0] - tol):
                 continue                                # 몰딩 안이거나, 받침에 닿은 몰딩 면보다 튀어나오지 않는다
             if bg.x0 <= xs + rs + tol and bg.x1 >= xs - rs - tol:
-                issues.append(Issue(ErrorCode.INVALID_INPUT, f"package.blocks[{bg.index}]",
+                issues.append(Issue(ErrorCode.INVALID_INPUT, where(bg.index),
                                     f"블록 {bg.name}이 지지선 x={xs:g}에 걸린다 — dx 또는 스팬 조정"))
     sm, pm = setup.support_material, setup.punch_material
-    jigs = [RigidCylinder("support_left", "support", off - half, zs, rs, jy0, jy1, sm),
-            RigidCylinder("support_right", "support", off + half, zs, rs, jy0, jy1, sm)]
+    jigs = [RigidCylinder("support_left", "support", off - half, zs + lifts[0], rs, jy0, jy1, sm),
+            RigidCylinder("support_right", "support", off + half, zs + lifts[1], rs, jy0, jy1, sm)]
     if jig.kind == "four_point":
         lh = float(jig.load_span_mm) / 2.0  # type: ignore[arg-type]
         zl, zr_ = punch_z(off - lh), punch_z(off + lh)
         if abs(zl - zr_) > _PUNCH_Z_TOL:
-            issues.append(Issue(ErrorCode.INVALID_INPUT, "package.blocks",
+            issues.append(Issue(ErrorCode.INVALID_INPUT, "package.blocks" if has_blocks else "package.balls",
                                 f"4점 가압선 아래 높이가 다르다(x={off - lh:g}: {_mm(zl - gap - rp)} mm, "
                                 f"x={off + lh:g}: {_mm(zr_ - gap - rp)} mm, 차이 {abs(zl - zr_):.2g} mm) — 블록 배치 또는 하중 스팬 조정"))
         jigs += [RigidCylinder("punch_left", "punch", off - lh, zl, rp, jy0, jy1),
@@ -841,11 +948,11 @@ def _block_layout(pkg: PackageSpec, setup: TestSetup
             if cyl.role != "punch":
                 continue
             for bg in blocks:
-                if bg.mold >= 0:                    # 몰딩 안 블록의 엣지에는 지그가 닿지 않는다
+                if bg.mold >= 0 or bg.balls is not None:    # 몰딩 안 블록의 엣지와 볼에는 압자가 닿지 않는다
                     continue
                 edges = [e for e in (bg.x0, bg.x1) if cyl.center_x - rp + tol < e < cyl.center_x + rp - tol]
                 if edges:
-                    issues.append(Issue(ErrorCode.INVALID_INPUT, f"package.blocks[{bg.index}]",
+                    issues.append(Issue(ErrorCode.INVALID_INPUT, where(bg.index),
                                         f"가압선이 블록 모서리에 걸린다: {cyl.name} x={cyl.center_x:g} ± R {rp:g} mm "
                                         f"안에 블록 {bg.name} 엣지 x={edges[0]:g}", "warning"))
     return tuple(blocks), issues, tuple(jigs), total
@@ -887,7 +994,7 @@ def build_geometry(pkg: PackageSpec, setup: TestSetup) -> Geometry:
     issues = _validate(pkg, setup)
     if issues:
         raise MatfitError(ErrorCode.INVALID_INPUT, "형상 입력이 올바르지 않다", issues=tuple(issues))
-    if getattr(pkg, "blocks", ()):
+    if pkg.blocks or pkg.balls:
         return _build_block_geometry(pkg, setup)
     jig = setup.jig
     layers = _orient_layers(tuple(pkg.layers), setup.orientation)

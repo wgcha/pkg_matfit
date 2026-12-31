@@ -119,6 +119,7 @@ def _same_geometry(a: Any, b: Any) -> bool:
             and all(la.name == lb.name and la.material == lb.material and close(la.thickness_mm, lb.thickness_mm)
                     and getattr(la, "block", 0) == getattr(lb, "block", 0)
                     for la, lb in zip(a.layers, b.layers))
+            and getattr(a, "balls", None) == getattr(b, "balls", None)
             and len(ab) == len(bb)
             and all(x.name == y.name and x.on_block == y.on_block and x.overmold == y.overmold
                     and close(x.length_mm, y.length_mm)

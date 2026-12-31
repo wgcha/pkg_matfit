@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import rig_blocks
+from .ball_array import BallPlan, ball_mesh
 from .chit_geometry import apex_terms, contact_block, tip_rise
 from .chit_spec import BoxPart, ChitAssembly, ChitBlock, ChitMeshSpec, ChitSpec, IdPlan, TipPart
 from .errors import ErrorCode, Issue, MatfitError
@@ -81,13 +82,13 @@ def id_counts(asm: ChitAssembly, n_nodes: int, n_elements: int,
               n_unbonded: int = 0) -> dict[str, int]:
     """생성 모델이 쓰는 ID 개수(범위 예약). part = 상자 + 팁, mid = 100 + 비층 파트 수,
     set = 100 + 파트 수(Q4 part list), contact = 4 + 비접합 층 경계 수 + 홈 + 블록 TIED(블록 1과 몰딩 안 블록을 뺀 블록 수),
-    secid = 1."""
+    secid = 1(볼 배열이면 볼 단면까지 2)."""
     n_parts = len(asm.boxes) + 1
     n_nonlayer = sum(1 for b in asm.boxes if b.role != "layer") + 1
     g = 1 if has_groove(asm) else 0      # 홈: 층 part list 1개 + 패키지↔받침판 접촉 1개
     layer_set = bool(g) or asm.direct    # 직접 부착: 층 part list 1개(패키지↔충격면 접촉은 고정 번호 k0·k2를 쓴다)
     return {"node": n_nodes, "element": n_elements, "part": n_parts,
-            "mid": MID_FIXTURE_OFFSET + n_nonlayer, "secid": 1,
+            "mid": MID_FIXTURE_OFFSET + n_nonlayer, "secid": 2 if _balls(asm) else 1,
             "set": SET_PART_LIST_OFFSET + max(n_parts, GROOVE_PSET + 1 if layer_set else 0),
             "contact": N_FIXED_CONTACTS + n_unbonded + g + sum(b.mold < 0 for b in asm.blocks[1:])}
 
@@ -155,6 +156,11 @@ def _package_block(boxes: Sequence[BoxPart], layer_n: Sequence[float], bonded: S
     return pts, elems
 
 
+def _balls(asm: ChitAssembly) -> BallPlan | None:
+    """볼 배열이면 볼이 놓인 모양((u, v) = (a, b)). 볼층은 늘 블록 0번, 첫 층이다."""
+    return asm.blocks[0].balls if asm.blocks else None
+
+
 def _layer_groups(asm: ChitAssembly) -> list[range]:
     """블록별 평탄 층 인덱스 범위(블록 순서). 블록이 없으면 빈 목록."""
     return [range(b.first_layer, b.first_layer + len(b.layer_n) - 1) for b in asm.blocks]
@@ -200,7 +206,11 @@ def _block_package(asm: ChitAssembly, layer_boxes: Sequence[BoxPart], bonded: Se
         if b.mold >= 0:                 # 몰딩 차례에 함께 만든다
             continue
         inner = [c for c in asm.blocks if c.mold == b.index]
-        if inner:
+        if b.balls is not None:         # 볼마다 요소 하나(계약 ball-array §3)
+            bm = ball_mesh(b.balls, b.layer_n[0], b.layer_n[-1])
+            pts = bm.points[:, [2, 0, 1]]
+            elems[rng[0]] = bm.elements + off
+        elif inner:
             mm = molded_mesh(*axes, _solid(b, rng), [_solid(c, groups[c.index]) for c in inner],
                              spec.pkg_max_size_n_mm, spec.min_elements_per_layer)
             pts = mm.points[:, [2, 0, 1]]                     # (a, b, n) → 정준 (n, a, b)
@@ -234,7 +244,7 @@ def _bodies(asm: ChitAssembly) -> list[int]:
 def _block_geoms(asm: ChitAssembly, part_base: int) -> list[BlockGeom]:
     """CHIT 블록 → PR A 검사용 BlockGeom(x = a, y = b, z = n, layer_z = PCB 쪽부터). part_ids = 메쉬 파트 ID."""
     return [BlockGeom(b.name, b.index, b.on_block, b.a0, b.a1, b.b0, b.b1, (), tuple(b.layer_n),
-                      tuple(part_base + i for i in rng), b.mold) for b, rng in zip(asm.blocks, _layer_groups(asm))]
+                      tuple(part_base + i for i in rng), b.mold, b.balls) for b, rng in zip(asm.blocks, _layer_groups(asm))]
 
 
 def _block_tied_sets(asm: ChitAssembly, canon: np.ndarray, eidx: np.ndarray, pidx: np.ndarray,
@@ -264,6 +274,8 @@ def _block_tied_sets(asm: ChitAssembly, canon: np.ndarray, eidx: np.ndarray, pid
         sf = sf[np.all(np.abs(canon[sf, 0] - n_if) <= _PLANE_TOL, axis=1)]
         mf = mf[np.all(np.abs(canon[mf, 0] - n_if) <= _PLANE_TOL, axis=1)]
         mf = mf[_face_overlaps(canon[:, 1:], mf, geoms[c.index])]
+        if par.balls is not None:       # 볼 절점(slave)을 위 블록 면(master)에 묶는다: 볼이 위 블록 요소보다 작을 수 있다
+            sf, mf = mf, sf
         out.append((c.name, sf, mf))
     return out
 
@@ -297,8 +309,12 @@ def element_estimate(asm: ChitAssembly, spec: ChitMeshSpec) -> dict[str, float]:
         return max(float(least), float(math.ceil(n - 1e-9))) if n < 1e12 else n
 
     out = {"fixture_size_mm": 0.0, "pcb_size_mm": 0.0, "pkg_size_mm": 0.0}
+    first = next((b.name for b in asm.boxes if b.role == "layer"), "")       # 볼 배열이면 볼층
     for b in asm.boxes:
         n, a, w = (hi - lo for lo, hi in zip(b.lo, b.hi))
+        if b.role == "layer" and (plan := _balls(asm)) is not None and b.name == first:
+            out["pkg_size_mm"] += plan.count
+            continue
         if b.role == "layer":
             key, size, layers = "pkg_size_mm", spec.pkg_size_mm, cells(n, spec.pkg_max_size_n_mm,
                                                                        spec.min_elements_per_layer)
@@ -869,7 +885,8 @@ def _checks(c: _Ctx) -> tuple[CheckResult, ...]:
         sets = {s.name: s for s in abn.segment_sets}
         out.append(_check_tied(abn, None, idx, sets, blocks=_block_geoms(asm, c.plan.part + l0), rear=False))
         out.append(_check_inplane(abn, None, None, idx, targets=(spec.pkg_size_mm, spec.pkg_size_mm),
-                                  hint=_close_edges(asm, spec, math.inf) or CHIT_INPLANE_HINT))
+                                  hint=_close_edges(asm, spec, math.inf) or CHIT_INPLANE_HINT,
+                                  skip=() if _balls(asm) is None else (c.plan.part + l0,)))
     return tuple(out)
 
 

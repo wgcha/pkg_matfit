@@ -25,7 +25,7 @@ from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.friction import friction_fields
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes, to_jsonable
 from ap_pkg_matfit.domain.materials import PARAM_UNITS, static_field_hash
-from ap_pkg_matfit.domain.mesh import MeshResult
+from ap_pkg_matfit.domain.mesh import MeshResult, ball_parts, touches_balls
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.tape_case import GPU_MSG, laws_of, load_of, require_valid
 from ap_pkg_matfit.domain.tape_plan import carried_mass
@@ -45,6 +45,8 @@ STEEL = (7.85e-9, 2.1e5, 0.3)      # RO t/mm^3, E MPa, PR
 HOURGLASS = (1, 6, 0.1)            # hgid, ihq, qm (우레탄 임팩터; 사내 확정 전 임시값)
 BEND_STYLE = "bend-2"              # 굽힘 LS-DYNA 덱의 판. 카드를 바꾸면 올린다(model.k 공유 키에 들어감)
 BEND_CONTACT = "*CONTACT_AUTOMATIC_ONE_WAY_SURFACE_TO_SURFACE"
+TWO_WAY_CONTACT = "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE"
+BALL_SECTION = 3                   # 볼 배열의 단면: 볼 하나가 요소 하나라 층을 1점 적분으로 풀어도 볼은 완전 적분으로 푼다
 FULL_ELFORM = -1                   # 완전 적분(S/R, 납작한 요소용). 2는 납작한 요소에서 굽힘이 뻣뻣하다
 _RUN_JOB_RE = re.compile(r"^(runs/[^/]+)/jobs/")
 
@@ -272,6 +274,9 @@ def _model_text(case: SimulationCase, request: OutputRequest, gpu: bool = False)
     for eid, pid, conn in zip(mesh.element_ids.tolist(), mesh.element_part_ids.tolist(), mesh.elements.tolist()):
         L.append(_row((int(eid), int(pid), *(int(n) for n in conn)), 8))
     L += ["*SECTION_SOLID", _hdr(("secid", "elform", "aet")), _row((1, FULL_ELFORM if full else 1, 0)), _row((2, 1, 0))]
+    balls = ball_parts(geo.blocks) if bend and not full else ()
+    if balls:
+        L.append(_row((BALL_SECTION, FULL_ELFORM, 0)))
     # 아워글래스 제어를 거는 파트: 우레탄 등 충격체, 굽힘의 층(1점 적분일 때)·탄성 지그
     layer_hg = HOURGLASS[0] if bend and not full else 0
     jig_hg = {j.name: HOURGLASS[0] for j in ejigs if bend}
@@ -282,7 +287,8 @@ def _model_text(case: SimulationCase, request: OutputRequest, gpu: bool = False)
     part_hdr = _hdr(("pid", "secid", "mid", "eosid", "hgid", "grav", "adpopt", "tmid"))
     L.append("*PART")
     for p in lay.layer_parts:
-        L += ["$# title", p.name, part_hdr, _row((p.part_id, 1, mids[p.material], 0, layer_hg, 0, 0, 0))]
+        sec, hg = (BALL_SECTION, 0) if p.part_id in balls else (1, layer_hg)
+        L += ["$# title", p.name, part_hdr, _row((p.part_id, sec, mids[p.material], 0, hg, 0, 0, 0))]
     for j in lay.jigs:
         hg = jig_hg.get(j.name, 0)
         L += ["$# title", j.name, part_hdr, _row((lay.jig_pid[j.name], 2, lay.jig_mid[j.name], 0, hg, 0, 0, 0))]
@@ -328,9 +334,10 @@ def _model_text(case: SimulationCase, request: OutputRequest, gpu: bool = False)
         L += [_row(tuple(int(n) for n in seg)) for seg in np.asarray(s.segments).tolist()]
     # 접촉: 지그마다 (순번 = rcforc 접촉 ID). fs fd dc = 지그↔시편 마찰(단계 18 D2, 기본 0)
     # one-way는 slave(지그) 절점이 master(시편)를 뚫는지만 본다. 거꾸로면 시편 절점 사이로 작은 롤러가 빠진다
+    # 볼에 닿는 지그는 양방향: 볼이 지그 절점 사이에 놓일 수 있어 볼 절점도 지그를 뚫는지 본다(계약 ball-array §4)
     fric = friction_fields(setup.friction_static, setup.friction_dynamic, setup.friction_decay)
-    contact_kw = BEND_CONTACT if bend else "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE"
     for j in lay.jigs:
+        contact_kw = BEND_CONTACT if bend and not touches_balls(geo, j) else TWO_WAY_CONTACT
         slave = lay.sets.get(f"{j.name}_surface")
         master = lay.sets.get("specimen_bottom" if j.role == "support" else "specimen_top")
         if slave is None or master is None:
