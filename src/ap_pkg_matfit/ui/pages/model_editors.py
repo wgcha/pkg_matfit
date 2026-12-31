@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleS
 from ap_pkg_matfit.application.method_fields import JIG_LIMITS
 from ap_pkg_matfit.application.project_service import MAX_NEW_PACKAGE_ID
 from ap_pkg_matfit.application.specimen_manage import new_id_problem
+from ap_pkg_matfit.domain.ball_layer import BALL_LAYER
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (MAX_BLOCKS, MAX_LAYERS, Block, Layer, PackageSpec, block_centers,
                                            block_layer_indices, block_z_ranges, material_modes, mold_indices,
@@ -35,7 +36,7 @@ from ap_pkg_matfit.ui.pkg_preview import fmt_mm, overlap_targets
 from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable  # noqa: E402 - 예전 import 경로 호환
 
 MODE_LABELS = {"auto": "자동", "elastic": "탄성 MAT_001", BRITTLE: MODE_KO[BRITTLE], "plastic": "탄소성 MAT_024",
-               "plastic_erosion": "탄소성+파단(요소 삭제)"}
+               "plastic_erosion": "탄소성+파단(요소 삭제)", BALL_LAYER: MODE_KO[BALL_LAYER]}
 IMPACTOR_LABELS = {"rigid": "강체", "steel": "Steel", "aluminum": "Al", "urethane": "Urethane", "custom": "사용자"}
 DEFAULT_TEXT = "기본(솔버 실행 설정)"
 JIG_MATERIAL_LABELS = {"steel": "Steel(탄성)", "aluminum": "Al(탄성)", "rigid": "강체"}
@@ -292,7 +293,8 @@ class PackageEditor(QWidget):
         lay.addWidget(self.block_box)
         hint = QLabel("재료 모델: 자동은 재료 계수로 결정, 탄성은 *MAT_001, 탄성+파단(취성)은 소성 없이 "
                       "인장 파단응력에 닿으면 깨지는 모델(*MAT_001 + *MAT_ADD_EROSION), 탄소성은 *MAT_024, "
-                      "탄소성+파단(요소 삭제)은 *MAT_024 + *MAT_ADD_EROSION. 같은 재료 이름의 층은 같은 모델이어야 합니다.")
+                      "탄소성+파단(요소 삭제)은 *MAT_024 + *MAT_ADD_EROSION, 볼층 등가(방향별)는 솔더 볼 배열을 층 하나로 "
+                      "바꾼 모델(*MAT_002). 같은 재료 이름의 층은 같은 모델이어야 합니다.")
         hint.setWordWrap(True)
         theme.muted(hint)
         self.layer_hint = QLabel("층 1 = 아래(놓이는 블록 윗면에 닿는 층, 블록 1은 PCB). 층 수는 블록 표의 '층 수' 칸으로 "

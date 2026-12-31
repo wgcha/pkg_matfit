@@ -17,6 +17,7 @@ from typing import Any, Collection, Iterable, Mapping, Sequence
 
 import numpy as np
 
+from ap_pkg_matfit.domain.ball_layer import BALL_LAYER
 from ap_pkg_matfit.domain.hardening import HS_KEYS, SWIFT_KEYS
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.material_modes import BRITTLE
@@ -58,8 +59,8 @@ def event_id(kind: str, run_id: str, stage_id: str | None, material: str, time_u
 
 
 def hardening_of(mode: str, names: Collection[str]) -> str:
-    """재료 파라미터 이름(기준값 ∪ 피팅 값)으로 정한 경화 형식(`HARDENING_PARAMS` 이름): 탄성·취성 모드 → none."""
-    if mode in ("elastic", BRITTLE):
+    """재료 파라미터 이름(기준값 ∪ 피팅 값)으로 정한 경화 형식(`HARDENING_PARAMS` 이름): 탄성·취성·볼층 등가 모드 → none."""
+    if mode in ("elastic", BRITTLE, BALL_LAYER):
         return "none"
     have = set(names)
     sw = all(k in have for k in SWIFT_KEYS)

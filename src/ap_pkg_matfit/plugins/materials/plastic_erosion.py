@@ -4,6 +4,7 @@ Stage 1 탄소성(`*MAT_024`, `sigma_y`·경화식 계수 없으면 탄성 `*MAT
 경화는 이선형(`sigma_y`, `etan`) 또는 경화식 계수(Swift·Hockett-Sherby·가중 조합, `domain.hardening`) 중 하나.
 층별 재료 모드(`resolve(values, modes)`)로 재료마다 elastic/brittle/plastic/plastic_erosion을 강제할 수 있다.
 모드 brittle(취성, `domain.material_modes`)은 소성 없이 `tens_stress`(강도)에서 깨진다: `*MAT_001` + `*MAT_ADD_EROSION` SIGP1.
+모드 ball_layer(볼층 등가, `domain.ball_layer`)는 솔더 본래 값과 채움 비율로 방향별 탄성 `*MAT_002` 필드를 만든다.
 모드 cohesive(점착 테이프, `domain.cohesive`)는 `coh_*` 파라미터로 `*MAT_240` 필드를 만든다.
 선택 키 `cs_c`·`cs_p`(Cowper–Symonds 속도 항, 계약 stage29 §17)는 짝으로만 받고, 충격(dynamic)으로 푼 `*MAT_024` 재료에만
 필드 c·p로 싣는다(값이 없으면 필드도 없어 카드 C·P는 0.0 그대로).
@@ -16,10 +17,11 @@ import re
 from collections.abc import Mapping, Sequence
 
 from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain.ball_layer import BALL_LAYER, ETA, ETA_DEFAULT, FILL, effective
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED, COHESIVE
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hardening import RATE_FIELDS, RATE_KEYS, RATE_PAIR_MSG, law_fields, law_from_params
-from ap_pkg_matfit.domain.material_modes import BRITTLE, BRITTLE_NEEDS, STRENGTH, mode_uses
+from ap_pkg_matfit.domain.material_modes import BALL_NEEDS, BRITTLE, BRITTLE_NEEDS, STRENGTH, mode_uses
 from ap_pkg_matfit.domain.materials import MaterialProps, MaterialState, ParameterSet, ParameterSpec
 
 _KEY_RE = re.compile(r"^([a-z0-9_]+)\.([a-z0-9_]+)$")
@@ -96,12 +98,17 @@ _SPECS: tuple[ParameterSpec, ...] = (
                   description="속도 항 C: σ = σs·(1 + (ε̇/C)^(1/p)), *MAT_024 C"),
     ParameterSpec("cs_p", U.DIMENSIONLESS, 0.5, 20.0, None, "dynamic", optional=True,
                   description="속도 항 p(*MAT_024 P)"),
+    # 볼층 등가(ball_layer 모드 전용, 계약 ball-layer). 끝에 두어 다른 키의 순서가 그대로다.
+    ParameterSpec("ball_fill", U.DIMENSIONLESS, 1e-3, 0.99, None, "fixed", optional=True,
+                  description="볼 부피 ÷ 층 부피", bound_rule="fraction"),
+    ParameterSpec("ball_eta", U.DIMENSIONLESS, 0.05, 1.0, None, "dynamic", optional=True,
+                  description="두께 방향 효율 η: E_두께 = η·f·E(비우면 0.9)", bound_rule="fraction"),
 )
 _BY_NAME = {s.name: s for s in _SPECS}
 # 침식 필드: 파라미터 → (해석 필드, 부호)
 _EROSION = (("tens_stress", "sigp1", 1.0), ("tens_strain", "mxeps", 1.0),
             ("comp_pressure", "mxpres", 1.0), ("comp_strain", "mneps", -1.0))
-_MODES = ("auto", "elastic", BRITTLE, "plastic", "plastic_erosion", "card", COHESIVE)
+_MODES = ("auto", "elastic", BRITTLE, "plastic", "plastic_erosion", BALL_LAYER, "card", COHESIVE)
 _CARD = "card"     # 원본 재료카드(단계 18): 파라미터 요구 없음, 결과 materials에서 뺀다(덱에는 카드 그대로)
 
 
@@ -132,6 +139,15 @@ def _cohesive_fields(p: Mapping[str, float], e: float, rated: bool) -> dict[str,
     return f
 
 
+def _ball_fields(p: Mapping[str, float]) -> dict[str, float]:
+    """방향별 탄성 필드: `e` = 옆 방향(a·b), `ec` = 두께 방향(c), `gab` = 층 면 안, `gc` = 두께를 가로지르는 전단. 푸아송 연성은 0이다.
+    `ball_*` = 등가로 바꾸기 전 값(카드 주석으로 남겨 되읽는다)."""
+    eta = p.get(ETA, ETA_DEFAULT)
+    b = effective(p["rho"], p["static_e"], p[FILL], eta)
+    return {"ro": b.rho, "pr": 0.0, "e": b.e_plane, "ec": b.e_thick, "gab": b.g_plane, "gc": b.g_thick,
+            "ball_rho": p["rho"], "ball_nu": p["nu"], "ball_e": p["static_e"], "ball_fill": p[FILL], "ball_eta": eta}
+
+
 class PlasticErosion:
     model_ref = "plastic_erosion@1"
     schema_version = 1
@@ -145,7 +161,8 @@ class PlasticErosion:
         rate: "static"(굽힘 등 준정적 시험)이면 탄성계수 e = static_e, "dynamic"(충격)이면 dynamic_e(없으면 static_e).
         elastic: `ro, pr, e`만(→ `*MAT_001`). brittle: `ro, pr, e`에 `tens_stress`(필수)·`comp_pressure`만 더한다(→ `*MAT_001` +
         `*MAT_ADD_EROSION`), 항복·경화·파단변형률은 값이 있어도 쓰지 않는다. plastic: `sigma_y` 필수, 침식 필드 제거(→ `*MAT_024`).
-        plastic_erosion: `sigma_y` 필수, 침식 필드 유지. cohesive: `coh_*`로 점착 요소 필드(→ `*MAT_240`), 침식·경화
+        plastic_erosion: `sigma_y` 필수, 침식 필드 유지. ball_layer: `ball_fill` 필수, 방향별 탄성(→ `*MAT_002`), 속도·소성·파손
+        값은 쓰지 않는다. cohesive: `coh_*`로 점착 요소 필드(→ `*MAT_240`), 침식·경화
         키는 쓰지 않음, rate "static"이면 속도 항을 모두 끈다. card(원본 재료카드): 그 재료의 키는 검사하지 않고 결과
         materials에서 뺀다(`MaterialState.raw_cards`로 붙인다). `parameters`는 입력 그대로(Lock 해시 불변).
         속도 항 `cs_c`·`cs_p`: 하나만 있으면 오류(경로 = 있는 키). rate가 "static"이 아니고 `*MAT_024` 카드(sigy 필드)인
@@ -184,14 +201,16 @@ class PlasticErosion:
             for req in ("rho", "nu", "static_e"):
                 if req not in p:
                     bad(f"{mat}.{req}", "필수 파라미터 누락")
-            law, law_errs = (None, []) if mode in (COHESIVE, BRITTLE) else law_from_params(p)
+            law, law_errs = (None, []) if mode in (COHESIVE, BRITTLE, BALL_LAYER) else law_from_params(p)
             for name, msg in law_errs:
                 bad(f"{mat}.{name}", msg)
             if mode in ("plastic", "plastic_erosion") and "sigma_y" not in p and law is None and not law_errs:
                 bad(f"{mat}.sigma_y", f"재료 모드 {mode}에는 sigma_y 또는 경화식 계수가 필요하다")
             if mode == BRITTLE and not p.get(STRENGTH, 0.0) > 0:
                 bad(f"{mat}.{STRENGTH}", BRITTLE_NEEDS)
-            if mode not in ("elastic", BRITTLE, COHESIVE) and "etan" in p and "sigma_y" not in p and law is None and not law_errs:
+            if mode == BALL_LAYER and FILL not in p:
+                bad(f"{mat}.{FILL}", BALL_NEEDS)
+            if mode not in ("elastic", BRITTLE, BALL_LAYER, COHESIVE) and "etan" in p and "sigma_y" not in p and law is None and not law_errs:
                 bad(f"{mat}.etan", "etan은 sigma_y 없이 줄 수 없다")
             missing_coh = _cohesive_errors(p) if mode == COHESIVE else []
             for name, msg in missing_coh:
@@ -207,7 +226,9 @@ class PlasticErosion:
             e = p.get("static_e") if rate == "static" else p.get("dynamic_e", p.get("static_e"))
             if e is not None:
                 fields["e"] = e
-            if mode == COHESIVE:
+            if mode == BALL_LAYER:
+                fields = _ball_fields(p) if {"rho", "nu", "static_e", FILL} <= set(p) else {}
+            elif mode == COHESIVE:
                 if not missing_coh and e is not None and "nu" in p:
                     fields.update(_cohesive_fields(p, e, rate != "static"))
             elif mode not in ("elastic", BRITTLE) and law is not None:

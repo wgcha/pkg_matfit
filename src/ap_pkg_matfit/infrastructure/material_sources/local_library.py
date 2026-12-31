@@ -28,7 +28,7 @@ from ap_pkg_matfit.domain.labels import internal_error
 
 from ..files.project_files import LocalProjectFiles
 from ..solvers.lsdyna.material_cards import (
-    KW_001, KW_024, KW_EROSION, MODEL_REF as LSDYNA_CARD_MODEL, Mat024ErosionEncoder, decode_cards,
+    KW_001, KW_002, KW_024, KW_EROSION, MODEL_REF as LSDYNA_CARD_MODEL, Mat024ErosionEncoder, decode_cards,
     decoded_to_parameters,
 )
 
@@ -45,8 +45,10 @@ _ALIASES: dict[str, tuple[str, bool]] = {
     "*MAT_PIECEWISE_LINEAR_PLASTICITY": (KW_024, False), "*MAT_024": (KW_024, False),
     "*MAT_ELASTIC_TITLE": (KW_001, True), "*MAT_001_TITLE": (KW_001, True),
     "*MAT_ELASTIC": (KW_001, False), "*MAT_001": (KW_001, False),
+    KW_002: (KW_002, True),              # 볼층 등가: matfit 주석 줄이 있는 카드만 읽힌다
     "*MAT_ADD_EROSION": (KW_EROSION, False),
 }
+_BODY = (KW_024, KW_001, KW_002)         # 재료 본체 키워드
 _STRUCTURAL = ("*KEYWORD", "*END")
 _PASSTHROUGH = ("*DEFINE_CURVE",)   # 경화식 곡선 표(LCSS). 판독은 `$# matfit-hr` 계수 줄로 한다.
 
@@ -86,14 +88,14 @@ def decode_card_text(text: str, meta: CardMeta) -> tuple[ParameterSet, tuple[str
     mids = dict(meta.materials)
     by_mid = {v: k for k, v in mids.items()}
     card_mids = sorted({c.mid for c in cards})
-    base_mids = sorted({c.mid for c in cards if c.keyword in (KW_024, KW_001)})
+    base_mids = sorted({c.mid for c in cards if c.keyword in _BODY})
     unmapped = [m for m in card_mids if m not in by_mid]
     if unmapped:
         raise MatfitError(ErrorCode.CARD_INVALID, f"meta.materials에 없는 카드 MID: {unmapped}")
     absent = sorted(k for k, v in mids.items() if v not in base_mids)
     if absent:
         raise MatfitError(ErrorCode.CARD_INVALID, f"카드에 재료 본체 키워드가 없는 재료: {absent}")
-    dup = [m for m in base_mids if sum(1 for c in cards if c.mid == m and c.keyword in (KW_024, KW_001)) > 1]
+    dup = [m for m in base_mids if sum(1 for c in cards if c.mid == m and c.keyword in _BODY) > 1]
     if dup:
         raise MatfitError(ErrorCode.CARD_INVALID, f"같은 MID에 재료 본체 키워드 중복: {dup}")
     params = decoded_to_parameters(cards, by_mid)
@@ -301,5 +303,5 @@ class LocalMaterialLibrary:  # MaterialLibrary
             data = Mat024ErosionEncoder().encode(model.resolve(approved.parameters, modes),
                                                  ctx).text.encode("utf-8")
         cards = decode_cards(data.decode("utf-8"))
-        materials = tuple(sorted({(c.title, c.mid) for c in cards if c.keyword in (KW_024, KW_001)}))
+        materials = tuple(sorted({(c.title, c.mid) for c in cards if c.keyword in _BODY}))
         return data, materials

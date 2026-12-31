@@ -293,11 +293,12 @@ def test_modulus_uses_the_value_the_stage_received(tmp_path):
     assert case.layers[0].stresses == pytest.approx(hand)
 
 
-def _moduli(lock: ParameterSet | None = None, why: str = "", raw: tuple[str, ...] = ()) -> tuple[dict[str, float], str]:
+def _moduli(lock: ParameterSet | None = None, why: str = "", raw: tuple[str, ...] = (), modes: tuple[tuple[str, str], ...] = (),
+            **more: float) -> tuple[dict[str, float], str]:
     svc = BendStrengthService(None, None, None, None,  # type: ignore[arg-type]
                               SimpleNamespace(received_values=lambda run, stage: (lock, why)))  # type: ignore[arg-type]
-    plan = SimpleNamespace(raw_cards=tuple(SimpleNamespace(material=m) for m in raw),
-                           baseline=ParameterSet.of({"die.static_e": 1.3e5, "emc.static_e": 2.0e4, "emc.nu": 0.3}))
+    plan = SimpleNamespace(raw_cards=tuple(SimpleNamespace(material=m) for m in raw), material_modes=modes,
+                           baseline=ParameterSet.of({"die.static_e": 1.3e5, "emc.static_e": 2.0e4, "emc.nu": 0.3, **more}))
     best = {"values": [["emc.static_e", 2.2e4]]}
     return svc._moduli("run", plan, SimpleNamespace(stage_id=STAGE), {"best_parameters": best})  # type: ignore[arg-type]
 
@@ -307,3 +308,5 @@ def test_modulus_order_and_raw_cards():
     assert _moduli(ParameterSet.of({"die.static_e": 1.2e5, "emc.static_e": 9.0e3})) == ({"die": 1.2e5, "emc": 2.2e4}, "")
     assert _moduli(why="읽지 못함") == ({}, NO_LOCK)
     assert _moduli(raw=("die",)) == ({"emc": 2.2e4}, "")            # 원본 재료카드의 기준값은 해석에 쓰이지 않는다
+    balls = _moduli(modes=(("die", "ball_layer"), ("emc", "auto")), **{"die.ball_fill": 0.25})       # 볼층은 옆 방향 등가 E
+    assert balls == ({"die": pytest.approx(0.04 * 0.25 * 1.3e5), "emc": 2.2e4}, "")

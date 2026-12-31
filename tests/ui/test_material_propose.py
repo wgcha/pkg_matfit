@@ -203,13 +203,14 @@ def _outside_buttons(mt) -> list[QPushButton]:
             if not mt.table.isAncestorOf(b) and not mt.bounds.isAncestorOf(b) and not mt.agent_band.isAncestorOf(b)]
 
 
-def test_propose_button_is_the_only_new_button_on_pkg_table(make_window, project):
+def test_propose_button_is_the_only_button_shown_on_a_plain_pkg_table(make_window, project):
     win = make_window(project.app())
     mt = win.pages["model"].material_table
-    assert [b.text() for b in _outside_buttons(mt)] == ["재료 추천"]
-    assert mt.propose_btn.isVisibleTo(mt)
+    shown = lambda: [b.text() for b in _outside_buttons(mt) if b.isVisibleTo(mt)]  # noqa: E731
+    assert shown() == ["재료 추천"]
+    assert [b.text() for b in _outside_buttons(mt)] == ["재료 추천", "볼 치수로 계산"]        # 볼층 등가 재료가 있을 때만 보인다
     mt.set_knowledge(())                                          # 참고값표가 없으면 숨김
-    assert not mt.propose_btn.isVisibleTo(mt)
+    assert shown() == []
 
 
 def test_apply_goes_to_table_and_save_writes_families_origins_and_aliases(make_window, project, pump):

@@ -9,7 +9,9 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Iterable, Mapping, Sequence
 
+from ..ball_layer import BALL_LAYER
 from ..hashing import OMIT_DEFAULT
+from ..material_modes import MODE_KO
 from .catalog import LAYER_KO, SOURCE_BASIS, KnowledgeBasis, Pair, parse_relation, rule_limit_text
 
 
@@ -366,6 +368,16 @@ def finding_text(f: Finding, label: str = "") -> str:
     return f"{head}: {GRADE_KO[f.grade]}."
 
 
+# 볼이 띄엄띄엄 있는 층을 낮춘 E로 넣은 솔더: 막기만 하지 않고 맞는 모델을 알려 준다
+_BALL_HINT = (f"볼이 띄엄띄엄 있는 층이면 재료 모델을 '{MODE_KO[BALL_LAYER]}'로 두고 솔더 본래 값과 채움 비율을 넣으세요.")
+
+
+def model_hint(f: Finding) -> str:
+    """한계 아래로 낮춘 솔더의 E·ρ에 붙이는 안내, 해당 없으면 ""."""
+    low = f.rule == "limit" and f.side == "lower" and f.key.partition(".")[2] in ("static_e", "rho")
+    return _BALL_HINT if low and f.family_id == "metal.solder" else ""
+
+
 _RULE_ORDER = ("limit", "abs_limit", "box", "relation", "range")
 
 
@@ -380,7 +392,8 @@ def key_message(verdict: Verdict, key: str) -> str:
     if shorts:
         text = text[:-1] if text.endswith(".") else text
         text += ". 원인 후보: " + " · ".join(shorts) + "."
-    return text
+    hint = model_hint(top)
+    return f"{text} {hint}" if hint else text
 
 
 def verdict_lines(verdict: Verdict, minimum: Grade = Grade.CAUTION) -> list[str]:
