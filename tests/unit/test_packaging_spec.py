@@ -145,3 +145,19 @@ def test_knowledge_catalog_resources_packaged():
     assert 'ap_pkg_matfit = ["resources/**/*"]' in _text(ROOT / "pyproject.toml")
     for spec in (ONEFILE, ONEDIR):
         assert '(str(SRC / "ap_pkg_matfit" / "resources"), "ap_pkg_matfit/resources")' in _text(spec)
+
+
+def test_release_is_published_only_from_main_after_every_installer_test():
+    """계약 deploy-installer §4: 공개는 main push에서만, 두 설치 시험이 모두 통과한 뒤에만. 쓰기 권한도 그 작업에만."""
+    import yaml
+
+    wf = yaml.safe_load(_text(ROOT / ".github" / "workflows" / "windows-installer.yml"))
+    jobs = wf["jobs"]
+    writers = [name for name, job in jobs.items() if "gh release create" in str(job) or "write" in str(job.get("permissions", ""))]
+    assert writers == ["publish"] and wf["permissions"] == {"contents": "read"}
+    publish = jobs["publish"]
+    assert set(publish["needs"]) == {"plan", "installer", "upgrade-from-previous"}
+    for cond in ("github.event_name == 'push'", "github.ref == 'refs/heads/main'", "needs.plan.outputs.unreleased == 'true'"):
+        assert cond in publish["if"]
+    assert "||" not in publish["if"] and "always()" not in publish["if"]
+    assert wf[True]["push"] == {"branches": ["main"]}      # YAML 1.1은 on을 참으로 읽는다

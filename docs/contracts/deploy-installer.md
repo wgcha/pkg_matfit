@@ -40,12 +40,18 @@
 `windows-installer` 워크플로가 설치 파일을 만들고 `installer_test.py`로 설치 → mock 실행 → 창 → 실행 중 거절 → Gemini 연결 → 업데이트 → 실행 둘을 함께(단계 37) → 되돌리기 →
 제거를 실제로 한다. 패키징·worker 코드나 `__version__`이 바뀐 PR에서 돌고, 손으로도 돌릴 수 있다(workflow_dispatch).
 
-나눠 줄 파일은 `__version__`을 올린 코드에서 손으로 돌려 만든다. `previous_run`에 앞서 나눠 준 설치 파일의 실행 번호를 넣으면 그 파일을 깔고
-새 파일로 업데이트·되돌리기까지 해 본다. 손으로 돌린 실행의 설치 파일은 90일, PR 실행은 14일 남는다.
+받는 곳은 GitHub Release다(누구나 받을 수 있다). **버전을 올린 PR을 병합하면 공개된다**(2026-12-31부터, 손으로 누를 것 없음).
 
-받는 곳은 GitHub Release다(누구나 받을 수 있다). `publish_run`에 위 실행 번호를 넣고 다시 돌리면 새로 만들지 않고 그 파일을 그대로 Release 초안에 올린다.
-그 실행이 모두 통과했고 그 코드가 main에 있을 때만 올리며, 태그 `v<버전>`은 설치 파일을 만든 커밋을 가리킨다. 안내문은 `packaging/release_notes.md`이고, 버전을 올릴 때 '바뀐 점'도 그 버전 것으로 고친다(제목의 버전이 다르면 시험이 실패).
-초안을 올리는 실행과 공개([Publish release])는 사람이 GitHub 화면에서 한다. Claude 세션은 Release를 만들거나 고칠 권한이 없으므로 이 작업을 대신 돌리지 않는다.
+1. PR: `__version__`, `packaging/matfit.iss`, 안내문 `packaging/release_notes.md`의 '바뀐 점'을 새 버전으로 고친다(제목의 버전이 다르면 시험이 실패).
+   아직 공개하지 않은 버전이면 지금 공개된 설치 파일을 깔고 새 파일로 업데이트·되돌리기까지 해 본다(`upgrade-from-previous`).
+2. 병합: main에 push될 때마다 `plan`이 `__version__`이 이미 공개됐는지 본다. 공개됐으면 거기서 끝난다.
+3. 공개: 아직이면 main 코드로 설치 파일을 만들어 1의 시험을 모두 다시 하고, 다 통과했을 때만 **그 파일을** Release `v<버전>`으로 공개한다(`publish`).
+   태그는 그 main 커밋을 가리키고, 안내문 끝에 SHA-256을 적는다.
+
+- 시험이 실패하면 공개하지 않는다. 고친 PR을 병합하면 같은 버전으로 다시 시도한다. 일시적인 실패면 GitHub에서 그 실행을 다시 돌린다.
+- PR과 손으로 돌린 실행(workflow_dispatch)은 시험만 하고 공개하지 않는다.
+- 버전을 올린 PR의 병합 승인은 외부 공개 승인이다. 승인을 물을 때 병합하면 공개된다는 것과 아직 확인하지 못한 것을 함께 적는다.
+- 공개한 버전은 고치지 않는다. 문제가 있으면 버전을 올려 다시 낸다.
 
 직접 만들 때: `pip install -e ".[ui,agent]" pyinstaller` → `pyinstaller packaging\matfit_onedir.spec` → `iscc /DMyAppVersion=<버전> packaging\matfit.iss`
 → `dist\installer\`.
