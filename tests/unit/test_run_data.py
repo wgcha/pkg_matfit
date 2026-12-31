@@ -205,3 +205,36 @@ def test_align_for_display_follows_stage_objective():
     fd = align_for_display({"objective": {"curve": "force_displacement"}}, ob, xy)
     assert fd.xy is xy and fd.shift_s is None and not fd.incomplete
     assert alignment_note(None, a) == "" and align_for_display(None, None, xy).xy is xy
+
+
+def test_metrics_a_stage_did_not_compare_are_not_failures():
+    """파손 전까지만 견준 단계(계약 stage38 §3 끝): 지표 카드의 견주지 않은 지표는 합격·불합격 색이 없고, 값은 단계 결과의 최적 후보 것이다."""
+    from ap_pkg_matfit.ui import run_data as rd
+
+    plan = {"stages": [{"stage_id": "static_fit", "kind": "fit", "test_id": "bending.3point@1", "objective": {
+        "compare_range": "before_failure", "strength": True, "metrics": [{"name": "stiffness", "weight": 1.0}]}}]}
+
+    def row(cand, metric, error, verdict="pass"):  # noqa: ANN001, ANN202
+        return {"stage_id": "static_fit", "candidate_id": cand, "case_id": "a", "metric": metric, "unit": "N", "observed": "10",
+                "simulated": "11", "rel_error_pct": str(error), "verdict": verdict}
+
+    rows = [row("c0001", "stiffness", 4.0), row("c0002", "stiffness", 1.0), row("c0002", "max_load", 60.0, "summary"),
+            row("c0002", "failure_displacement", 90.0, "summary")]
+    got = rd.mark_reference(rd.result_rows(rows, plan, {"static_fit": "c0002"}), plan)
+    assert [(r["candidate_id"], r["metric"], bool(r.get("uncompared"))) for r in got] == [
+        ("c0002", "stiffness", False), ("c0002", "max_load", True), ("c0002", "failure_displacement", True)]
+    cards = {k.metric: k for k in rd.stage_kpis(got, "static_fit", "bending.3point@1")[1]}
+    assert cards["stiffness"].compared and cards["stiffness"].error_pct == 1.0
+    assert not cards["max_load"].compared and cards["max_load"].level == "neutral"
+    assert rd.has_strength(plan) and not rd.has_strength(PLAN) and not rd.has_strength(None)
+    # 곡선 전체를 견주는 단계는 그대로다
+    full = {"stages": [{**plan["stages"][0], "objective": {"metrics": [{"name": "stiffness"}]}}]}
+    assert rd.mark_reference(rd.result_rows(rows, full, {"static_fit": "c0002"}), full) == rows
+
+
+def test_compare_until_reads_the_candidate_evaluation():
+    from ap_pkg_matfit.ui import run_data as rd
+
+    cand = Candidate("c0001", 0.1, {}, (), "evaluated", ({"case_id": "a", "compare_until": 0.42}, {"case_id": "b"}))
+    assert (rd.compare_until(cand, "a"), rd.compare_until(cand, "b"), rd.compare_until(cand, "c"), rd.compare_until(None, "a")) == (
+        0.42, None, None, None)

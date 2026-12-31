@@ -17,6 +17,7 @@ from ap_pkg_matfit.application.agent_journal import AgentJournal
 from ap_pkg_matfit.application.approval_service import ApprovalService
 from ap_pkg_matfit.application.agent_approvals import AgentProposalInbox
 from ap_pkg_matfit.application.agent_policy import path_key
+from ap_pkg_matfit.application.bend_strength import BendStrengthService
 from ap_pkg_matfit.application.knowledge_service import KnowledgeService
 from ap_pkg_matfit.application.package_import import PackageImportService, package_mesh_loader
 from ap_pkg_matfit.application.pipeline import RunExecutor
@@ -178,6 +179,7 @@ class App:
     matnexus_cards: MatNexusImport | None = None       # 단계 31: MatNexus 서버에서 해석 카드를 받아 재료카드 라이브러리에 등록
     matnexus_curves: MatNexusCurves | None = None      # 단계 32: MatNexus의 시험 곡선을 받아 시험 데이터로 넣기
     goal_advisor: GoalAdvisor | None = None            # 단계 38: 굽힘 '맞출 목표' 제안(실행 전·후)
+    bend_strength: BendStrengthService | None = None   # 단계 38: 굽힘 시험의 첫 파손 하중에서 구한 층별 강도
 
 
 def _register_test(reg: Registry, test: object) -> None:
@@ -367,6 +369,8 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
     approvals.attach_plausibility(knowledge.check_run)
     approvals.attach_history(knowledge.record_decision)     # 단계 22 K4: 사람 수동 승인 → 피팅 이력(사용자 설정 폴더)
     publisher.attach_plausibility(knowledge.report)
+    strength = BendStrengthService(files, store, registry, catalog, knowledge)
+    publisher.attach_strength(strength.read)
 
     def after_run(run_id: str) -> None:
         """종료 실행: 사전 승인 정책 평가(레시피 옵션) → 검토/부분 리포트(승인 시 카드) 발행."""
@@ -405,7 +409,7 @@ def build_app(project_root: Path, profile: str | None = None, overrides: AppOver
                agent_journal=AgentJournal(files, lines, clock), project_lock=lock, project_files=files,
                knowledge=knowledge, recipe_library=recipe_library, version_guard=version_guard, example_loads=examples,
                matnexus_cards=MatNexusImport(material_cards, *matnexus_server), matnexus_curves=MatNexusCurves(*matnexus_server),
-               goal_advisor=GoalAdvisor(files, registry, store, catalog, projects))
+               goal_advisor=GoalAdvisor(files, registry, store, catalog, projects), bend_strength=strength)
 
 
 def backup_settings_on_update() -> Path | None:

@@ -206,6 +206,9 @@ def empty_axes(ax, text: str) -> None:
 _X_LABEL = {"displacement": "변위", "time": "시간"}
 
 
+UNTIL_TEXT, UNTIL_COLOR = "여기까지 맞춤", "#7C3AED"          # 견준 마지막 변위의 점선(리포트와 같은 말·색)
+
+
 class OverlayChart(QWidget):
     """시험 vs 해석 오버레이: 관측 밴드(회색 음영)+평균(점선), 후보 곡선(옅은 선), 최적(굵은 강조색), 선택 후보."""
 
@@ -252,12 +255,14 @@ class OverlayChart(QWidget):
 
     def draw(self, obs: Observation | None, curves: Mapping[str, tuple[np.ndarray, np.ndarray]],
              best_id: str | None, selected_id: str | None, empty: str = "곡선 데이터가 아직 없습니다.",
-             running: Sequence[str] = (), note: str = "", filtered: FilteredCurves | None = None, scored: bool = True) -> None:
+             running: Sequence[str] = (), note: str = "", filtered: FilteredCurves | None = None, scored: bool = True,
+             until: float | None = None) -> None:
         """`running`: 아직 loss가 없는(다른 케이스 해석 중인) 후보 id. 끝난 케이스 곡선을 보라 점선으로 먼저 그린다.
         `note`: 그림 왼쪽 위 안내 글(예: F–t 시작점 정렬 이동량·종료 시간 부족 경고).
         `filtered`: 떨림을 거른 뒤 견주는 단계의 곡선. 있으면 이것을 굵게 그리고 거르지 않은 시험·최적·선택 곡선은 옅고 가늘게 깐다. 곡선이
         많고 꼭대기가 시작에 몰려 있으므로 범례와 안내 글은 그림 위에 둔다.
-        `scored`: 합격 판정에 쓰는 케이스인가(범례의 말)."""
+        `scored`: 합격 판정에 쓰는 케이스인가(범례의 말).
+        `until`: 견준 마지막 x(파손 전까지만 맞추는 단계, `run_data.compare_until`). 그 자리에 점선과 '여기까지 맞춤'을 그린다."""
         fig = self.figure
         fig.clear()
         self._above = []
@@ -304,6 +309,8 @@ class OverlayChart(QWidget):
         if obs is not None:
             ax.set_xlabel(f"{_X_LABEL.get(obs.x_kind, obs.x_kind)} [{obs.x_unit}]")
             ax.set_ylabel(f"하중 [{obs.y_unit}]")
+        if until is not None:
+            self._mark_until(ax, until)
         if thin:
             self._legend_above(ax, tuple(thin), used, note)
             self.canvas.draw_idle()
@@ -314,6 +321,15 @@ class OverlayChart(QWidget):
                     color=theme.DANGER if "⚠" in note else "#4B5563",
                     bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.8, "pad": 2})
         self.canvas.draw_idle()
+
+    @staticmethod
+    def _mark_until(ax, until: float) -> None:
+        """견준 마지막 x에 점선과 글. 글은 곡선 아래의 빈 자리(점선 왼쪽)에 두고, 점선이 왼쪽 끝에 가까우면 오른쪽에 둔다."""
+        lo, hi = ax.get_xlim()
+        left = until - lo > 0.3 * (hi - lo)
+        ax.axvline(until, color=UNTIL_COLOR, linewidth=1.3, linestyle=(0, (4, 3)), zorder=1.5)
+        ax.annotate(UNTIL_TEXT, (until, 0.02), xycoords=ax.get_xaxis_transform(), xytext=(-5 if left else 5, 0),
+                    textcoords="offset points", ha="right" if left else "left", va="bottom", fontsize=8, color=UNTIL_COLOR)
 
     def _legend_above(self, ax, thin: tuple, used: str, note: str) -> None:
         """그림 위에 범례와 그 아래 안내 글. 굵은 선부터 적고 거르지 않은 곡선은 하나로 묶는다."""
@@ -659,7 +675,8 @@ class Stepper(QWidget):
 
 
 class KpiCard(QFrame):
-    """지표 카드: 이름, 시험 → 해석 값, 오차 % 배지(5% 이하 녹색·10% 이하 주황·초과 빨강, 점수에 안 들어간 지표는 회색 "참고")."""
+    """지표 카드: 이름, 시험 → 해석 값, 오차 % 배지(5% 이하 녹색·10% 이하 주황·초과 빨강, 점수에 안 들어간 지표는 회색 "참고",
+    견주지 않은 지표는 오차 없이 "참고")."""
 
     def __init__(self, metric: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -712,12 +729,17 @@ class KpiCard(QFrame):
         self.name.setText(k.label if k is not None and k.label else METRIC_KO.get(self.metric_key, self.metric_key))
         if k is None or not math.isfinite(k.simulated):
             self.value.setText("-")
-            self._set_sub("데이터 없음")
+            self._set_sub("데이터 없음" if k is None or k.compared else "견주지 않음")
             self.badge.setText("-")
             theme.set_badge(self.badge, "neutral")
             return
         self.value.setText(f"{k.simulated:.4g} {k.unit}")
         self._set_sub(f"시험 {k.observed:.4g} {k.unit}", k.case_id)
+        if not k.compared:
+            self.badge.setText("참고")               # 카드 폭이 늘지 않게 짧게. 까닭은 툴팁에
+            self.badge.setToolTip("견주지 않은 지표입니다. 이 단계는 첫 파손 전까지의 곡선만 맞추므로, 점수와 합격 판정에 쓰지 않습니다.")
+            theme.set_badge(self.badge, "neutral")
+            return
         err = f"{k.error_pct:.1f}%" if math.isfinite(k.error_pct) else "-"
         self.badge.setText(f"참고 {err}" if k.reference else err)
         self.badge.setToolTip("최적화 점수에는 넣지 않고 참고로만 보는 지표입니다." if k.reference else "")

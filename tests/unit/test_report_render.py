@@ -7,6 +7,7 @@ from html.parser import HTMLParser
 import numpy as np
 
 from ap_pkg_matfit.application.publish_service import CurveOverlay, ReportData, StageReport, ValidationCase
+from ap_pkg_matfit.domain.bend_strength import SURFACE_NOTE, UNBONDED, BeamStress, BreakLoad, LayerFactor, StageStrength, case_strength
 from ap_pkg_matfit.domain.curves import AxisKind, CurveBand, CurveSeries, MetricSummary
 from ap_pkg_matfit.domain.materials import ParameterSet
 from ap_pkg_matfit.domain.objectives import (
@@ -249,3 +250,77 @@ def test_report_says_why_there_is_no_specimen_load(tmp_path):
     refs = HtmlReportRenderer(files).render(data, WorkspaceRef("p"))
     page = files.read_bytes(refs[0].path).decode("utf-8")
     assert len(refs) == 3 and "GPU 결과라 없음" in page and "specimen_load.csv" not in page
+
+
+def _strengths(chosen: int | None = None) -> tuple[StageStrength, ...]:
+    beam = BeamStress((LayerFactor(0, "sub", "sub", 2.0), LayerFactor(1, "die", "die", 1.5), LayerFactor(2, "mold", "emc", None)),
+                      "", 12.0, 1.0)
+    loads = [BreakLoad("r01", 40.0, 0.4), BreakLoad("r02", 44.0, 0.5), BreakLoad("r03", 42.0, 0.6, dropped=False)]
+    return (StageStrength("static_fit", (
+        case_strength("case_a", beam, loads, chosen=chosen, references={"die": (50.0, 60.0)}),
+        case_strength("case_b", BeamStress(reason=UNBONDED.format(names="die")), []))),)
+
+
+def test_strength_table_notes_and_csv(tmp_path):
+    """그 단계의 곡선 아래에 층별 표와 까닭·알림, 옆에 반복·층마다 한 줄인 CSV(계약 stage38 §7)."""
+    files = LocalProjectFiles(tmp_path)
+    refs = HtmlReportRenderer(files).render(dataclasses.replace(_data(), strengths=_strengths()), WorkspaceRef("p"))
+    assert refs[-1].kind == "bend_strength_csv" and refs[-1].path == "p/bend_strength.csv"
+    page = (tmp_path / "p/report.html").read_text(encoding="utf-8")
+    stage = page.split("<h2>단계 static_fit")[1].split("<h2>단계 impact_fit")[0]
+    assert page.count("<h3>강도(시험 최대 하중에서 계산)</h3>") == stage.count("<h3>강도(시험 최대 하중에서 계산)</h3>") == 1
+    assert stage.index("겹쳐 보기") < stage.index("강도(시험 최대 하중에서 계산)")
+    for text in ("1 sub", "84.0 ± 4.0", "63.0 ± 3.0", "50 ~ 60", "최대 하중 때의 응력", "압축", "반복 시험 3개의 첫 파손 하중 42.0 ± 2.0 N",
+                 "r03: 하중이 급락하지 않았습니다", "아래층과 붙지 않은 층(die)", SURFACE_NOTE, "파손한 층을 6번 탭의"):
+        assert text in stage, text
+    rows = (tmp_path / "p/bend_strength.csv").read_text(encoding="utf-8").splitlines()
+    assert rows[0] == "stage_id,case_id,replicate,force_n,layer,material,stress_mpa,meaning"
+    assert len(rows) == 1 + 3 * 2 and rows[1] == "static_fit,case_a,r01,40,1,sub,80,at_peak"
+
+    HtmlReportRenderer(files).render(dataclasses.replace(_data(), strengths=_strengths(chosen=1)), WorkspaceRef("q"))
+    page = (tmp_path / "q/report.html").read_text(encoding="utf-8")
+    assert "<td>강도</td>" in page and "<td>이 응력까지 견딤</td>" in page and "파손한 층을 6번 탭의" not in page
+    assert "고른 층의 값이 참고값표 범위(50 ~ 60 MPa) 밖입니다" in page and "박리" in page
+    meanings = [r.split(",")[-1] for r in (tmp_path / "q/bend_strength.csv").read_text(encoding="utf-8").splitlines()[1:]]
+    assert meanings == ["at_least", "strength", "at_least", "strength", "at_least", "at_least"]      # r03은 급락이 없어 하한
+
+
+def test_reasons_alone_make_no_csv(tmp_path):
+    files = LocalProjectFiles(tmp_path)
+    only = (StageStrength("static_fit", _strengths()[0].cases[1:]),)
+    refs = HtmlReportRenderer(files).render(dataclasses.replace(_data(), strengths=only), WorkspaceRef("p"))
+    page = (tmp_path / "p/report.html").read_text(encoding="utf-8")
+    assert "아래층과 붙지 않은 층(die)" in page and SURFACE_NOTE not in page and "bend_strength.csv" not in page
+    assert [r.kind for r in refs] == ["report", "parameters_csv", "metrics_csv"]
+    assert not (tmp_path / "p/bend_strength.csv").exists()
+
+
+def test_a_stage_judged_before_failure_marks_where_it_stopped(tmp_path):
+    """견준 마지막 변위에 점선과 글, 견주지 않은 지표는 미달이 아니라 '견주지 않음', 강성은 판정에 쓴 값(계약 stage38 §3 끝)."""
+    data = _data()
+    stage = data.stages[0]
+    far = MetricSummary(55.0, 90.0, 60.0, 700.0, 2.0, True)              # 해석이 파손을 못 맞춘 요약
+    best = stage.best
+    evs = tuple(dataclasses.replace(e, metrics=(MetricResult("stiffness", "N/mm", 41.5, 40.5, 2.4, "pass"),), compare_until=0.6)
+                for e in best.evaluations)
+    stage = dataclasses.replace(
+        stage, best=dataclasses.replace(best, evaluations=evs), compared=("stiffness",), unchecked=("emc.tens_strain",),
+        summaries=(stage.summaries[0], ("case_a:simulated", far)),
+        overlays=tuple(dataclasses.replace(ov, compare_until=0.6) for ov in stage.overlays))
+    files = LocalProjectFiles(tmp_path)
+    HtmlReportRenderer(files).render(dataclasses.replace(data, stages=(stage, data.stages[1])), WorkspaceRef("p"))
+    page = (tmp_path / "p/report.html").read_text(encoding="utf-8")
+    assert page.count("여기까지 맞춤</text>") == 2 and page.count("stroke-dasharray:4 3") == 2       # 케이스마다 하나, 충격 단계는 없음
+    kpis = page.split('<div class="kpis">')[1].split("<h3>")[0]
+    assert kpis.count("견주지 않음") == 4 and 'badge bad' not in kpis and 'badge ok">2.4%' in kpis
+    assert "40.5" in kpis and "시험 41.5" in kpis
+    assert "물성 카드의 파손값(emc.tens_strain)은 재료 표의 값이고 이 단계에서 확인하지 않았습니다" in page
+
+
+def test_other_reports_do_not_mention_strength(tmp_path):
+    files = LocalProjectFiles(tmp_path)
+    HtmlReportRenderer(files).render(_data(), WorkspaceRef("p"))
+    page = (tmp_path / "p/report.html").read_text(encoding="utf-8")
+    for text in ("강도(시험", "여기까지 맞춤", "견주지 않음", "확인하지 않았습니다", "bend_strength"):
+        assert text not in page
+    assert sorted(f.name for f in (tmp_path / "p").iterdir()) == ["metrics.csv", "parameters.csv", "report.html"]

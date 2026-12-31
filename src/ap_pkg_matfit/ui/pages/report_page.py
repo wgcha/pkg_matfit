@@ -2,6 +2,7 @@
 
 - 최적화: 실행 선택(탭을 열면 자동 갱신, 가상검증 실행 제외), 오버레이 HTML 열기, 승인(승인/보류/반려), 물성 카드
   내보내기(발행), [재료카드 라이브러리에 등록](승인·발행된 material.k → 1. 환경 › 재료카드 라이브러리, V2b §8.1).
+  굽힘 단계의 목표가 '기울기와 강도'면 그래프 아래에 '강도' 카드(`StrengthCard`, 단계 38 §8).
 - 가상검증: 케이스 × 설계안 지표 표 + 겹친 곡선 + [리포트 열기](`VerifyResultPanel`). 예전 '설계안 비교'는 4. 해석 계획 ›
   가상검증이 대신한다(재료카드 관리는 1. 환경 › 재료카드 라이브러리).
 
@@ -29,6 +30,7 @@ from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui._app import AppLike
 from ap_pkg_matfit.ui._tasks import BackgroundTask, start_task
 from ap_pkg_matfit.ui.modes import ModeTabs
+from ap_pkg_matfit.ui.pages.strength_card import StrengthCard
 from ap_pkg_matfit.ui.pages.verify_result import VerifyResultPanel
 from ap_pkg_matfit.ui.view_models import (best_candidate_errors, describe_error, parse_csv,
                                           status_label)
@@ -139,6 +141,7 @@ class ReportPage(QWidget):
         self.speed_note.setVisible(False)
         self.canvas, self.figure = make_canvas(5, 3)
         self.overlay = OverlayChart("단계별 시험 vs 해석")
+        self.strength = StrengthCard(app)       # 시험 하중에서 구한 층별 강도(그런 단계가 없는 실행은 숨김)
         self.stage_combo = QComboBox()
         self.stage_combo.setMinimumWidth(110)
         self.rank_label = QLabel("검증 케이스 순위 비교 결과가 아직 없습니다.")
@@ -234,6 +237,7 @@ class ReportPage(QWidget):
         charts.addWidget(er_card)
         charts.setSizes([500, 500])
         ll.addWidget(charts, 1)
+        ll.addWidget(self.strength)
 
         review = QWidget()
         rvl = QHBoxLayout(review)
@@ -309,11 +313,13 @@ class ReportPage(QWidget):
             self._rows, self._validation = [], None
             self._plot([])
             self._draw_overlay()
+            self.strength.show_run(None)
             return
         try:
             s = self._app.run_service.status(rid)
         except Exception as e:  # noqa: BLE001
             self.message.setText(describe_error(e))
+            self.strength.show_run(None)
             return
         paths = _files.report_paths(self._app.project_root, rid)
         self.status_label.setText(f"{status_label(str(s.status))} · {label(APPROVAL_KO, s.approval_state)}")
@@ -357,6 +363,7 @@ class ReportPage(QWidget):
             self.stage_combo.setCurrentText(cur)
         self._show_stage()
         self._show_ranks()
+        self.strength.show_run(rid if rd.has_strength(self._plan) else None)
 
     def _read_validation(self, rid: str) -> rd.ValidationView | None:
         """검증 케이스의 곡선·지표. 읽을 수 없는 실행(계획이 없는 실패 등)은 없는 것으로 본다."""
@@ -476,9 +483,10 @@ class ReportPage(QWidget):
         self.register_btn.setToolTip(self._register_why or REGISTER_TIP)
 
     def _plot(self, rows: list[dict[str, str]]) -> None:
-        """단계별 최적 후보(또는 검증 케이스)의 지표 오차: 가로 막대(라벨 겹침 없음), 5%·10% 기준선. 점수에 안 들어간 지표는 회색 "참고".
-        축 글은 `케이스 · 지표 이름`(한국어 지표 이름, `rd.METRIC_KO`)."""
+        """단계별 최적 후보(또는 검증 케이스)의 지표 오차: 가로 막대(라벨 겹침 없음), 5%·10% 기준선. 점수에 안 들어간 지표는 회색 "참고",
+        파손 전까지만 견준 단계가 견주지 않은 지표는 그리지 않는다. 축 글은 `케이스 · 지표 이름`(한국어 지표 이름, `rd.METRIC_KO`)."""
         self.figure.clear()
+        rows = [r for r in rows if not r.get("uncompared")]
         data = best_candidate_errors(rows)
         ax = self.figure.add_subplot(111)
         if not data:
@@ -529,13 +537,16 @@ class ReportPage(QWidget):
             v = self._picked_validation()
             curves = v.curves if v is not None else rd.best_curves(root, self.run_id, stage)
             obs = rd.stage_observations(root, stage)
+            best = rd.best_ids(root, self.run_id, self._plan).get(str(stage.get("stage_id")))
+            cand = next((c for c in rd.stage_candidates(root, self.run_id, stage) if c.candidate_id == best), None)
         except Exception:  # noqa: BLE001
-            curves, obs = {}, {}
+            curves, obs, cand = {}, {}, None
         self.overlay.set_cases(sorted(set(curves) | set(obs)))
         case = self.overlay.case()
         sim = curves.get(case, {}).get("simulated")
         drawn = {"후보": sim} if sim is not None else {}
         self.overlay.draw(obs.get(case), drawn, "후보", None, "단계 결과가 아직 없습니다.", scored=stage.get("kind") != "validate",
+                          until=rd.compare_until(cand, case),
                           filtered=rd.filtered_for_display(rd.judging_stage(self._plan, stage, case), obs.get(case), drawn))
 
     def _show_ranks(self) -> None:
