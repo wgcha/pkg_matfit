@@ -77,7 +77,7 @@ class LibrarySpace:
     file_kind: str                           # 파일 쓰기 기록에 남는 종류 이름의 앞부분
     what: str                                # 오류 글에서 부르는 말
     short: str
-    check_id: Callable[[str], None]          # 쓸 수 없는 ID면 INVALID_INPUT
+    require_id: Callable[[str], None]        # 쓸 수 없는 ID면 INVALID_INPUT
 
     @property
     def index_file(self) -> str:
@@ -98,7 +98,7 @@ class LibrarySpace:
 
     def is_id(self, recipe_id: object) -> bool:
         try:
-            self.check_id(recipe_id)  # type: ignore[arg-type]
+            self.require_id(recipe_id)  # type: ignore[arg-type]
         except MatfitError:
             return False
         return True
@@ -327,7 +327,7 @@ class RecipeLibraryStore:
         갱신하면 숨김을 푼다. 손상된 항목에는 쓰지 않는다(INVALID_STATE). `blobs` = 함께 둘 원본 파일
         (`<sha256>.<확장자>` → 바이트)."""
         sp = self._space
-        sp.check_id(recipe_id)
+        sp.require_id(recipe_id)
         if not _is_kind(kind):
             raise _error(ErrorCode.INVALID_INPUT, internal_error(f"{sp.what} 종류 형식 오류: {kind!r}"))
         if not isinstance(body, Mapping) or not isinstance(context, Mapping):
