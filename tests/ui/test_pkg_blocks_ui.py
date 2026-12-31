@@ -49,6 +49,18 @@ def _settle(pump) -> None:  # noqa: ANN001
     pump(lambda: False, 0.05)
 
 
+def _steady_y(pump, widget, win) -> int:  # noqa: ANN001
+    """배치가 자리를 잡은 뒤의 세로 위치. 글이 나온 직후에는 설명 줄이 빠지기 전의 자리(한 줄 아래)를 한 번 거치므로, 다섯 번
+    이어서 같을 때까지 본다(느린 PC에서는 `_settle` 동안 이벤트가 한두 번만 돈다)."""
+    seen: list[int] = []
+
+    def same() -> bool:
+        seen.append(widget.mapTo(win, QPoint(0, 0)).y())
+        return len(seen) >= 5 and len(set(seen[-5:])) == 1
+    assert pump(same, 5.0), seen
+    return seen[-1]
+
+
 def _type(pump, table, row: int, col: int, text: str) -> None:  # noqa: ANN001
     """실제 키 입력: 칸을 고르고 첫 키로 편집기를 연 뒤(QTest.keyClick) 나머지를 치고(keyClicks) Return."""
     table.setFocus()
@@ -759,7 +771,7 @@ def test_live_issue_line_under_block_table(make_window, project, pump):
     lab = ed.issue_label
     assert lab.isVisibleTo(mp) and lab.text() == mp.pkg_message.text() and "dx 6.5 mm" in lab.text()
     assert lab.property("tone") == "danger"
-    y = lab.mapTo(win, QPoint(0, 0)).y()
+    y = _steady_y(pump, lab, win)
     assert 0 < y and y + lab.height() <= 720 - win.statusBar().height()     # 스크롤 없이 보임
     assert lab.mapTo(ed, QPoint(0, 0)).y() >= t.mapTo(ed, QPoint(0, 0)).y() + t.height()
     _type(pump, t, 1, C_DX, "abc")
