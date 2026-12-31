@@ -8,7 +8,6 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QTableWidgetItem, QVBoxLayout, QWidget
 
-from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.bend_strength import MEANING_KO, SURFACE_NOTE, CaseStrength, StageStrength, load_text, stress_text
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
@@ -42,7 +41,7 @@ class StrengthCard(QFrame):
         for combo in (self.case_combo, self.layer_combo):
             combo.setMinimumWidth(120)
             combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)      # 실행을 바꿔 이름이 길어져도 잘리지 않게
-        self.table = theme.Table(("층", "재료", f"인장응력 [{U.STRESS}]", f"참고값표 범위 [{U.STRESS}]", "뜻"), NO_ROWS)
+        self.table = theme.Table(("층", "재료", "인장응력 [MPa]", "참고값표 범위 [MPa]", "뜻"), NO_ROWS)
         self.table.setSelectionMode(self.table.SelectionMode.NoSelection)
         self.table.setFocusPolicy(Qt.NoFocus)
         self.warning = QLabel("")                               # 값을 믿기 어려운 까닭
