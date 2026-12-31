@@ -515,7 +515,7 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 #### 9.7.1 `plan_draft`가 받지 않는 칸
 | 칸 | 처리 | 쓰는 값 (출처) |
 | --- | --- | --- |
-| 굽힘 단계의 '맞출 목표' | 0.17.0부터 이름으로 받는다(`goal`). 기준을 낮추는 목표는 POLICY_DENIED `HUMAN_ONLY`(§9.3.1의 0.16.0) | `plan_builder.stage_defaults(test, keys)`, 준 `goal`이면 그 목표 |
+| 굽힘 단계의 '맞출 목표' | 0.17.0부터 이름으로 받는다(`goal`). 기준을 낮추는 목표는 POLICY_DENIED `HUMAN_ONLY`(§9.3.1의 0.17.0) | `plan_builder.stage_defaults(test, keys)`, 준 `goal`이면 그 목표 |
 | Stage `objective` | 입력 스키마에 없음 → `additionalProperties: false`로 INVALID_INPUT(`issues[].path = "stages[i].objective"`, hint `request_human_action`) | `domain/test_kinds.py:TestKind.objective`(`plan_builder.stage_defaults`) |
 | Stage `gate`(`policy`·`profile`·임계값) | 같음(`stages[i].gate`·`gate_policy`·`gate_profile` 전부) | 정책 `"stop"`(`StageRow.gate_policy` 기본), 프로필 `TestKind.gate_profile` |
 | `publish`(승인 방식·사전 승인 정책·출력) | 최상위 입력에 없음 | `plan_builder.DEFAULT_PUBLISH`(manual) |
