@@ -68,19 +68,21 @@ def test_same_rows_give_same_recipe_through_ui_and_plan_builder(kw):
 
 
 def test_gui_new_row_rule_matches_draft_rule():
-    """GUI [Stage 추가](`StagePage.add_stage`)는 `_defaults(test)`·`cases_for(test)`·`suggested_evaluations`로 행을 만든다
-    — 같은 시험이면 `draft_recipe` 행과 같은 dict. 변수를 고르면 목표가 따라간다(`StageRow.set_keys`)."""
+    """GUI [Stage 추가](`StagePage._new_row`)는 `stage_defaults(test, keys)`·`cases_for(test)`·`suggested_evaluations`로 행을 만든다
+    — 같은 시험이면 `draft_recipe` 행과 같은 dict. 변수를 나중에 고르면 목표가 따라간다(`StageRow.set_keys`)."""
     stage_page = pytest.importorskip("ap_pkg_matfit.ui.pages.stage_page")
+    page = SimpleNamespace(model=PB.StageModel(), _speed_removed=(), adaptive_check=SimpleNamespace(isChecked=lambda: True))
+    cases, keys = ("bend_a_front", "bend_a_rear"), ("die.static_e",)
     for test in ("bending.3point@1", "impact.compact@1", "impact.chit@1"):
-        assert stage_page._defaults(test) == PB.stage_defaults(test)
-    obj, gate = stage_page._defaults("bending.3point@1")
-    gui = PB.StageRow(stage_id="s1", test="bending.3point@1", cases=("bend_a_front", "bend_a_rear"),
-                      max_evaluations=PB.suggested_evaluations(1), optimizer=PB.ADAPTIVE_OPTIMIZER, objective=obj,
-                      gate_profile=gate)
-    gui.set_keys(("die.static_e",))
-    recipe, issues = _draft(drafts=[PB.StageDraft("s1", "bending.3point@1", (), ("die.static_e",))])
+        row = stage_page.StagePage._new_row(page, test, ())
+        assert (row.objective, row.gate_profile) == PB.stage_defaults(test)
+    at_once = stage_page.StagePage._new_row(page, "bending.3point@1", cases, keys)
+    later = stage_page.StagePage._new_row(page, "bending.3point@1", cases)
+    later.set_keys(keys)
+    later.max_evaluations = PB.suggested_evaluations(1)
+    recipe, issues = _draft(drafts=[PB.StageDraft(at_once.stage_id, "bending.3point@1", (), keys)])
     assert issues == []
-    assert recipe["stages"] == [gui.to_dict()]
+    assert recipe["stages"] == [at_once.to_dict()] == [later.to_dict()]
 
 
 def test_draft_recipe_round_trips_through_stage_model():
