@@ -48,6 +48,7 @@
 | 35 | [stage35-direct-mount.md](stage35-direct-mount.md) | 소형충격 직접 부착: 지그·PCB 없이 패키지를 시험기 충격면에 놓는 하중 조건, 충격면 연결(TIED / 접촉만), 뒤집은 후면, 접촉 번호 |
 | 36 | [stage36-fill-slots.md](stage36-fill-slots.md) | 동시 해석 칸 비우지 않기: 계획에 '한 회차의 해석 수'가 없는 피팅 단계는 다음 결과 없이 낼 수 있는 후보를 한 번에 받아 해석 하나가 끝나면 바로 다음을 넣음(결과 바이트 불변), 5번 탭 '대기 N개' |
 | 37 | [stage37-shared-slots.md](stage37-shared-slots.md) | 실행 여러 개 함께 돌리기: PC 전체 공유 동시 해석 자리(솔버 실행 설정마다, 로컬 데이터 폴더 job_slots.sqlite3), worker가 실행 중 칸이 남으면 다음 대기 실행을 보조 프로세스(worker --once)로 |
+| — | [pkg-mesh-size.md](pkg-mesh-size.md) | 패키지 메쉬 크기 조절: 굽힘 시험 레시피의 크기 칸(바꾼 값만 저장), 확정 해시·실행까지 잇는 길, 요소 수 어림과 경고 |
 | — | [test-kind.md](test-kind.md) | 시험 종류 설명서(TestKind): 시험 목록·이름·기본값·탭을 한곳에서, 새 시험 더하는 법 |
 
 ## 1. 레이어 위치와 import 규칙

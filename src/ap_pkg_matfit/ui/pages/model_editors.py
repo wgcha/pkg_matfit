@@ -19,11 +19,13 @@ from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.geometry import (MAX_BLOCKS, MAX_LAYERS, Block, Layer, PackageSpec, block_centers,
                                            block_layer_indices, block_z_ranges, material_modes, mold_indices,
                                            package_height, validate_package)
+from ap_pkg_matfit.domain.pkg_mesh import PKG_MESH_LABELS, PKG_MESH_LIMITS, PkgMesh, own_values, resolve_mesh
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui.pages.friction_box import FrictionBox, align_form_labels, in_range
 from ap_pkg_matfit.ui.pages.test_panel import FIELD_WIDTH
+from ap_pkg_matfit.ui.pkg_mesh_note import mesh_note
 from ap_pkg_matfit.ui.pkg_preview import fmt_mm, overlap_targets
 from ap_pkg_matfit.ui.pages.case_loads import CaseLoadTable  # noqa: E402 - 예전 import 경로 호환
 
@@ -1476,13 +1478,17 @@ class JigEditor(QWidget):
 class BendMethodEditor(QWidget):
     """굽힘 시험 레시피(방법) 지그·치수(단계 18 E): 시험(3점/4점, 그 방법 케이스가 없을 때만 바꿈), 지그 칸(덮어쓰기,
     0 = 프로필 기본, 묶음은 `jig_groups` 그대로), 받침·압자 재질(`elastic_jig` 시험), 지그↔시편 마찰(`FrictionBox` →
-    `BendMethod.friction_*`), 메쉬 설정(읽기 전용). 칸을 고치면 `edited`; 저장은 패널이 한다([미리보기]·[시험 레시피 확정]·
-    방법 전환·다시 읽기 때 `method()`를 저장). 손대지 않은 칸은 읽은 값(정확한 float)을 그대로 돌려준다(해시 그대로)."""
+    `BendMethod.friction_*`), 패키지 메쉬 크기(`BendMethod.pkg_mesh`: 메쉬 설정에서 바꾼 칸만). 칸을 고치면 `edited`; 저장은
+    패널이 한다([미리보기]·[시험 레시피 확정]·방법 전환·다시 읽기 때 `method()`를 저장). 손대지 않은 칸은 읽은 값(정확한 float)을 그대로 돌려준다(해시 그대로)."""
     edited = Signal()
 
     def __init__(self, tests: tuple[str, ...], parent: QWidget | None = None,
-                 defaults: Callable[[str], Mapping[str, float]] | None = None) -> None:
+                 defaults: Callable[[str], Mapping[str, float]] | None = None,
+                 mesh_of: Callable[[str], Any] | None = None, targets: Callable[[], Any] = tuple) -> None:
+        """`mesh_of` = 메쉬 설정 ID → `MeshSpec`(없거나 읽지 못하면 메쉬 크기 칸을 끈다), `targets` = 요소 수를 어림할 PKG들."""
         super().__init__(parent)
+        self._mesh_of, self._targets = mesh_of, targets
+        self._mesh_base: Any = None
         self._method: Any = None
         self._loading = False
         self._dirty = False
@@ -1493,7 +1499,7 @@ class BendMethodEditor(QWidget):
             self.test_combo.addItem(k.label if k is not None else tid, tid)
         self.mesh_label = QLabel("")
         theme.muted(self.mesh_label)
-        self.mesh_label.setToolTip("메쉬 설정은 시험 레시피에 고정입니다(실행 계획의 메쉬와 같아야 합니다).")
+        self.mesh_label.setToolTip("메쉬를 만드는 방식입니다. 요소 크기는 아래 '패키지 메쉬 크기'에서 바꿉니다.")
         self.jig_groups = jig_groups(lambda t: t in self.tests)
         self.spins: dict[str, dict[str, QDoubleSpinBox]] = {}
         self.groups: dict[str, QGroupBox] = {}
@@ -1527,6 +1533,30 @@ class BendMethodEditor(QWidget):
                     labels.append(item.widget())
             self.groups[tid] = box
             jig_col.addWidget(box)
+        self.mesh_box = QGroupBox("패키지 메쉬 크기 [mm]")
+        mesh_form = QFormLayout(self.mesh_box)
+        mesh_form.setVerticalSpacing(4)
+        mesh_form.setHorizontalSpacing(8)
+        self.mesh_spins: dict[str, QDoubleSpinBox | QSpinBox] = {}
+        for key, lab in PKG_MESH_LABELS.items():
+            lo, hi = PKG_MESH_LIMITS[key]
+            box_: QDoubleSpinBox | QSpinBox
+            if key == "min_elements_per_layer":
+                box_ = QSpinBox()
+                box_.setRange(int(lo), int(hi))
+                box_.setKeyboardTracking(False)
+            else:
+                box_ = _dspin(lo, hi, 1 if key == "max_aspect_ratio" else 3)
+                box_.setSingleStep(5.0 if key == "max_aspect_ratio" else 0.05)
+            box_.setFixedWidth(FIELD_WIDTH)
+            self.mesh_spins[key] = box_
+            name = QLabel(lab)
+            labels.append(name)
+            mesh_form.addRow(name, box_)
+        self.mesh_note = QLabel("")
+        self.mesh_note.setWordWrap(True)
+        mesh_form.addRow(self.mesh_note)
+        jig_col.addWidget(self.mesh_box)
         self.friction = FrictionBox()                   # 지그 묶음 아래 같은 열(칸 왼쪽 끝을 맞춘다)
         align_form_labels(labels + self.friction.labels())
         jig_col.addWidget(self.friction)
@@ -1556,6 +1586,8 @@ class BendMethodEditor(QWidget):
         for cb in (self.support_mat_combo, self.punch_mat_combo):
             cb.currentIndexChanged.connect(lambda *_a: self._changed())
         self.friction.edited.connect(self._changed)
+        for sp in self.mesh_spins.values():
+            sp.valueChanged.connect(lambda *_a: self._mesh_changed())
         self.test_combo.currentIndexChanged.connect(lambda *_a: self._test_changed())
         self.load(None)
 
@@ -1577,6 +1609,7 @@ class BendMethodEditor(QWidget):
             on = method is not None
             for w in (self.test_combo, self.support_mat_combo, self.punch_mat_combo, self.friction):
                 w.setEnabled(on)
+            self._load_mesh(method)
             if not on:
                 self.mesh_label.setText("")
                 self.warn_label.setVisible(False)
@@ -1601,6 +1634,7 @@ class BendMethodEditor(QWidget):
                 cb.setCurrentIndex(max(0, cb.findData(v)))
             self.friction.set_values(method.friction_static, method.friction_dynamic, method.friction_decay)
             self.mesh_label.setText(f"메쉬 설정: {method.mesh_id}")
+            self.refresh_mesh_note()
             own = [c.key for c in method.conditions if any(
                 getattr(c, f) is not None for f in ("jig_profile_id", "jig_overrides", "support_material",
                                                     "punch_material", "friction_static", "friction_dynamic",
@@ -1635,12 +1669,60 @@ class BendMethodEditor(QWidget):
         fs, fd, dc = self.friction.values()
         return replace(m, test_id=tid, jig_profile_id=m.jig_profile_id if same or kind is None else kind.default_jig,
                        jig_overrides=tuple(sorted(ov.items())), support_material=sm, punch_material=pm,
-                       friction_static=fs, friction_dynamic=fd, friction_decay=dc)
+                       friction_static=fs, friction_dynamic=fd, friction_decay=dc, pkg_mesh=self._pkg_mesh(m))
 
     def mark_saved(self, method: Any) -> None:
         """저장한 방법을 기준으로(칸은 그대로) 미저장 표시를 지운다."""
         self._method = method
         self._dirty = False
+
+    # ---------------------------------------------------------------- 패키지 메쉬 크기
+    def _load_mesh(self, method: Any) -> None:
+        """메쉬 설정에 방법 값을 얹어 칸을 채운다. 메쉬 설정을 읽을 수 없으면 칸을 끈다."""
+        self._mesh_base = None
+        if method is not None and self._mesh_of is not None:
+            try:
+                self._mesh_base = self._mesh_of(method.mesh_id)
+            except MatfitError:
+                pass                                    # 없는 메쉬 설정: 저장·미리보기가 까닭을 알린다
+        self.mesh_box.setEnabled(self._mesh_base is not None)
+        self.mesh_note.setText("")
+        if self._mesh_base is not None:
+            now = resolve_mesh(self._mesh_base, method.pkg_mesh)
+            for key, sp in self.mesh_spins.items():
+                sp.setValue(getattr(now, key))
+
+    def _pkg_mesh(self, m: Any) -> PkgMesh:
+        """화면의 메쉬 크기(메쉬 설정과 같은 칸은 비움). 손대지 않은 칸은 읽은 값 그대로."""
+        if self._mesh_base is None:
+            return m.pkg_mesh
+        old = resolve_mesh(self._mesh_base, m.pkg_mesh)
+        vals: dict[str, Any] = {}
+        for key, sp in self.mesh_spins.items():
+            o, v = getattr(old, key), sp.value()
+            digits = 0 if isinstance(sp, QSpinBox) else sp.decimals()
+            vals[key] = o if abs(in_range(sp, o) - v) <= 0.5 * 10.0 ** -digits else v
+        return own_values(self._mesh_base, PkgMesh(**vals))
+
+    def refresh_mesh_note(self) -> None:
+        """대상 PKG의 요소 수 어림과 경고(칸·대상·위치 조건이 바뀔 때)."""
+        if self._mesh_base is None or self._method is None:
+            return
+
+        def sizes(spec: Any) -> tuple[float, float, float, int]:
+            return spec.target_size_x_mm, spec.target_size_y_mm, spec.max_size_z_mm, spec.min_elements_per_layer
+
+        now = resolve_mesh(self._mesh_base, self._pkg_mesh(self._method))
+        swaps = {c.bend_line == "along_length" for c in self._method.conditions} or {False}
+        text, warned = mesh_note(tuple(self._targets()), sizes(now), sizes(self._mesh_base), now.max_aspect_ratio,
+                                 swaps=swaps)
+        self.mesh_note.setText(text or "대상 PKG를 켜면 요소 수를 보입니다")
+        theme.set_tone(self.mesh_note, "warning" if warned else "")
+
+    def _mesh_changed(self) -> None:
+        if not self._loading:
+            self.refresh_mesh_note()
+        self._changed()
 
     # ---------------------------------------------------------------- 내부
     def _show_group(self, tid: str) -> None:

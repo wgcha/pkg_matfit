@@ -21,6 +21,7 @@ from ap_pkg_matfit.application.bend_recipes import BLOCK_BEND_WARNING, BendMetho
 from ap_pkg_matfit.application.method_fields import clash_note, merge_edits
 from ap_pkg_matfit.application.recipe_combos import condition_key, condition_method
 from ap_pkg_matfit.domain.geometry import is_layered, is_specimen
+from ap_pkg_matfit.domain.pkg_mesh import resolve_mesh
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import combo_model as cm
 from ap_pkg_matfit.ui.bend_diagram import BendDiagram
@@ -60,9 +61,13 @@ def jig_test_panel(ctx: PanelContext) -> QWidget:
 class MethodTestPanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPanelFrame):
     """방법·조합 시험 탭(굽힘). `PanelContext.kinds` 중 연결 종류가 같은 시험이 방법의 시험 후보다."""
     form_fields = ("test_id", "jig_profile_id", "jig_overrides", "support_material", "punch_material",
-                   "friction_static", "friction_dynamic", "friction_decay")
+                   "friction_static", "friction_dynamic", "friction_decay", "pkg_mesh")
     check_labels = CHECK_LABELS
-    fixes = FIXES
+    fixes = {**FIXES,
+             "aspect_ratio": ("jig", "min_elements_per_layer",
+                              "가늘고 긴 요소가 있습니다 — 지그·치수의 패키지 메쉬 크기에서 층당 최소 요소 수나 평면 크기를 줄이세요. "
+                              "얇은 층 때문이면 종횡비 한도를 올리세요."),
+             "jacobian_positive": ("pkg", None, "찌그러진 요소가 있습니다 — PKG 층 두께와 지그·치수의 패키지 메쉬 크기를 확인하세요.")}
 
     def __init__(self, ctx: PanelContext, parent: QWidget | None = None) -> None:
         super().__init__(ctx.label or "시험", DESCRIPTION, parent, titles=COMBO_TITLES)
@@ -85,7 +90,8 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPane
 
         # ---------------------------------------------------------- 지그·치수(방법) + 예전 시험(케이스 단위)
         self._jig_defaults = getattr(app.project_service, "jig_defaults", None)
-        self.method_editor = BendMethodEditor(self.tests, defaults=self._jig_defaults)
+        self.method_editor = BendMethodEditor(self.tests, defaults=self._jig_defaults, targets=self._target_packages,
+                                              mesh_of=getattr(getattr(app, "profile_catalog", None), "mesh", None))
         legacy = (lambda tid: self._owns(tid) and getattr(TEST_KINDS.get(tid), "recipe_link", None) != self.link_kind)
         self.jig_editor = JigEditor(owns=legacy, defaults=self._jig_defaults)
         jig_body = QWidget()
@@ -148,7 +154,7 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPane
     def preview_builder(self, method: BendMethod) -> Callable[[Any, str], tuple[Any, dict[str, Any]]]:
         svc = self.svc
         try:
-            mesh = self._app.profile_catalog.mesh(method.mesh_id)
+            mesh = resolve_mesh(self._app.profile_catalog.mesh(method.mesh_id), method.pkg_mesh)
         except Exception:  # noqa: BLE001 - 단면 격자선 표시용
             mesh = None
 
@@ -179,7 +185,8 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPane
                 if w is not None:
                     w.setFocus(Qt.OtherFocusReason)
         elif tab == "jig":
-            group = self.method_editor.spins.get(self.method_editor.current_test(), {})
+            ed = self.method_editor
+            group = {**ed.spins.get(ed.current_test(), {}), **ed.mesh_spins}
             sp = group.get(key or "") or next(iter(group.values()), None)
             if sp is not None:
                 sp.setFocus(Qt.OtherFocusReason)
@@ -198,6 +205,14 @@ class MethodTestPanel(RecipeLibraryActions, ComboLinkState, MethodFlow, TestPane
 
     def show_conditions(self) -> None:
         self.conditions.load(self.method(), self._cases_by_key(self._method_id))
+
+    def _target_packages(self) -> tuple[Any, ...]:
+        m = self.method()
+        on = set(m.applies_to) if m is not None else set()
+        return tuple(p for p in self._packages if p.package_id in on)
+
+    def targets_shown(self) -> None:
+        self.method_editor.refresh_mesh_note()
 
     def fill_form(self, method: BendMethod | None) -> None:
         has_cases = bool(self._cases_by_key(self._method_id)) or any(st.cases for st in self._mine().values())

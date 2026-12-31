@@ -100,6 +100,9 @@ class MethodFlow:
     def show_conditions(self) -> None:
         """위치 조건 칸을 저장본과 케이스 수로 다시 채운다(위치 조건이 있는 시험만)."""
 
+    def targets_shown(self) -> None:
+        """대상 표를 다시 채운 바로 뒤(대상 PKG·화면 값이 바뀔 때마다). 대상에 따라 달라지는 안내가 있는 시험만."""
+
     def show_form(self, method: Any, form: bool) -> None:
         """폼을 저장본으로 채운다. form=False면 고치던 화면 값을 그대로 둔다."""
         if form:
@@ -344,6 +347,7 @@ class MethodFlow:
         cases = {p: st.cases for p, st in mine.items()}
         self.applies.load(self._packages, m.applies_to if m is not None else (), mine, previews, errors, cases,
                           enabled=m is not None)
+        self.targets_shown()
 
     def _fill_matrix(self) -> None:
         self.matrix.load([p.package_id for p in self._packages], list(self._methods), self._statuses, self._unlinked)
