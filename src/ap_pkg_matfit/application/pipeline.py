@@ -20,7 +20,7 @@ from ap_pkg_matfit.domain.hashing import canonical_json, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.plausibility import GUARD_GRADES, Grade, grade_rank
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, MaterialState, ParameterSet, check_key_overlap, make_lock, merge_with_lock,
-    verify_lock, with_raw_cards,
+    verify_lock, with_raw_cards, without_failure,
 )
 from ap_pkg_matfit.domain.objectives import (
     ComparisonSet, Evaluation, GateDecision, RankEntry, RankSummary, align_simulated, check_gate, compare_rank,
@@ -968,7 +968,8 @@ class RunExecutor:
             rate = stage_rate(case.test_id, st.lock_source, st.search.keys if st.search is not None else ()) \
                 if st.kind == "fit" else material_rate(case.test_id)
             if rate not in by_rate:
-                by_rate[rate] = with_raw_cards(model.resolve(params, plan.material_modes, rate), plan.raw_cards)
+                resolved = model.resolve(params, plan.material_modes, rate)
+                by_rate[rate] = with_raw_cards(without_failure(resolved) if st.no_failure else resolved, plan.raw_cards)
             # 요청별 카드 컨텍스트: 스냅샷 연결 케이스(예: chit)는 시험 레시피 MID 기저(model.k와 같은 매핑)
             out.append(EvalRequest(job_id, models[case.case_id], by_rate[rate],
                                    case_card_context(cctx, case, snapshots),

@@ -143,6 +143,18 @@ def with_raw_cards(state: MaterialState, cards: Sequence[RawMaterialCard]) -> Ma
     return replace(state, raw_cards=tuple(sorted(cards, key=lambda c: c.material)))
 
 
+EROSION_FIELDS = ("sigp1", "mxeps", "mxpres", "mneps")       # 파손(침식) 조건이 되는 재료 필드
+
+
+def without_failure(state: MaterialState) -> MaterialState:
+    """파손(침식) 조건을 뺀 재료 상태. 시험이 파손하기 전까지만 견주는 단계의 해석 입력에만 쓴다: 파라미터(확정값·내보내는 카드가 읽는
+    값)는 그대로다. 원본 카드에 적힌 파손 조건은 뺄 수 없다. 뺄 것이 없으면 받은 상태를 그대로 돌려준다."""
+    if not any(name in EROSION_FIELDS for m in state.materials for name, _ in m.fields):
+        return state
+    return replace(state, materials=tuple(
+        replace(m, fields=tuple((name, v) for name, v in m.fields if name not in EROSION_FIELDS)) for m in state.materials))
+
+
 class MaterialModel(Protocol):
     model_ref: str
     schema_version: int

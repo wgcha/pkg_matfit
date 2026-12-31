@@ -9,14 +9,19 @@ from typing import Any, Literal, Sequence
 
 from ap_pkg_matfit import __version__ as APP_BUILD
 from ap_pkg_matfit.domain.chit_spec import RigRecipe
-from ap_pkg_matfit.domain.curves import detect_failure
+from ap_pkg_matfit.domain.curves import CurveSeries, detect_failure
 from ap_pkg_matfit.domain.dupont_shear_spec import TapeShearRecipe
 from ap_pkg_matfit.domain.dupont_spec import TapeImpactRecipe
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.first_failure import first_failure
+from ap_pkg_matfit.domain.fit_goals import goal_of
 from ap_pkg_matfit.domain.friction import friction_issues
 from ap_pkg_matfit.domain.geometry import (
     BLOCK_BEND_TESTS_MSG, FRAME_TESTS, PackageSpec, is_compression, is_specimen, mixed_package_text, mixed_plan_text,
     package_test_issue, tape_material_of,
+)
+from ap_pkg_matfit.domain.goal_advice import (
+    FAILURE_NOT_SEARCHED, NO_FAILURE_IN_DATA, SLOPE_HINT, advise_before, used_material_names,
 )
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
@@ -36,6 +41,7 @@ from ap_pkg_matfit.domain.refs import ArtifactRef
 from ap_pkg_matfit.domain.specimens import CaseSpec
 from ap_pkg_matfit.domain.tape_case import empty_value_text
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
+from ap_pkg_matfit.domain.tests import auto_end_time_s
 
 from . import dupont_fit, example_mark
 from .material_card_library import CardEntry, read_project_card
@@ -67,6 +73,11 @@ NO_FAILURE_VALUE_MSG = ("파손 값이 없어 이대로 실행하면 점수를 �
                         "'탄소성+파단')")
 NO_FAILURE_DATA_MSG = ("케이스 {} 데이터에 파손이 없어 이대로 실행하면 점수를 내지 못하고 멈춥니다 — 파손 변위도 견주는 시험입니다. 하중이 뚝 "
                        "떨어지는 곳까지 잰 데이터를 3. 시험 케이스·데이터에서 등록하세요")
+# 파손 전까지만 견주는 단계('기울기만'·'기울기와 강도')는 해석에서 파손을 끈다. 원본 카드는 글자 그대로 쓰므로 끌 수 없다
+RAW_EROSION_MSG = ("재료 {}의 원본 카드에 파손 조건(*MAT_ADD_EROSION)이 있어 이 단계의 해석에서 파손을 끌 수 없습니다 — 해석이 시험보다 "
+                   "먼저 깨지면 그 앞까지의 곡선으로만 기울기를 견줍니다")
+FAILURE_MARGIN = 1.05       # 파손 전까지만 견주는 단계는 시험의 첫 파손 변위의 이 배까지만 푼다
+REPLAY_REF = "replay@1"     # 이전 실행의 후보를 그대로 내놓는 최적화기(다시 고르기). 계획 파일에는 쓸 수 없다
 # 다단 블록 PKG를 받는 시험 레시피 연결 종류: 굽힘(bend, 단계 16 PR A)·CHIT 시험기(rig, 단계 16 PR B)
 BLOCK_LINK_KINDS: tuple[str, ...] = ("bend", "rig")
 # 레시피에 validation이 없을 때 케이스 역할(role=validation)로 만드는 비교 세트 ID 접두(`role.<test_id>`, 한 시험 안에서
@@ -80,6 +91,20 @@ _WRONG_ROLE = {
                "앞 정적 단계의 확정값을 받게 하세요",
     "fixed": "피팅하지 않고 넣어 주는 값입니다 — 찾을 변수에서 빼고 재료 값에 직접 넣으세요"}
 # 역할 기반 검증의 비교 지표는 시험 종류별(TestKind.role_metric: 굽힘 최대 하중, 충격 최대 힘). 높을수록 우세, 동률 허용 3 %.
+
+
+def end_at_failure(case: CaseSpec, curve: CurveSeries, drop: float) -> CaseSpec:
+    """시험의 첫 파손 변위(× `FAILURE_MARGIN`)까지만 풀게 종료 시간을 줄인 케이스. 늘리지 않고, 종료 시간을 직접 정한 케이스와
+    변위로 종료 시간을 정하지 않는 시험은 그대로 둔다."""
+    kind, load = TEST_KINDS.match(case.test_id), dict(case.load)
+    now, speed = load.get("end_time"), load.get("velocity")
+    if case.end_time_manual or kind is None or not kind.goals or now is None or speed is None:
+        return case
+    try:
+        end = auto_end_time_s(kind.jig_kind, float(curve.x[0]), first_failure(curve, drop).x * FAILURE_MARGIN, float(speed), 0.0)
+    except MatfitError:
+        return case
+    return replace(case, load=tuple((k, min(v, end) if k == "end_time" else v) for k, v in case.load))
 
 
 def in_comparison_set(case: CaseSpec, group: ComparisonSet) -> bool:
@@ -146,6 +171,9 @@ class StagePlan:
     # 없이 낼 수 있는 후보를 한 번에 받아, 해석 하나가 끝나면 동시 해석 칸이 비지 않게 다음 후보를 바로 넣는다.
     # 후보 값·순서·결과는 같다(후보는 라운드 시작 때 정해지고, 범위 이동·조기 종료는 라운드 끝에서만 판단).
     fill_slots: bool = field(default=False, metadata={OMIT_DEFAULT: True})
+    # 해석에서 파손을 끈다(계약 stage38-bend-goals §4): 시험이 파손하기 전까지만 견주는 단계. 해석 입력의 침식 필드만 빼고, 찾는
+    # 값·확정값·내보내는 카드의 파손값은 그대로 둔다.
+    no_failure: bool = field(default=False, metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,12 +182,16 @@ class Continuation:
 
     `carried` Stage(앞 Wave 전부 + 같은 Wave의 다른 Stage)는 다시 풀지 않고 이전 실행 결과·Lock을 그대로 가져온다
     (실행 시작 때 결과 파일을 이 실행 폴더로 복사). `stage_id`의 첫 후보(c0001) = 이전 최선 후보이고, 해석 입력이 같으면
-    이전 해석 결과를 재사용한다."""
+    이전 해석 결과를 재사용한다.
+
+    `repick`(다시 고르기, 계약 stage38-bend-goals §6): 같은 `carried` 규칙으로, `stage_id`는 이전 실행이 푼 후보를 목표만 바꿔 다시
+    계산한다. 그 단계의 해석은 새로 내지 않는다. `parent_candidate_id`는 이전 최적 후보(없던 실행이면 "")."""
     parent_run_id: str
     stage_id: str
     parent_candidate_id: str
     carried: tuple[tuple[str, str], ...]      # (stage_id, 이전 실행의 result_dir)
     notes: tuple[str, ...] = ()               # 새 범위 판정(모니터·리포트 "탐색 범위")
+    repick: bool = field(default=False, metadata={OMIT_DEFAULT: True})
 
     def carried_ids(self) -> frozenset[str]:
         return frozenset(sid for sid, _d in self.carried)
@@ -510,13 +542,16 @@ class RecipeCompiler:
     def _stage_cases(self, stage: StageSpec) -> list[CaseSpec]:
         return [c for cid in stage.cases if (c := self._project.case(cid)) is not None and c.test_id == stage.test]
 
-    def _lacks_failure(self, ref: ArtifactRef, objective: ObjectiveSpec) -> str:
-        """시험 데이터에 파손이 없으면 그 케이스 이름, 있거나 데이터를 읽지 못하면 ""."""
-        try:
-            data = load_observation(self._files, ref.path)
-        except MatfitError:
-            return ""
-        return "" if detect_failure(data.target, objective.failure_rule)[0] else data.case_id
+    def _observed(self, refs: Sequence[ArtifactRef]) -> dict[str, CurveSeries]:
+        """케이스마다의 시험 곡선. 읽지 못한 데이터는 뺀다(다른 검사가 알린다)."""
+        out = {}
+        for ref in refs:
+            try:
+                data = load_observation(self._files, ref.path)
+            except MatfitError:
+                continue
+            out[data.case_id] = data.target
+        return out
 
     def _check_faster(self, stage: StageSpec, base: StageSpec, slow: Sequence[CaseSpec], path: str,
                       bad: Callable[[str, str], None], warn: Callable[[str, str], None]) -> None:
@@ -749,7 +784,9 @@ class RecipeCompiler:
             seen[st.id] = si
             if st.test not in reg.refs("test"):
                 bad(f"{path}.test", f"등록되지 않은 시험: {st.test}", ErrorCode.NOT_FOUND)
-            if st.optimizer.id not in reg.refs("optimizer"):
+            if st.optimizer.id == REPLAY_REF:
+                bad(f"{path}.optimizer.id", f"{REPLAY_REF}은 끝난 실행을 다시 고를 때만 쓰는 탐색 방법입니다 — 다른 탐색 방법을 고르세요")
+            elif st.optimizer.id not in reg.refs("optimizer"):
                 bad(f"{path}.optimizer.id", f"등록되지 않은 탐색 방법: {st.optimizer.id}", ErrorCode.NOT_FOUND)
             plugin_refs.update({st.test, st.optimizer.id})
             if not st.cases:
@@ -912,14 +949,33 @@ class RecipeCompiler:
             gate = lookup(lambda: self._catalog.gate(st.gate.profile, st.gate.policy), f"{path}.gate")
             if gate is not None:     # '경고만 하고 계속'이 넘기는 미달 사유는 `check_gate`가 정한다(실제·가상 데이터 같음)
                 gate = replace(gate, policy=st.gate.policy)
-            if mode == "recipe" and objective is not None and judges_failure(objective):
+            goals = test_kind.goals if test_kind is not None else ()
+            before_failure = mode == "recipe" and objective is not None and objective.compare_range == "before_failure"
+            judged = mode == "recipe" and objective is not None and judges_failure(objective)
+            curves = self._observed(obs) if judged or before_failure or (mode == "recipe" and goals) else {}
+            told: set[str] = set()                # 아래 경고가 이미 말한 제안(같은 뜻을 두 번 알리지 않는다)
+            if judged:
+                hint = f". {SLOPE_HINT}" if goals else ""
                 breakable = set(materials) - {m for m, md in modes if md in ("elastic", "plastic")}     # 이 모델들은 파손 값을 쓰지 않는다
                 if not raw_names and {f"{m}.{n}" for m in breakable for n in EROSION_PARAMS}.isdisjoint(
                         (*base_keys, *lock_keys, *st.material_keys)):
-                    warn(f"{path}.material_keys", NO_FAILURE_VALUE_MSG.format(", ".join(materials)))
-                for ref in obs:
-                    if shows := self._lacks_failure(ref, objective):
-                        warn(f"{path}.cases", NO_FAILURE_DATA_MSG.format(shows))
+                    warn(f"{path}.material_keys", NO_FAILURE_VALUE_MSG.format(", ".join(materials)) + hint)
+                    told.add(FAILURE_NOT_SEARCHED)
+                for cid, curve in curves.items():
+                    if not detect_failure(curve, objective.failure_rule)[0]:
+                        warn(f"{path}.cases", NO_FAILURE_DATA_MSG.format(cid) + hint)
+                        told.add(NO_FAILURE_IN_DATA)
+            if mode == "recipe" and goals:
+                names = None if raw_names else used_material_names(materials, mode_of, (*base_keys, *lock_keys, *st.material_keys))
+                for a in advise_before(test_kind, goal_of(goals, st.objective, st.gate.profile), st.material_keys, names, curves):
+                    if a.code not in told:
+                        warn(f"{path}.objective", a.message)
+            if before_failure:
+                cases = [c if (seen_curve := curves.get(c.case_id)) is None else
+                         end_at_failure(c, seen_curve, objective.failure_rule.drop_fraction) for c in cases]
+                for card in raw_cards:
+                    if "*MAT_ADD_EROSION" in card.text.upper():
+                        warn(f"{path}.objective", RAW_EROSION_MSG.format(card.material))
             lock_output = dict(st.outputs).get("lock")
             if st.lock_confirmation not in ("auto", "manual"):
                 bad(f"{path}.lock_confirmation", f"알 수 없는 결과 확정 방식: {st.lock_confirmation!r}")
@@ -935,7 +991,7 @@ class RecipeCompiler:
                 seed=derive_seed(recipe.seed, st.id), objective=objective, gate=gate,
                 lock_output=lock_output, lock_source=lock_source, result_dir=f"results/stage{si + 1}",
                 wave=waves[si], lock_confirmation=st.lock_confirmation,
-                fill_slots=st.optimizer.batch_size is None,
+                fill_slots=st.optimizer.batch_size is None, no_failure=before_failure,
             ))
         # Wave 검사: 같은 Wave 안 Lock 참조·탐색 키 겹침 금지
         for si, st in enumerate(recipe.stages):
