@@ -21,6 +21,7 @@ from tests.fixtures.broken_bend import write_recipe
 from tests.fixtures.make_project import (
     BASELINE, CASES, RECIPE_PATH, TRUE_PARAMS, ProjectFixture, make_project, submit_and_run, truth_curve,
 )
+from tests.integration.test_bend_strength_run import TWO_BENDS
 
 STAGE = "static_fit"
 KEYS = ("emc.static_e", "emc.tens_stress")
@@ -106,3 +107,11 @@ def test_other_models_still_cannot_search_failure_in_bending(tmp_path: Path) -> 
     write_recipe(fx, FULL.key, keys=("emc.static_e", "emc.tens_strain"))
     got = errors(fx.app())
     assert len(got) == 1 and got[0].startswith("emc.tens_strain: ")
+
+
+def test_other_models_are_only_warned_when_failure_is_off(tmp_path: Path) -> None:
+    """앞 단계의 확정값을 받는 굽힘 단계는 전부터 다른 모델의 파손 값을 받았다: 기울기 목표여도 계획을 막지 않고 알린다."""
+    fx = make_project(tmp_path, n_cases=1, validation=False)
+    (Path(fx.root) / RECIPE_PATH).write_text(TWO_BENDS, encoding="utf-8", newline="\n")
+    _plan, _profile, warnings = fx.app().run_service.compile_plan(RECIPE_PATH)
+    assert [w.message for w in warnings if FAILURE_OFF_MSG in w.message] == [f"emc.tens_strain: {FAILURE_OFF_MSG}"]

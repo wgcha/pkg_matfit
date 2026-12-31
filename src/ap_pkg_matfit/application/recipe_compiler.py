@@ -30,7 +30,7 @@ from ap_pkg_matfit.domain.cohesive import uses_param
 from ap_pkg_matfit.domain.dupont_identify import STATIC
 from ap_pkg_matfit.domain.hardening import RATE_EXAMPLE, RATE_KEYS, RATE_PAIR_MSG, RATE_WHERE, RateStart
 from ap_pkg_matfit.domain.material_cards import effective_material_modes
-from ap_pkg_matfit.domain.material_modes import failure_keys, is_static_strength, mode_uses
+from ap_pkg_matfit.domain.material_modes import BRITTLE, failure_keys, is_static_strength, mode_uses
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, ParameterSet, RawMaterialCard, check_key_overlap, verify_lock,
 )
@@ -976,8 +976,9 @@ class RecipeCompiler:
                     if a.code not in told:
                         warn(f"{path}.objective", a.message)
             if before_failure:
-                for k in failure_keys(st.material_keys):
-                    bad(f"{path}.material_keys", f"{k}: {FAILURE_OFF_MSG}")
+                for k in failure_keys(st.material_keys):      # 다른 모델은 전에 받던 계획이라 알리기만 한다
+                    tell = bad if mode_of.get(k.partition(".")[0]) == BRITTLE else warn
+                    tell(f"{path}.material_keys", f"{k}: {FAILURE_OFF_MSG}")
                 cases = [c if (seen_curve := curves.get(c.case_id)) is None else
                          end_at_failure(c, seen_curve, objective.failure_rule.drop_fraction) for c in cases]
                 for card in raw_cards:
