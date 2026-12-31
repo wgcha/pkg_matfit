@@ -455,7 +455,8 @@ def _package_patch(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 MODE_HELP = (f"재료 모델 종류: {', '.join(f'{m} {MODE_KO[m]}' for m in LAYER_MATERIAL_MODES)}. brittle은 소성 없이 인장 파단응력"
-             "(tens_stress, 필수)에서 깨진다")
+             "(tens_stress, 필수)에서 깨진다. ball_layer는 솔더 볼이 띄엄띄엄 놓인 층을 방향별 등가 탄성으로 바꾼다"
+             "(솔더 본래 rho·static_e와 채움 비율 ball_fill 필수)")
 _LAYER_ITEM = {"type": "object", "additionalProperties": False, "required": ["index"], "properties": {
     "index": {"type": "integer", "minimum": 0, "description": "package_get layers[].index(지금 있는 층만)"},
     "thickness_mm": {"type": "number", "description": "두께 mm(> 0)"},

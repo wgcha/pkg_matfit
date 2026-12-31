@@ -26,11 +26,12 @@ from ap_pkg_matfit.domain.goal_advice import (
 from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, content_hash, derive_seed, sha256_bytes
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO, KnowledgeBasis
 from ap_pkg_matfit.domain.knowledge.plausibility import Grade, check
+from ap_pkg_matfit.domain.ball_layer import BALL_LAYER, MIN_SOLDER_E
 from ap_pkg_matfit.domain.cohesive import uses_param
 from ap_pkg_matfit.domain.dupont_identify import STATIC
 from ap_pkg_matfit.domain.hardening import RATE_EXAMPLE, RATE_KEYS, RATE_PAIR_MSG, RATE_WHERE, RateStart
 from ap_pkg_matfit.domain.material_cards import effective_material_modes
-from ap_pkg_matfit.domain.material_modes import BRITTLE, failure_keys, is_static_strength, mode_uses
+from ap_pkg_matfit.domain.material_modes import BRITTLE, MODE_KO, failure_keys, is_static_strength, mode_uses
 from ap_pkg_matfit.domain.materials import (
     LockedMaterialSet, MaterialModel, ParameterSet, RawMaterialCard, check_key_overlap, verify_lock,
 )
@@ -79,6 +80,10 @@ FAILURE_OFF_MSG = ("이 단계의 '맞출 목표'는 해석에서 파손을 끄�
                    "바꾸거나 찾을 변수에서 빼세요")
 RAW_EROSION_MSG = ("재료 {}의 원본 카드에 파손 조건(*MAT_ADD_EROSION)이 있어 이 단계의 해석에서 파손을 끌 수 없습니다 — 해석이 시험보다 "
                    "먼저 깨지면 그 앞까지의 곡선으로만 기울기를 견줍니다")
+BALL_SOFT_MSG = (f"{{}} MPa는 솔더 합금의 E보다 훨씬 작습니다 — 재료 모델 '{MODE_KO[BALL_LAYER]}'은 채움 비율로 강성을 낮추므로, 이미 낮춘 "
+                 "값을 넣으면 두 번 낮아집니다. 솔더 본래 값(약 50000 MPa)을 넣으세요")
+BALL_GPU_MSG = (f"재료 {{}}의 모델 '{MODE_KO[BALL_LAYER]}'은 방향별 재료 카드(*MAT_ORTHOTROPIC_ELASTIC)를 씁니다. GPU Dyna가 이 카드를 "
+                "푸는지는 확인하지 못했으니 LS-DYNA 결과와 먼저 견주세요")
 FAILURE_MARGIN = 1.05       # 파손 전까지만 견주는 단계는 시험의 첫 파손 변위의 이 배까지만 푼다
 REPLAY_REF = "replay@1"     # 이전 실행의 후보를 그대로 내놓는 최적화기(다시 고르기). 계획 파일에는 쓸 수 없다
 # 다단 블록 PKG를 받는 시험 레시피 연결 종류: 굽힘(bend, 단계 16 PR A)·CHIT 시험기(rig, 단계 16 PR B)
@@ -664,6 +669,13 @@ class RecipeCompiler:
             if md == "plastic_erosion" and not any(f"{mat}.{n}" in base_keys for n in EROSION_PARAMS):
                 bad(f"baseline.{mat}", f"재료 모드 plastic_erosion에는 baseline 침식 키가 하나 이상 필요하다: "
                                        f"{', '.join(EROSION_PARAMS)}")
+        balls = [mat for mat, md in modes if md == BALL_LAYER]
+        for mat in balls:
+            e = project.baseline.get(f"{mat}.static_e")
+            if e is not None and e < MIN_SOLDER_E:
+                warn(f"baseline.{mat}.static_e", BALL_SOFT_MSG.format(f"{e:g}"))
+        if balls and profile.solver_mode == "gpu":
+            warn("execution_profile.solver_mode", BALL_GPU_MSG.format(", ".join(balls)))
         # 속도 항 짝의 한쪽만 재료 값에 있고 다른 쪽을 단계가 찾으면(함께 맞춤의 p 고정) 기준값만으로는 짝이 비어도 실행에서는 찬다
         searched_rates = {k for st in recipe.stages for k in st.material_keys if k.partition(".")[2] in RATE_KEYS} \
             if mode == "recipe" else set()

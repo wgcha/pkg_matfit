@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from ap_pkg_matfit.application.tape_fit import missing_coupon
+from ap_pkg_matfit.domain.ball_layer import ETA
 from ap_pkg_matfit.domain.material_modes import STRENGTH
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
@@ -77,6 +78,9 @@ def key_caution(test: str, key: str) -> KeyCaution | None:
             return None
         if n == "dynamic_e":
             return KeyCaution("충격 압축의 처음 기울기는 하중계 떨림이 섞여 탄성계수를 정하기 어렵습니다")
+    if n == ETA:                                # 볼층 등가
+        return (KeyCaution("볼층의 두께 방향 강성은 굽힘 곡선에 거의 나타나지 않습니다", "off") if kind.rate == "static" else
+                KeyCaution("볼층이 하중을 두께 방향으로 받는 시험이어야 정해집니다", "note"))
     if kind.rate == "static":
         if n == STRENGTH:                       # 취성 재료(탄성+파단)에서만 고를 수 있다
             return KeyCaution("깨질 때까지 잰 데이터가 있어야 정해지고, 해석은 요소 가운데의 응력으로 깨짐을 판단해 요소 크기가 달라지면 "

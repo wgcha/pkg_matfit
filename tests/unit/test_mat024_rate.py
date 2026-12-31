@@ -51,8 +51,8 @@ def _issues(values: dict, modes=()) -> dict[str, str]:  # noqa: ANN001
 
 # ---------------------------------------------------------------- 파라미터 표·배율
 
-def test_rate_keys_are_optional_dynamic_and_last():
-    assert tuple(SPECS)[-2:] == RATE_KEYS == ("cs_c", "cs_p")
+def test_rate_keys_are_optional_dynamic_and_near_the_end():
+    assert tuple(SPECS)[-4:-2] == RATE_KEYS == ("cs_c", "cs_p")
     c, p = SPECS["cs_c"], SPECS["cs_p"]
     assert (c.unit, c.lower, c.upper, c.default, c.role, c.optional) == ("1/s", 1e-2, 1e8, None, "dynamic", True)
     assert (p.unit, p.lower, p.upper, p.default, p.role, p.optional) == ("-", 0.5, 20.0, None, "dynamic", True)

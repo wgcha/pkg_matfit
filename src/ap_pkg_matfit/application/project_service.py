@@ -14,6 +14,7 @@ from typing import Callable, Iterable, Iterator, Mapping, Sequence
 import numpy as np
 
 from ap_pkg_matfit.domain import units as U
+from ap_pkg_matfit.domain.ball_layer import BALL_LAYER, BALL_ONLY
 from ap_pkg_matfit.domain.cohesive import COHESIVE, uses_param
 from ap_pkg_matfit.domain.curves import (
     AxisKind, BandSpec, CurveBand, CurveSeries, FailureRule, InstrumentQC, build_band,
@@ -30,7 +31,7 @@ from ap_pkg_matfit.domain.impact_record import first_impact, from_first_load, re
 from ap_pkg_matfit.domain.material_cards import (
     MaterialCardLink, check_card_id, check_material_key, effective_material_modes, link_of,
 )
-from ap_pkg_matfit.domain.material_modes import BRITTLE, BRITTLE_UNUSED, is_static_strength, mode_uses
+from ap_pkg_matfit.domain.material_modes import BRITTLE, BRITTLE_UNUSED, MODE_KO, is_static_strength, mode_uses, unsearchable
 from ap_pkg_matfit.domain.materials import ParameterSet, ParameterSpec
 from ap_pkg_matfit.domain.knowledge.catalog import BoundOrigin, MaterialFamily
 from ap_pkg_matfit.domain.search_bounds import KeyBounds, Limit, key_bounds
@@ -107,7 +108,11 @@ def fit_key_conflicts(model: object, baseline: ParameterSet, modes: Mapping[str,
         mat, _, name = k.partition(".")
         if not uses_param(modes.get(mat, "auto"), name):
             out[k] = ("점착 요소(cohesive) 재료의 카드에 쓰이지 않는 값" if modes.get(mat) == COHESIVE
+                      else f"{MODE_KO[BALL_LAYER]} 재료의 카드에 쓰이지 않는 값" if modes.get(mat) == BALL_LAYER
+                      else f"{MODE_KO[BALL_LAYER]} 재료에만 쓰는 값" if name in BALL_ONLY
                       else "점착 요소(cohesive) 재료에만 쓰는 값")
+        elif why := unsearchable(modes.get(mat, "auto"), name):
+            out[k] = why
         elif modes.get(mat) == BRITTLE and not mode_uses(BRITTLE, name):
             out[k] = BRITTLE_UNUSED
         elif modes.get(mat) == "plastic" and name in EROSION_PARAMS:
@@ -1400,6 +1405,8 @@ class ProjectService:
                            "탄성 모드 재료는 탐색 불가(PKG에서 재료 모델을 탄소성으로)")
                 elif modes.get(mat) == BRITTLE and not mode_uses(BRITTLE, name):
                     why = BRITTLE_UNUSED
+                elif unsearchable(modes.get(mat, "auto"), name):
+                    why = unsearchable(modes.get(mat, "auto"), name)
                 elif sr == "fixed":
                     why = "고정 물성(기준값으로만 씀)"
                 elif (sr != role and not (role == "joint" and (sr == "static" or name in joint))

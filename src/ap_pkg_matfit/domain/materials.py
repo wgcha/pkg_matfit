@@ -34,6 +34,7 @@ PARAM_UNITS: Mapping[str, str] = MappingProxyType({
     "coh_g1c_inf": U.FRACTURE_ENERGY, "coh_g2c_inf": U.FRACTURE_ENERGY,
     "coh_edot_g1": U.STRAIN_RATE, "coh_edot_g2": U.STRAIN_RATE,
     "cs_c": U.STRAIN_RATE, "cs_p": U.DIMENSIONLESS,
+    "ball_fill": U.DIMENSIONLESS, "ball_eta": U.DIMENSIONLESS,
 })
 
 
@@ -163,7 +164,7 @@ class MaterialModel(Protocol):
 
     def resolve(self, values: ParameterSet, modes: tuple[tuple[str, str], ...] = (),
                 rate: str = "dynamic") -> MaterialState:
-        """modes: 재료 키 → 모드("elastic"|"brittle"|"plastic"|"plastic_erosion"|"cohesive") 정렬 쌍. 빠진 재료는 auto.
+        """modes: 재료 키 → 모드("elastic"|"brittle"|"plastic"|"plastic_erosion"|"ball_layer"|"cohesive") 정렬 쌍. 빠진 재료는 auto.
         rate: 시험 속도 구분("static" 준정적 | "dynamic" 충격). 속도별 물성(예: 탄성계수)을 고른다."""
         ...
 

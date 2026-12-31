@@ -42,12 +42,13 @@ def card(values: dict[str, float], modes) -> str:
 # ---------------------------------------------------------------- 규칙과 카드
 
 def test_the_rule_of_each_mode() -> None:
-    names = ("rho", "nu", "static_e", "dynamic_e", "sigma_y", "etan", "swift_k", "cs_c", *MM.FAILURE_PARAMS, "coh_t0")
+    names = ("rho", "nu", "static_e", "dynamic_e", "sigma_y", "etan", "swift_k", "cs_c", *MM.FAILURE_PARAMS, "coh_t0", "ball_fill")
     used = {m: {n for n in names if MM.mode_uses(m, n)} for m in (*LAYER_MATERIAL_MODES, COHESIVE)}
     assert used["brittle"] == {"rho", "nu", "static_e", "dynamic_e", "tens_stress", "comp_pressure"}
     assert used["elastic"] == {"rho", "nu", "static_e", "dynamic_e"}
-    assert used["plastic"] == set(names) - {*MM.FAILURE_PARAMS, "coh_t0"}
-    assert used["auto"] == used["plastic_erosion"] == set(names) - {"coh_t0"}
+    assert used["plastic"] == set(names) - {*MM.FAILURE_PARAMS, "coh_t0", "ball_fill"}
+    assert used["auto"] == used["plastic_erosion"] == set(names) - {"coh_t0", "ball_fill"}
+    assert used["ball_layer"] == {"rho", "nu", "static_e", "ball_fill"}
     assert "coh_t0" in used[COHESIVE] and "tens_stress" not in used[COHESIVE]
     assert set(MM.MODE_KO) == {*LAYER_MATERIAL_MODES, COHESIVE}
 

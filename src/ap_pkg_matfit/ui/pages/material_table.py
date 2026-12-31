@@ -46,17 +46,19 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QStandardItemMode
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton,
                                QSplitter, QStyledItemDelegate, QStyleOptionViewItem, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ap_pkg_matfit.domain.ball_layer import BALL_LAYER, BALL_ONLY, ETA, ETA_DEFAULT, FILL
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED, COHESIVE
 from ap_pkg_matfit.domain.hardening import RATE_KEYS, law_from_params
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
-from ap_pkg_matfit.domain.knowledge.plausibility import ROOM_TEMPERATURE_KO, Grade
-from ap_pkg_matfit.domain.material_modes import BRITTLE, FAILURE_PARAMS, MODE_KO, STRENGTH, mode_uses
+from ap_pkg_matfit.domain.knowledge.plausibility import ROOM_TEMPERATURE_KO, Grade, model_hint
+from ap_pkg_matfit.domain.material_modes import BRITTLE, FAILURE_PARAMS, MODE_KO, STRENGTH, mode_uses, unsearchable
 from ap_pkg_matfit.domain.materials import ParameterSpec
 from ap_pkg_matfit.domain.search_bounds import (SOURCE_KO, KeyBounds, Limit, auto_rule_text, check_bounds,
                                                 key_bounds, model_lower)
 from ap_pkg_matfit.application.dupont_fit import NORMAL, SHEAR, frame_side
 from ap_pkg_matfit.application.material_card_library import values_match
 from ap_pkg_matfit.ui import theme
+from ap_pkg_matfit.ui.pages.ball_layer_dialog import effective_text
 from ap_pkg_matfit.ui.pages.coupon_editor import CouponEditor
 from ap_pkg_matfit.ui.pages.material_cards_page import CardInfo, set_chip, short_keyword
 
@@ -67,6 +69,8 @@ B_LO, B_HI, B_LIM_LO, B_LIM_HI, B_SRC = 2, 3, 4, 5, 6
 # (파라미터, 머리글, 표시 배율). 순서 = 열 순서.
 COLUMNS: tuple[tuple[str, str, float], ...] = (
     ("rho", "ρ [g/cm³]", RHO_SCALE), ("nu", "ν", 1.0), ("static_e", "E [MPa]", 1.0),
+    # 볼층 등가(PKG 보기에서 그 모델을 쓰는 재료가 있을 때만 보인다)
+    ("ball_fill", "채움 비율", 1.0), ("ball_eta", "두께 방향 효율 η", 1.0),
     ("sigma_y", "σy [MPa]", 1.0), ("etan", "Etan [MPa]", 1.0),
     ("tens_stress", "인장 파단응력 [MPa]", 1.0), ("tens_strain", "인장 파단변형률", 1.0),
     ("comp_pressure", "압축 파단압력 [MPa]", 1.0), ("comp_strain", "압축 파단변형률", 1.0),
@@ -110,7 +114,7 @@ class _View(NamedTuple):
 
 VIEWS: Mapping[str, _View] = {
     "pkg": _View(
-        frozenset(PARAMS) - {"dynamic_e", *RATE, *HARDENING, *COHESIVE_COLUMNS}, frozenset({"dynamic_e", *RATE, *HARDENING}),
+        frozenset(PARAMS) - {"dynamic_e", *RATE, *HARDENING, *COHESIVE_COLUMNS, *BALL_ONLY}, frozenset({"dynamic_e", *RATE, *HARDENING}),
         True,
         "경화식·동적 계수 열 보기", "PKG 저장",
         "칸을 두 번 눌러 초기값(기준값)을 고치고 [PKG 저장]을 누르면 저장됩니다. 최적화는 이 값에서 출발하며 시험 레시피를 "
@@ -174,6 +178,8 @@ _DEFAULTS: tuple[tuple[str, Mapping[str, float]], ...] = (
     ("underfill", {"rho": 1.7e-9, "nu": 0.3, "static_e": 8.0e3, "sigma_y": 60.0, "etan": 300.0, "tens_stress": 70.0,
                    "tens_strain": 0.03}),
 )
+# 볼층 등가: 재료 이름과 상관없이 솔더 본래 값에서 출발한다(채움 비율은 볼 치수로 정하므로 비워 둔다)
+_BALL_DEFAULTS = {"rho": 7.4e-9, "nu": 0.35, "static_e": 5.0e4, ETA: ETA_DEFAULT}
 _FALLBACK = {"rho": 2.0e-9, "nu": 0.3, "static_e": 1.0e4, "sigma_y": 100.0, "etan": 100.0, "tens_stress": 100.0,
              "tens_strain": 0.05}
 
@@ -243,7 +249,9 @@ def _two_lines(head: str) -> str:
     return re.sub(r" (?=I+\b|\[)", "\n", head, count=1)
 
 
-def default_props(material: str) -> Mapping[str, float]:
+def default_props(material: str, mode: str = "auto") -> Mapping[str, float]:
+    if mode == BALL_LAYER:
+        return _BALL_DEFAULTS
     key = material.lower()
     for prefix, props in _DEFAULTS:
         if key.startswith(prefix):
@@ -257,15 +265,16 @@ def applicable(mode: str, param: str) -> bool:
 
 
 def required(mode: str, param: str, swift_only: bool = False) -> bool:
-    """필수 칸. Swift만 쓰면 초기 항복이 K·ε0^n이라 σy는 필수가 아니다(비워야 한다). 취성은 강도(인장 파단응력)가 필수다."""
-    return (param in ("rho", "nu", "static_e") or (mode == BRITTLE and param == STRENGTH)
+    """필수 칸. Swift만 쓰면 초기 항복이 K·ε0^n이라 σy는 필수가 아니다(비워야 한다). 취성은 강도(인장 파단응력), 볼층 등가는 채움
+    비율이 필수다."""
+    return (param in ("rho", "nu", "static_e") or (mode == BRITTLE and param == STRENGTH) or (mode == BALL_LAYER and param == FILL)
             or (mode in ("plastic", "plastic_erosion") and param == "sigma_y" and not swift_only))
 
 
 def _shown_default(mode: str, param: str) -> bool:
-    """기준값이 없을 때 기본값을 채울 칸: 필수 칸 + 탄소성의 Etan + EROSION의 인장 파단변형률."""
+    """기준값이 없을 때 기본값을 채울 칸: 필수 칸 + 탄소성의 Etan + EROSION의 인장 파단변형률 + 볼층 등가의 η."""
     return (required(mode, param) or (mode in ("plastic", "plastic_erosion") and param == "etan")
-            or (mode == "plastic_erosion" and param == "tens_strain"))
+            or (mode == "plastic_erosion" and param == "tens_strain") or (mode == BALL_LAYER and param == ETA))
 
 
 class MaterialTable(QWidget):
@@ -274,6 +283,7 @@ class MaterialTable(QWidget):
     edited = Signal()                   # 사용자가 기준값이나 탐색 범위를 고쳤다(PKG 미저장)
     card_clicked = Signal(str)          # 재료카드 칸을 눌렀다(재료 키)
     propose_clicked = Signal()          # [재료 추천]을 눌렀다(단계 22 K2)
+    ball_clicked = Signal(str)          # [볼 치수로 계산]을 눌렀다(볼층 등가 재료 이름)
     agent_proposals_clicked = Signal()  # 에이전트 재료 제안 띠의 [보기]를 눌렀다(단계 22 K5 §9.4)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -304,6 +314,11 @@ class MaterialTable(QWidget):
         self.propose_btn = QPushButton("재료 추천")
         self.propose_btn.setVisible(False)
         self.propose_btn.clicked.connect(lambda _c=False: self.propose_clicked.emit())
+        # [볼 치수로 계산]: 볼층 등가 재료가 있을 때만 보인다
+        self.ball_btn = QPushButton("볼 치수로 계산")
+        self.ball_btn.setToolTip("볼 지름·간격·층 두께로 볼층 등가 재료의 채움 비율을 계산해 표에 넣습니다.")
+        self.ball_btn.setVisible(False)
+        self.ball_btn.clicked.connect(lambda _c=False: self.ball_clicked.emit(self.ball_material()))
         self.estimate_btn: QPushButton | None = None       # [초기값 추정]: 처음 테이프 보기로 바꿀 때 만든다
         self._estimator: Any = None
         self.note.setWordWrap(True)
@@ -324,6 +339,7 @@ class MaterialTable(QWidget):
         self._buttons = top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.addWidget(self.propose_btn)
+        top.addWidget(self.ball_btn)
         top.addWidget(self.extra_check)
         top.addStretch(1)
         ll.addLayout(top)
@@ -436,6 +452,7 @@ class MaterialTable(QWidget):
             self.table.horizontalHeaderItem(2 + k).setText(_two_lines(head) if v.values_first else head)
         self.extra_check.setText(v.extra_text)
         self._sync_extra()
+        self._sync_balls()
         self.note.setText(v.note)
         self.table.horizontalHeaderItem(C_FAM).setToolTip(
             "재료 종류(참고값표). 칸을 두 번 눌러 고릅니다. 종류를 지정하면 기준값·피팅 결과의 물리 타당성을 검사하고 참고값표 "
@@ -507,6 +524,36 @@ class MaterialTable(QWidget):
         other = (NORMAL if slot == "shear" else SHEAR).rates           # 속도 열은 지금 시편의 시험이 정하는 것만
         for p in VIEWS[self.view].extra:
             self.table.setColumnHidden(COLUMN_OF[p], not on or p in other)
+
+    # ---- 볼층 등가(계약 ball-layer §5)
+    def ball_materials(self) -> list[str]:
+        return [m for m, md in self._rows if md == BALL_LAYER] if self.view == "pkg" else []
+
+    def ball_material(self) -> str:
+        """[볼 치수로 계산]의 대상: 고른 줄이 볼층이면 그 재료, 아니면 채움 비율이 빈 첫 볼층, 모두 차 있으면 첫 볼층("" = 없음)."""
+        balls, r = self.ball_materials(), self.table.currentRow()
+        if 0 <= r < len(self._rows) and self._rows[r][0] in balls:
+            return self._rows[r][0]
+        return next((m for m in balls if not self.cell_text(m, FILL).strip()), balls[0] if balls else "")
+
+    def _sync_balls(self) -> None:
+        """볼층 재료가 있을 때만 그 열과 단추를 보인다."""
+        on = bool(self.ball_materials())
+        for p in BALL_ONLY:
+            self.table.setColumnHidden(COLUMN_OF[p], not on)
+        self.ball_btn.setVisible(on)
+
+    def row_values(self, material: str) -> dict[str, float]:
+        """이 재료 줄에 적힌 값(내부 단위). 비었거나 숫자가 아닌 칸은 뺀다."""
+        prefix = f"{material}."
+        return {k.removeprefix(prefix): v for k, v in self.values()[0].items() if k.startswith(prefix)}
+
+    def _ball_tips(self) -> None:
+        """채움 비율 칸의 말풍선: 해석에 들어가는 등가 값."""
+        for mat in self.ball_materials():
+            it, v = self.table.item(self._row_of(mat), COLUMN_OF[FILL]), self.row_values(mat)
+            if it is not None and {"rho", "static_e", FILL} <= v.keys():
+                it.setToolTip("해석에 들어가는 값\n" + effective_text(v["rho"], v["static_e"], v[FILL], v.get(ETA, ETA_DEFAULT)))
 
     # ---- 채우기
     def set_bounds_context(self, specs: Mapping[str, ParameterSpec],
@@ -717,6 +764,7 @@ class MaterialTable(QWidget):
         """기준값 칸 배경: 주의 호박색, 비물리 빨강(정상·미판정은 없음). 툴팁 범위·한계·출처."""
         self._loading = True
         try:
+            self._ball_tips()
             for r, c in self._grade_marked:
                 it = self.table.item(r, c)
                 if it is None:
@@ -770,7 +818,8 @@ class MaterialTable(QWidget):
                          f"({LAYER_KO.get(f.limit_layer, f.limit_layer)}: {', '.join(f.limit_src)}){limit_mark(f)}")
         if f.relation:
             parts.append(f"물성 간 조건 {f.relation}")
-        return " · ".join(parts) + f"\n{ROOM_TEMPERATURE_KO}."
+        hint = model_hint(f)
+        return " · ".join(parts) + f"\n{ROOM_TEMPERATURE_KO}." + (f"\n{hint}" if hint else "")
 
     def grade_of(self, material: str, param: str) -> str:
         """기준값 칸 등급 표시(시험용): "" | caution | at_limit | unphysical(배경색으로)."""
@@ -998,7 +1047,7 @@ class MaterialTable(QWidget):
                 pending = card is not None and mat in self._pending_cards
                 card_vals = dict(card.values) if card is not None else {}
                 own = self._defaults.get(mat)
-                dflt = default_props(mat) if own is None else own
+                dflt = default_props(mat, mode) if own is None else own
                 for k, (p, _h, scale) in enumerate(COLUMNS):
                     it = QTableWidgetItem("")
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -1038,6 +1087,7 @@ class MaterialTable(QWidget):
         finally:
             self._loading = False
         self._grade_marked.clear()
+        self._sync_balls()
         self._update_card_marks()
         self._fit_card_column()
         self._fit_family_column()
@@ -1233,7 +1283,8 @@ class MaterialTable(QWidget):
     def _searched(self, mode: str, p: str) -> bool:
         """이 재료 모델이 탐색하는 계수인가(고정 물성이 아니고 그 모델이 쓴다). 탄성 모델과 원본 카드는 아무것도 탐색하지 않는다."""
         spec = self._specs.get(p)
-        return spec is not None and spec.role != "fixed" and mode not in ("elastic", RAW_MODE) and applicable(mode, p)
+        return spec is not None and spec.role != "fixed" and mode not in ("elastic", RAW_MODE) and applicable(mode, p) \
+            and not unsearchable(mode, p)
 
     def used_elsewhere(self, key: str, modes: Iterable[str]) -> bool:
         """이 표에는 행이 생길 수 없는 계수인데 그 재료를 `modes`(저장된 PKG·시편들이 쓰는 모델)로 쓰는 곳에서는 탐색하는가.
@@ -1561,8 +1612,8 @@ class MaterialTable(QWidget):
         self._user_edit()
         return n
 
-    def apply_estimate(self, values: Mapping[str, float]) -> int:
-        """[초기값 추정]의 값 {키: 값}을 저장 전 값으로 넣는다. 숨은 강성 열을 바꾸면 그 열을 펼친다. 바꾼 칸 수를 돌려준다."""
+    def apply_estimate(self, values: Mapping[str, float], source: str = "초기값 추정") -> int:
+        """[초기값 추정]·[볼 치수로 계산]의 값 {키: 값}을 저장 전 값으로 넣는다. source = 말풍선에 쓰는 단추 이름. 숨은 강성 열을 바꾸면 그 열을 펼친다. 바꾼 칸 수를 돌려준다."""
         rows, n = {m: i for i, (m, _md) in enumerate(self._rows)}, 0
         self._loading = True
         try:
@@ -1570,7 +1621,7 @@ class MaterialTable(QWidget):
                 mat, _, p = key.partition(".")
                 it = self._value_item(rows, mat, p)
                 if it is not None:
-                    self._put_value(it, p, float(v), "초기값 추정")
+                    self._put_value(it, p, float(v), source)
                     n += 1
         finally:
             self._loading = False

@@ -29,6 +29,7 @@ import math
 from dataclasses import dataclass, field, replace
 from typing import Iterable, Mapping, Sequence
 
+from ..ball_layer import BALL_LAYER, FILL
 from ..cohesive import COH_REQUIRED, COHESIVE, uses_param
 from ..hardening import RATE_KEYS, RATE_WHERE
 from ..material_modes import BRITTLE, ELASTIC_PARAMS, FAILURE_PARAMS, MODE_KO, STRENGTH, mode_uses
@@ -42,6 +43,7 @@ from .plausibility import AT_LIMIT_FRACTION, position
 BASE_PARAMS = ELASTIC_PARAMS
 EROSION_PARAMS = FAILURE_PARAMS
 ALL_HARDENING: tuple[str, ...] = tuple(dict.fromkeys(p for ps in HARDENING_PARAMS.values() for p in ps))
+_MODE_NEEDS = {COHESIVE: COH_REQUIRED, BRITTLE: (STRENGTH,), BALL_LAYER: (FILL,)}       # 모드의 필수 값(ρ·ν·E 말고)
 HISTORY_MIN = 3                    # 이력 중앙값을 쓰는 최소 건수(K4)
 VALUE_ORIGINS = ("history", "user", "team", "builtin", "agent")
 BOUND_ORIGINS = ("catalog", "history", "auto")       # auto = 제안 값 기준 자동 규칙(사용자 지정 범위를 지움)
@@ -242,8 +244,8 @@ def _plan_params(family: Family, inp: MaterialInput, specs: Mapping[str, Paramet
         # 탄성: 경화 값을 쓰지 않는다. 층이 자동이고 권장이 탄성이면 다른 경화 형식 값을 지운다(권장 모델을 따름).
         clears = tuple(p for p in ALL_HARDENING if p in have) if layer == "auto" else ()
         return [p for p in entries if p in BASE_PARAMS], clears, hint.mode, hint.hardening, notes
-    if hint.hardening == "none" or eff in (COHESIVE, BRITTLE):
-        # 층이 탄소성인데 권장이 탄성(경화 없음)이거나 점착 요소·취성: 경화 값은 건드리지 않는다
+    if hint.hardening == "none" or eff in (COHESIVE, BRITTLE, BALL_LAYER):
+        # 층이 탄소성인데 권장이 탄성(경화 없음)이거나 점착 요소·취성·볼층 등가: 경화 값은 건드리지 않는다
         return ([p for p in entries if mode_allows(eff, p) and p not in ALL_HARDENING], (), hint.mode, hint.hardening,
                 notes)
     keep = set(HARDENING_PARAMS.get(hint.hardening, ()))
@@ -344,8 +346,8 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
     overrides = overrides or {}
     want, clears, mode_hint, hardening, notes = _plan_params(family, inp, specs, overrides)
     have = inp.value_map()
-    if inp.mode in (COHESIVE, BRITTLE):
-        need = [p for p in (COH_REQUIRED if inp.mode == COHESIVE else (STRENGTH,))
+    if must := _MODE_NEEDS.get(inp.mode):
+        need = [p for p in must
                 if family.param(p) is None and p not in have and p not in overrides]
         if need:
             notes.append(f"참고값표에 값이 없는 필수 항목: {', '.join(need)} — 시험이나 제품 자료의 값을 직접 넣으세요")

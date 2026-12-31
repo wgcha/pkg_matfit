@@ -459,12 +459,13 @@ def _respond_chit(d: dict) -> SimulationResultPayload:
         eff = (num_e / vol, num_nu / vol)
 
     def layer_mat(b: dict) -> tuple[float, float]:
+        """층의 두께 방향 (E, ν). 볼층 등가는 옆 방향 E(`e`)와 다르다(`ec`)."""
         if eff is not None:
             return eff
         f = fields.get(b["material"])
         if f is None or "e" not in f:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"층 재료 {b['material']}의 e가 없다")
-        return float(f["e"]), float(f.get("pr", 0.3))
+        return float(f.get("ec", f["e"])), float(f.get("pr", 0.3))
 
     load_type, side = spec["load_type"], spec["side"]
     direct = load_type == "direct"      # 직접 부착: PCB가 없고 앞뒤 어느 쪽이든 팁이 패키지를 친다(붙임·접촉만은 구별하지 않는다)

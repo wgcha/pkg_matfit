@@ -11,6 +11,7 @@ import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from ap_pkg_matfit.domain.ball_layer import BALL_LAYER, plane_modulus
 from ap_pkg_matfit.domain.bend_strength import (
     UNKNOWN_STACK, BeamStress, BreakLoad, CaseStrength, StageStrength, beam_stress, case_strength,
 )
@@ -118,7 +119,7 @@ class BendStrengthService:
 
     def _moduli(self, run_id: str, plan: RunPlan, st: StagePlan, result: Any) -> tuple[dict[str, float], str]:
         """재료 → 이 단계가 끝났을 때의 탄성계수(기준값 ← 앞 단계의 확정값 ← 이 단계의 최적값), 또는 까닭. 원본 재료카드를 쓰는 재료의
-        기준값은 해석에 쓰이지 않으므로 뺀다."""
+        기준값은 해석에 쓰이지 않으므로 뺀다. 볼층 등가 재료는 굽힘을 받는 옆 방향 등가 E다."""
         best = result.get("best_parameters") if isinstance(result, dict) else None
         if not best:
             return {}, NO_BEST
@@ -128,7 +129,11 @@ class BendStrengthService:
             return {}, NO_LOCK
         raw = {c.material for c in plan.raw_cards}
         values = stage_values(plan.baseline, lock, decode(ParameterSet, best)).as_dict()
-        return {m: float(values[k]) for k in values if (m := k.partition(".")[0]) not in raw and k == f"{m}.{MODULUS}"}, ""
+        out = {m: float(values[k]) for k in values if (m := k.partition(".")[0]) not in raw and k == f"{m}.{MODULUS}"}
+        for m in (m for m, mode in plan.material_modes if mode == BALL_LAYER and m in out):
+            if (e := plane_modulus({k.partition(".")[2]: v for k, v in values.items() if k.startswith(f"{m}.")})) is not None:
+                out[m] = e
+        return out, ""
 
     def _case(self, plan: RunPlan, st: StagePlan, case: CaseSpec, ref: ArtifactRef, moduli: Mapping[str, float],
               chosen: int | None, ranges: Mapping[str, tuple[float, float]], passed: bool) -> CaseStrength:

@@ -10,6 +10,7 @@ from PySide6.QtCore import QEvent, QRectF, Qt
 from PySide6.QtGui import QFocusEvent
 from PySide6.QtWidgets import QApplication
 
+from ap_pkg_matfit.domain.ball_layer import BALL_ONLY
 from ap_pkg_matfit.domain.cohesive import COH_REQUIRED
 from ap_pkg_matfit.domain.geometry import is_tape, tape_package
 from ap_pkg_matfit.domain.tape_coupon import ARM_DEFAULTS, default_coupon
@@ -65,7 +66,7 @@ def test_pkg_only_project_looks_and_saves_as_before(make_window, project):
     assert mp.pkg_save_btn.text() == "PKG 저장" and not mp.coupon_editor.isVisibleTo(mp)
     assert mp.pkg_split.widget(1) is mp.pkg_preview
     mt = mp.material_table
-    assert _shown(mt) == set(PARAMS) - set(COHESIVE_COLUMNS) and mt.split.orientation() == Qt.Horizontal
+    assert _shown(mt) == set(PARAMS) - {*COHESIVE_COLUMNS, *BALL_ONLY} and mt.split.orientation() == Qt.Horizontal
     assert mt.extra_check.text() == "경화식·동적 계수 열 보기" and mt.extra_check.isChecked()
     assert mp.save_package(), mp.pkg_message.text()
     assert mp.pkg_message.text() == "PKG 저장됨 — 3점굽힘·소형충격에서 씁니다."
@@ -75,7 +76,7 @@ def test_pkg_only_project_looks_and_saves_as_before(make_window, project):
     # 테이프 쪽을 열어 보기만 하면 아무것도 쓰지 않고, 돌아와 저장해도 바이트까지 같다
     assert mp.show_side("tape") and mp.show_side("pkg")
     assert _files(project.root) == saved
-    assert _shown(mt) == set(PARAMS) - set(COHESIVE_COLUMNS) and mt.split.orientation() == Qt.Horizontal
+    assert _shown(mt) == set(PARAMS) - {*COHESIVE_COLUMNS, *BALL_ONLY} and mt.split.orientation() == Qt.Horizontal
     assert mp.save_package(), mp.pkg_message.text()
     assert _files(project.root) == saved
     assert _buttons(mp) == {"pkg": False, "tape": False} and mp.card_title.text() == "PKG"
