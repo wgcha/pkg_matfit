@@ -307,7 +307,7 @@ class TestDataPage(QWidget):
         self.trim_label.setWordWrap(True)
         self.toe_box = QCheckBox("처음 휜 구간 보정")     # 굽힘 데이터를 미리볼 때만 보인다(TestKind.toe)
         self.toe_box.setToolTip("시편이 자리 잡는 동안 하중이 휘어 오르는 앞부분을 곡선마다 찾아 없앱니다. 곧게 오르는 구간의 직선을 하중 0까지 "
-                                "늘려 만나는 변위를 새 0점으로 삼습니다. 그 구간까지 해석 모델에 넣었다면 끄세요. "
+                                "늘려 만나는 변위를 새 0점으로 삼습니다. 해석 곡선은 처음부터 곧은데 시험만 휠 때 켜세요. "
                                 "원본 파일은 그대로 보관합니다.")
         self.toe_label = QLabel("")
         self.toe_label.setWordWrap(True)
