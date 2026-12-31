@@ -88,8 +88,8 @@ def first_impact(curve: CurveSeries) -> CurveSeries:
                    history=(*curve.history, f"trim:0..{end}/{curve.x.size}"))
 
 
-def record_notes(x: np.ndarray, y: np.ndarray, lowpass_hz: float = 0.0) -> tuple[str, ...]:
-    """등록하기 전에 사용자가 고쳐야 할 것(없으면 빈 튜플). 끝점 번호는 `x`의 번호다. `lowpass_hz` = 데이터를 거른 뒤 견주는 시험이면
+def record_notes(x: np.ndarray, y: np.ndarray, lowpass_hz: float = 0.0, rows: np.ndarray | None = None) -> tuple[str, ...]:
+    """등록하기 전에 사용자가 고쳐야 할 것(없으면 빈 튜플). 끝점 번호는 점마다의 원본 행 번호 `rows`(없으면 `x`의 번호)다. `lowpass_hz` = 데이터를 거른 뒤 견주는 시험이면
     그 주파수(`TestKind.lowpass_hz`)."""
     i, top = first_load(y), float(np.abs(y).max())
     if top == 0:
@@ -121,7 +121,7 @@ def record_notes(x: np.ndarray, y: np.ndarray, lowpass_hz: float = 0.0) -> tuple
                    f"{100 * abs(zero) * rest / abs(impulse):.0f} % 틀립니다 — 모든 하중에서 {zero:.4g} N을 빼고 넣으세요")
     if end < x.size - 1:
         out.append(f"첫 충격은 {1e3 * float(x[end]):.4g} ms에 끝났는데 기록이 {1e3 * float(x[-1] - x[end]):.3g} ms 더 이어져 충격량이 "
-                   f"어긋나고 해석 종료 시간이 길어집니다 — 끝점을 {end} 근처로 줄이세요")
+                   f"어긋나고 해석 종료 시간이 길어집니다 — 끝점을 {end if rows is None else rows[end]} 근처로 줄이세요")
     return tuple(out)
 
 

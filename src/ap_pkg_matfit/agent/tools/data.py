@@ -181,6 +181,7 @@ def _mapping_dict(mp: curve_table.TableMapping | None) -> dict[str, Any] | None:
 
 
 def _range(a: np.ndarray) -> list[float | None] | None:
+    a = a[np.isfinite(a)]
     if a.size == 0:
         return None
     return [sig4(float(np.min(a))), sig4(float(np.max(a)))]
@@ -213,8 +214,7 @@ def _data_preview_table(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         used = None
     trim = pv.trim
     end = trim.end_index if trim is not None else None
-    x = pv.x[: end + 1] if end is not None else pv.x
-    y = pv.y[: end + 1] if end is not None else pv.y
+    x, y = (pv.x, pv.y) if end is None or pv.axis is None else (pv.axis.x[pv.axis.rows <= end], pv.axis.y[pv.axis.rows <= end])
     data = {
         "rows_n": int(pv.sniff.data.shape[0]), "mapping": _mapping_dict(used), "x_range": _range(x),
         "y_range": _range(y),

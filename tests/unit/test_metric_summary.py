@@ -16,6 +16,14 @@ def fd(x, y):
 RULE = FailureRule()
 
 
+def test_noise_before_loading_is_not_a_failure():
+    """저장 빈도가 높은 기록은 하중이 걸리기 전의 잡음이 여러 행 든다: 그 작은 봉우리의 급락은 파손이 아니다."""
+    y = np.r_[0.0, 0.2, 0.01, 0.15, 0.0, np.linspace(1.0, 30.0, 30), 4.0]
+    c = CurveSeries(np.arange(y.size) * 0.01, y, AxisKind.DISPLACEMENT, AxisKind.FORCE, "mm", "N", None)
+    assert detect_failure(c, RULE) == (True, 34)
+    assert detect_failure(CurveSeries(c.x[:-1], y[:-1], c.x_kind, c.y_kind, "mm", "N", None), RULE) == (None, None)
+
+
 def test_linear_stiffness():
     x = np.linspace(0, 2, 41)
     s = metric_summary(fd(x, 50 * x), None, RULE)
