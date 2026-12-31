@@ -32,8 +32,8 @@ LAYER_MATERIAL_MODES: tuple[str, ...] = ("auto", "elastic", "brittle", "plastic"
 MATERIAL_MODES: tuple[str, ...] = (*LAYER_MATERIAL_MODES, "card")
 MAX_LAYERS: int = 10
 # 다단 블록(단계 16): 블록 수·PKG 전체 층 수 한도, 블록 이름 형식, 평면 비교 허용차
-MAX_BLOCKS: int = 4
-MAX_TOTAL_LAYERS: int = 40
+MAX_BLOCKS: int = 5
+MAX_TOTAL_LAYERS: int = 50
 _BLOCK_NAME_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 _BLOCK_TOL = 1e-9
 _PUNCH_Z_TOL = 1e-6          # 4점 두 가압 원통 중심 z 차이 한도(mm)

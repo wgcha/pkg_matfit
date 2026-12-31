@@ -36,6 +36,7 @@ from ap_pkg_matfit.domain.materials import ParameterSet, ParameterSpec
 from ap_pkg_matfit.domain.knowledge.catalog import BoundOrigin, MaterialFamily
 from ap_pkg_matfit.domain.search_bounds import KeyBounds, Limit, key_bounds
 from ap_pkg_matfit.domain.refs import ArtifactRef
+from ap_pkg_matfit.domain.specimen_library import SpecimenLink, specimen_kind
 from ap_pkg_matfit.domain.specimens import CaseSpec, ImpactorSpec, ObservationSet, Specimen
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS, TestKind
 from ap_pkg_matfit.domain.tests import DT2MS_KEY, JigProfile, apply_jig_overrides, auto_end_time_s
@@ -202,7 +203,7 @@ def check_package_slot(old: PackageSpec | None, package: PackageSpec, *, allow_d
                        f"이하여야 한다({len(package.package_id)}자) — 시험 모델 이름 규칙", "package.package_id")
 
 
-def _coupon_card_issue(package: PackageSpec, material: str, card_kind: str) -> str:
+def coupon_card_issue(package: PackageSpec, material: str, card_kind: str) -> str:
     """테이프 시편 `package`의 재료 `material`에 그 종류(value|raw)의 카드를 쓸 수 없는 이유. 쓸 수 있거나 시편에 없는 재료, 테이프
     시편이 아닌 PKG면 "". 카드가 재료 모델을 정하므로 테이프는 점착 요소가 아니게 되고, 원본 카드 판은 E·밀도를 읽을 수 없다."""
     tape = tape_material_of(package)
@@ -213,6 +214,74 @@ def _coupon_card_issue(package: PackageSpec, material: str, card_kind: str) -> s
     if card_kind == "raw" and any(la.material == material for la in package.layers):
         return "시편의 판에는 원본 카드를 쓸 수 없습니다 — 값 카드를 고르거나 값을 직접 넣으세요"
     return ""
+
+
+def check_package(package: PackageSpec) -> None:
+    """PKG·시편 하나만 보고 하는 저장 검사(치수·재료 이름·재료 모델). 어기면 INVALID_INPUT."""
+    issues: list[Issue] = list(validate_package(package))
+    try:
+        material_modes(package)
+    except MatfitError as e:
+        issues.extend(e.issues or (Issue(e.code, "package", e.message),))
+    if issues:
+        raise MatfitError(ErrorCode.INVALID_INPUT, f"{'시편' if is_specimen(package) else '패키지'} 검사 실패: "
+                          + "; ".join(i.message for i in issues), issues=tuple(issues))
+
+
+def place_package(m: "ProjectManifest", package: PackageSpec, *, allow_drop_blocks: bool = False,
+                  names_blank: bool = False) -> "ProjectManifest":
+    """매니페스트에 PKG·시편을 넣은 것(순수, `ProjectService.update_package`의 규칙). 다른 종류로 바꾸면 라이브러리 연결을 뗀다."""
+    old = m.package(package.package_id)
+    check_package_slot(old, package, allow_drop_blocks=allow_drop_blocks)
+    for lk in m.material_cards:
+        if coupon_card_issue(package, lk.material, lk.kind):
+            part, metal = ("tape", "arm") if package.frame is None else ("frame", "panel")
+            name = "tape" if lk.material == tape_material_of(package) else metal
+            raise _invalid(f"재료 {lk.material}에 재료카드가 연결돼 있습니다 — 다른 재료 이름을 쓰세요",
+                           f"package.{part}.{name}_material")
+    if names_blank and m.package("") is not None:
+        if old is not None:
+            raise _invalid(f"이미 있는 PKG ID입니다: {package.package_id}", "package.package_id")
+        return replace(m, packages=tuple(p if p.package_id else package for p in m.packages),
+                       specimens=tuple(s if s.package_id else replace(s, package_id=package.package_id)
+                                       for s in m.specimens))
+    if old is None:
+        return replace(m, packages=m.packages + (package,))
+    if m.library_specimens and specimen_kind(old) != specimen_kind(package):
+        m = replace(m, library_specimens=tuple(k for k in m.library_specimens if k.package_id != package.package_id))
+    return replace(m, packages=tuple(package if p.package_id == package.package_id else p for p in m.packages))
+
+
+@dataclass(frozen=True, slots=True)
+class MaterialWrite:
+    """라이브러리 시편과 함께 넣는 재료 하나: 이 이름의 기준값과 재료카드 연결을 이것으로 바꾼다(재료 종류는 있을 때만)."""
+    material: str
+    values: tuple[tuple[str, float], ...] = ()
+    family: str = ""
+    card: CardEntry | None = None
+
+
+def with_library_package(m: "ProjectManifest", package: PackageSpec, link: SpecimenLink,
+                         writes: Sequence[MaterialWrite] = ()) -> "ProjectManifest":
+    """매니페스트에 라이브러리 시편(단계 40)과 그 재료를 넣고 참조를 적은 것(순수). 저장할 수 없으면 INVALID_INPUT."""
+    check_package(package)
+    names, fams = {w.material for w in writes}, {w.material: w.family for w in writes if w.family}
+    base = {k: v for k, v in m.baseline.as_dict().items() if k.partition(".")[0] not in names}
+    base.update({f"{w.material}.{k}": float(v) for w in writes for k, v in w.values})
+    cards = [lk for lk in m.material_cards if lk.material not in names]
+    cards += [MaterialCardLink(w.material, w.card.card_id, w.card.sha256, w.card.kind,
+                               "card" if w.card.kind == "raw" else str(w.card.mode)) for w in writes if w.card is not None]
+    families = [f for f in m.material_families if f.material not in fams]
+    families += [MaterialFamily(mat, fid, "user") for mat, fid in fams.items()]
+    m = replace(m, baseline=ParameterSet.of(base), material_cards=tuple(sorted(cards, key=lambda lk: lk.material)),
+                material_families=tuple(sorted(families, key=lambda f: f.material)))
+    m = place_package(m, package, allow_drop_blocks=True)
+    for w in writes:                         # 함께 쓰는 다른 시편에도 연결할 수 있는 카드여야 한다(`apply_material_card`와 같은 규칙)
+        for p in m.packages:
+            if w.card is not None and (why := coupon_card_issue(p, w.material, w.card.kind)):
+                raise _invalid(f"{p.package_id}의 재료 {w.material}: {why}", "material")
+    links = [k for k in m.library_specimens if k.package_id != link.package_id]
+    return replace(m, library_specimens=tuple(sorted([*links, link], key=lambda k: k.package_id)))
 
 
 def check_schema(schema: object) -> None:
@@ -239,6 +308,33 @@ def _test_kind(test_id: str) -> TestKind:
     if k is None:
         raise _invalid(f"알 수 없는 시험 종류: {test_id!r}", "test_id")
     return k
+
+
+TOE_UNCLEAR = ("곧게 오르는 구간이 뚜렷하지 않아 처음 휜 구간을 보정하지 않고 그대로 등록했습니다 — 끝점이 파손보다 너무 앞에 있거나, "
+               "끝까지 휘는 곡선이거나, 잡음이 큰지 확인하세요")
+TOE_MIXED = ("먼저 등록한 곡선과 새 곡선 가운데 한쪽만 처음 휜 구간을 보정했습니다. 0점이 서로 달라 평균이 어긋나니, [교체...]로 모든 "
+             "파일을 같은 설정으로 다시 등록하세요")
+
+
+def _toe_rows(info: object) -> list[tuple[str, float]]:
+    """등록 기록(`meta.json`의 `import`)에 남은 곡선마다의 (휜 구간을 찾은 결과, 옮긴 폭 mm). 덧붙이기 전 기록까지 따라간다."""
+    out: list[tuple[str, float]] = []
+    while isinstance(info, Mapping):
+        out += [(str(t.get("toe", "")), float(t.get("toe_mm", 0.0))) for t in info.get("trim") or ()]
+        info = info.get("previous_import")
+    return out
+
+
+def _toe_mixed(before: object, new: Sequence[curve_table.TrimInfo]) -> bool:
+    """덧붙이는 등록에서 한쪽에는 휜 구간을 없앤 곡선이, 다른 쪽에는 찾아 보지 않은 곡선이 있는가. `before` = 앞선 등록의 기록."""
+    old, now = _toe_rows(before), [(t.toe, t.toe_mm) for t in new]
+
+    def cut(rows: list[tuple[str, float]]) -> bool:
+        return any(status == "found" for status, _ in rows)
+
+    def unseen(rows: list[tuple[str, float]]) -> bool:
+        return not rows or any(status == "" for status, _ in rows)
+    return cut(old) and unseen(now) or cut(now) and unseen(old)
 
 
 def _impact_record(case: CaseSpec) -> bool:
@@ -338,6 +434,11 @@ class ProjectManifest:
     material_families: tuple[MaterialFamily, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
     # 탐색 범위 출처 표시(단계 22 K1, 키 정렬): 카탈로그·이력 기반 제안을 적용한 키. 비면 JSON·해시에서 빠진다.
     bound_origins: tuple[BoundOrigin, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+    # 라이브러리에서 불러왔거나 등록한 PKG·시편(단계 40): ID → 라이브러리 버전. 비면 JSON·해시에서 빠진다.
+    library_specimens: tuple[SpecimenLink, ...] = field(default=(), metadata={OMIT_DEFAULT: True})
+
+    def library_link(self, package_id: str) -> SpecimenLink | None:
+        return next((k for k in self.library_specimens if k.package_id == package_id), None)
 
     def family_of(self, material: str) -> str | None:
         return next((f.family_id for f in self.material_families if f.material == material), None)
@@ -753,6 +854,16 @@ class ProjectService:
             raise MatfitError(ErrorCode.NOT_FOUND, f"케이스 {case_id}의 관측 시험 데이터 없음")
         return load_replicates(self._files, dataset_meta_path(case.dataset_id))
 
+    def toe_shifts(self, case_id: str) -> tuple[float, ...]:
+        """등록할 때 처음 휜 구간을 없앤 곡선마다 0점을 옮긴 폭 [mm]. 없으면 빈 튜플."""
+        import json
+
+        case = self.load().case(case_id)
+        if case is None or case.dataset_id is None or not self._files.exists(dataset_meta_path(case.dataset_id)):
+            return ()
+        meta = json.loads(self._files.read_bytes(dataset_meta_path(case.dataset_id)))
+        return tuple(mm for status, mm in _toe_rows(meta.get("import")) if status == "found")
+
     def dataset_shared_from(self, case_id: str) -> str | None:
         """케이스 데이터셋이 다른 케이스에 등록된 것(케이스 복제로 공유)이면 그 케이스 ID, 아니면 None."""
         import json
@@ -962,35 +1073,28 @@ class ProjectService:
         `MAX_NEW_PACKAGE_ID`자 이하(조합 ID 규칙, 단계 17) — 이미 있는 PKG는 그대로 허용. 테이프 시편(단계 27 T2-1)도
         여기로 저장한다: 재료카드를 쓸 수 없는 재료 이름과, PKG와 테이프 시편이 서로의 ID를 덮는 저장은 거절한다. 빈 ID는
         거절한다. `names_blank` = 예전에 ID 없이 저장된 PKG에 ID를 정하는 저장: 그 PKG를 대신하고 시편 연결도 옮긴다."""
-        what = "시편" if is_specimen(package) else "PKG"
-        issues: list[Issue] = list(validate_package(package))
-        try:
-            material_modes(package)
-        except MatfitError as e:
-            issues.extend(e.issues or (Issue(e.code, "package", e.message),))
-        if issues:
-            raise MatfitError(ErrorCode.INVALID_INPUT, f"{'패키지' if what == 'PKG' else what} 검사 실패: "
-                              + "; ".join(i.message for i in issues), issues=tuple(issues))
+        check_package(package)
+        return self._mutate(lambda m: place_package(m, package, allow_drop_blocks=allow_drop_blocks,
+                                                    names_blank=names_blank))
 
+    def put_library_package(self, package: PackageSpec, link: SpecimenLink, writes: Sequence[MaterialWrite] = ()
+                            ) -> ProjectManifest:
+        """라이브러리 시편 저장(단계 40): 형상·재료 값·재료 종류·카드 연결·라이브러리 참조를 저장 한 번으로 쓴다. 카드 사본은 먼저
+        쓴다(저장이 거절되면 쓰지 않는 사본만 남는다)."""
+        with self.hold_lock():
+            with_library_package(self.load(), package, link, writes)         # 거절될 것이면 카드 사본도 남기지 않는다
+            for w in writes:
+                if w.card is not None and self._cards is not None:
+                    self._copy_card(*self._cards.card_files(w.card.card_id))
+            return self._mutate(lambda m: self._relink(with_library_package(m, package, link, writes)))
+
+    def set_library_link(self, link: SpecimenLink) -> ProjectManifest:
+        """PKG·시편의 라이브러리 참조만 바꿔 적는다(등록한 뒤). 없는 PKG·시편이면 NOT_FOUND."""
         def fn(m: ProjectManifest) -> ProjectManifest:
-            old = m.package(package.package_id)
-            check_package_slot(old, package, allow_drop_blocks=allow_drop_blocks)
-            for lk in m.material_cards:
-                if _coupon_card_issue(package, lk.material, lk.kind):
-                    part, metal = ("tape", "arm") if package.frame is None else ("frame", "panel")
-                    field = "tape" if lk.material == tape_material_of(package) else metal
-                    raise _invalid(f"재료 {lk.material}에 재료카드가 연결돼 있습니다 — 다른 재료 이름을 쓰세요",
-                                   f"package.{part}.{field}_material")
-            if names_blank and m.package("") is not None:
-                if old is not None:
-                    raise _invalid(f"이미 있는 PKG ID입니다: {package.package_id}", "package.package_id")
-                return replace(m, packages=tuple(p if p.package_id else package for p in m.packages),
-                               specimens=tuple(s if s.package_id else replace(s, package_id=package.package_id)
-                                               for s in m.specimens))
-            if old is None:
-                return replace(m, packages=m.packages + (package,))
-            return replace(m, packages=tuple(package if p.package_id == package.package_id else p
-                                             for p in m.packages))
+            if m.package(link.package_id) is None:
+                raise MatfitError(ErrorCode.NOT_FOUND, f"알 수 없는 패키지: {link.package_id}")
+            links = [k for k in m.library_specimens if k.package_id != link.package_id]
+            return replace(m, library_specimens=tuple(sorted([*links, link], key=lambda k: k.package_id)))
         return self._mutate(fn)
 
     def delete_package(self, package_id: str) -> ProjectManifest:
@@ -1003,7 +1107,8 @@ class ProjectService:
                 raise refusal
             linked = {s.specimen_id for s in m.specimens if s.package_id == package_id}
             return replace(m, packages=tuple(p for p in m.packages if p.package_id != package_id),
-                           specimens=tuple(s for s in m.specimens if s.specimen_id not in linked))
+                           specimens=tuple(s for s in m.specimens if s.specimen_id not in linked),
+                           library_specimens=tuple(k for k in m.library_specimens if k.package_id != package_id))
         return self._mutate(fn)
 
     def check_delete_package(self, package_id: str) -> None:
@@ -1305,7 +1410,7 @@ class ProjectService:
                               f"{LIBRARY_DAMAGED}: 다시 가져오기 ({card_id}: 재료 모델에 없는 파라미터 {unknown})",
                               issues=(Issue(ErrorCode.INVALID_STATE, f"materials.{card_id}", LIBRARY_DAMAGED),))
         for p in m.packages:
-            why = _coupon_card_issue(p, material, entry.kind)
+            why = coupon_card_issue(p, material, entry.kind)
             if why:
                 raise _invalid(why, "material")
         return entry, data, meta
@@ -1330,7 +1435,8 @@ class ProjectService:
         self._files.write_bytes_atomic(card_rel(entry.card_id, META_FILE, PROJECT_CARDS_DIR), meta,
                                        kind="material_card_copy_meta")
 
-    def _card_name(self, lk: MaterialCardLink) -> str:
+    def card_name(self, lk: MaterialCardLink) -> str:
+        """연결된 재료카드의 이름(프로젝트 사본을 읽을 수 없으면 카드 ID)."""
         try:
             return read_project_card(self._files, lk.card_id, lk.sha256)[0].name
         except MatfitError:
@@ -1388,7 +1494,7 @@ class ProjectService:
         kind = TEST_KINDS.get(test) if test else None
         rates = set(kind.rate_params) if kind is not None else set()
         joint = rates if role == "joint" and kind is not None and kind.rate_base == "joint" else set()
-        raw_names = {lk.material: self._card_name(lk) for lk in m.material_cards if lk.kind == "raw"}
+        raw_names = {lk.material: self.card_name(lk) for lk in m.material_cards if lk.kind == "raw"}
         family = kind.family if kind is not None else ""
         for mat in sorted(mats):
             for name, spec in specs.items():
@@ -1499,6 +1605,11 @@ class ProjectService:
         except MatfitError:
             return {}
 
+    def knows_family(self, family_id: str) -> bool:
+        """지금 재료 참고값표에 있는 재료 종류인가(연결된 참고값표가 없으면 묻지 않고 그렇다고 본다)."""
+        fn_ids = getattr(self, "_family_ids", None)
+        return not family_id or not callable(fn_ids) or family_id in set(fn_ids())
+
     def set_material_families(self, pairs: Mapping[str, tuple[str, str]]) -> ProjectManifest:
         """재료 분류 전체 교체(재료 키 → (family_id, by)). by ∈ user|agent. 빈 매핑 → 필드가 비어 바이트가 원래대로.
         family ID는 지금 병합 카탈로그에 있어야 한다(연결된 카탈로그가 없으면 형식만 본다)."""
@@ -1594,14 +1705,16 @@ class ProjectService:
 
     def import_table(self, sources: Sequence[Path], mapping: curve_table.TableMapping, case_id: str,
                      end_indices: Sequence[int | None] = (), band: BandSpec = BandSpec(),
-                     update_end_time: bool = True, append: bool = False) -> ObservationSet:
+                     update_end_time: bool = True, append: bool = False, toe: bool = False) -> ObservationSet:
         """시험 표 파일을 케이스 데이터셋으로 등록한다. append=True면 기존 반복 곡선 뒤에 덧붙인 새 데이터셋을,
         False면 새 파일만으로 된 데이터셋을 만들어 케이스에 연결한다(이전 데이터셋 파일은 지우지 않는다).
         복제로 다른 케이스의 데이터셋을 공유 중인 케이스와 예제 데이터(`example_loads`)가 든 케이스는 append여도 새 파일만으로 된
         데이터셋을 만든다.
         등록한 뒤 하중(종료 시간·속도)을 데이터에 맞추지 못하면 등록은 그대로 끝내고 이유를 `last_load_gap`에 남긴다.
         충격 기록(`TestKind.impact_record`)에서 사용자가 고쳐야 할 것과, 추측해서 읽었거나 x가 뒤로 간 구간을 뺀 파일은
-        `last_data_notes`에 남긴다. 여러 파일은 같은 매핑으로 읽으므로, 하중 부호가 첫 파일과 반대인 파일이 있으면 아무것도 등록하지 않는다."""
+        `last_data_notes`에 남긴다. 여러 파일은 같은 매핑으로 읽으므로, 하중 부호가 첫 파일과 반대인 파일이 있으면 아무것도 등록하지 않는다.
+        `toe` = 굽힘(`TestKind.toe`) 곡선마다 처음 휜 구간을 찾아 없앤다(`domain/toe`). 찾지 못한 파일은 그대로 등록하고 알린다. 원본
+        파일은 어느 쪽이든 그대로 보관한다."""
         self.last_load_gap, self.last_data_notes = "", ()
         case = self.load().case(case_id)
         if case is None:
@@ -1615,6 +1728,7 @@ class ProjectService:
         encodings: list[str] = []
         delimiters: list[str] = []
         impact = _impact_record(case)
+        toe = toe and _test_kind(case.test_id).toe
         datas: list[bytes] = []
         signs: list[int] = []
         for i, src in enumerate(sources):                   # 모두 읽을 수 있을 때만 프로젝트에 쓴다
@@ -1625,7 +1739,8 @@ class ProjectService:
                 sniff = curve_table.sniff_table(data)
                 axis = curve_table.read_axis(sniff, mapping)
                 # 이름(r01…)은 append면 아래서 다시 붙인다
-                curve, trim = curve_table.build_curve(data, mapping, end, sha256_bytes(data), f"r{i + 1:02d}", sniff, impact, axis)
+                curve, trim = curve_table.build_curve(data, mapping, end, sha256_bytes(data), f"r{i + 1:02d}", sniff, impact, axis,
+                                                      toe)
             except MatfitError as e:
                 raise MatfitError(e.code, name + e.message, retryable=e.retryable, detail=e.detail, issues=e.issues) from e
             sign = curve_table.load_sign(curve.y, mapping.x_kind)
@@ -1634,6 +1749,8 @@ class ProjectService:
                 raise _invalid(f"{name}하중 부호가 첫 파일({Path(sources[0]).name})과 반대입니다. 부호가 같은 파일끼리 나누어 "
                                "등록하세요", "sources")
             self.last_data_notes += tuple(name + n for n in (*sniff.notes, *curve_table.axis_notes(axis, mapping.x_kind)))
+            if trim.toe == "unclear":
+                self.last_data_notes += (name + TOE_UNCLEAR,)
             if impact and curve.x_kind == AxisKind.TIME:
                 self._note_record(curve, Path(src), len(sources), case, axis.rows)
             datas.append(data)
@@ -1651,6 +1768,8 @@ class ProjectService:
         }
         if append and self.dataset_shared_from(case_id) is None:
             curves, raw_refs, info = self._appended(case_id, curves, raw_refs, info)
+            if "previous_import" in info and _toe_mixed(info["previous_import"], trims):
+                self.last_data_notes += (TOE_MIXED,)
         # 복제 케이스가 원본 데이터셋을 공유 중이면 덧붙이지 않고 이 케이스용 새 데이터셋을 만든다(원본과 분리)
         obs = self._register_dataset(case_id, curves, band, tuple(raw_refs), None, import_meta=info)
         if update_end_time:

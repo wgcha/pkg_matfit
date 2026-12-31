@@ -28,7 +28,8 @@ from ap_pkg_matfit.domain.knowledge.plausibility import GUARD_GRADES, key_messag
 from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._tasks import start_task
-from ap_pkg_matfit.ui.view_models import common_job_failure, describe_error, format_event, format_summary, is_terminal
+from ap_pkg_matfit.ui.view_models import (common_job_failure, describe_error, format_event, format_summary, is_terminal,
+                                          run_time_text)
 from ap_pkg_matfit.ui.widgets import (Collapsible, ConvergenceChart, ElideBadge, FlowChart, OverlayChart, ParamCard,
                                       demo_banner)
 
@@ -254,7 +255,10 @@ class RunPanel(QWidget):
         self._ident_sig = None
         self.ident_label.setText("")
         self.ident_label.setVisible(False)
-        self.run_label.setText(f"실행 {run_id}" if run_id else "실행 없음")
+        # 실행 ID 속 숫자는 UTC(`Z`)라 시작 시각(서울)을 앞에 따로 보인다
+        when = run_time_text("", run_id) if run_id else ""
+        self.run_label.setText(("실행 " + (f"{when} · " if when != run_id else "") + run_id) if run_id else "실행 없음")
+        self.run_label.setToolTip(run_id or "")
         self.status_label.setText("실행 요청됨" if run_id else "-")
         self.status_label.setToolTip("")
         theme.set_badge(self.status_label, "info" if run_id else "neutral")

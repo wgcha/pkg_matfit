@@ -15,6 +15,7 @@ from ap_pkg_matfit.plugins.materials.plastic_erosion import PlasticErosion
 from tests.fixtures.approval_helpers import decision
 from tests.fixtures.broken_bend import write_recipe
 from tests.fixtures.make_project import BASELINE, CASES, RECIPE_PATH, make_project, submit_and_run, truth_curve
+from tests.fixtures.specimen_library import PKG, VALUES, Pc, load, project_of, register
 
 BALLS = {"emc.rho": 7.0e-9, "emc.nu": 0.35, "emc.static_e": 4.8e4, "emc.ball_fill": 0.25}
 TRUE = {"die.static_e": 1.2e5, "die.dynamic_e": 1.5e5}
@@ -45,3 +46,16 @@ def test_the_stiff_layer_is_found_through_a_ball_layer(tmp_path: Path) -> None:
     got = decoded_to_parameters(cards, {c.mid: c.title for c in cards if c.title}).as_dict()
     assert KW_002 in text and {k: got[k] for k in BALLS} == pytest.approx(BALLS)
     assert got["die.static_e"] == pytest.approx(TRUE["die.dynamic_e"], rel=0.05)                # 충격 카드의 E = 동적 E
+
+
+def test_a_ball_layer_specimen_comes_back_from_the_library(tmp_path: Path) -> None:
+    """시편 라이브러리(단계 40)에 등록해 다른 프로젝트에서 불러와도 모델과 채움 비율이 그대로다."""
+    pc = Pc(tmp_path)
+    pkg = dataclasses.replace(PKG, layers=(PKG.layers[0], dataclasses.replace(PKG.layers[1], material_model="ball_layer")))
+    a = pc.project("a", pkg, values={k: v for k, v in VALUES.items() if k.startswith("die.")} | BALLS | {"emc.ball_eta": 0.8})
+    register(a, pkg.package_id, "balls")
+    b = pc.project("b")
+    load(b, "balls")
+    m = project_of(b)
+    assert [la.material_model for la in m.packages[0].layers] == ["auto", "ball_layer"]
+    assert m.baseline == project_of(a).baseline and m.baseline.as_dict()["emc.ball_fill"] == 0.25

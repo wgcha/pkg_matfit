@@ -307,13 +307,17 @@ def box_faces(rects: Sequence[BlockRect], z_scale: float,
 
 def _cut_faces(rects: Sequence[BlockRect], z_scale: float,
                colors: dict[str, str]) -> tuple[np.ndarray, np.ndarray, list[str], list[tuple[str, str]]]:
-    """오버몰드가 있는 PKG의 `box_faces`: 몰딩에서 앞쪽(y < 첫 다이 중심)을 뺀 모양의 겉면만 낸다. 블록이 서로 붙고 감싸므로
-    전체를 한 격자의 칸으로 나누고 빈 칸과 맞닿은 면만 남긴다(칸 크기를 고르게 해 뒤 면이 앞에 그려지지 않는다)."""
+    """오버몰드가 있는 PKG의 `box_faces`: 몰딩에서 앞쪽(y < 가장 뒤 다이의 중심)을 뺀 모양의 겉면만 낸다(다이가 모두 보인다).
+    블록이 서로 붙고 감싸므로 전체를 한 격자의 칸으로 나누고 빈 칸과 맞닿은 면만 남긴다(칸 크기를 고르게 해 뒤 면이 앞에
+    그려지지 않는다)."""
     legend: dict[str, str] = {}
     for r in rects:
         for _name, mat, _z0, _z1 in r.layers:
             legend.setdefault(mat, colors.setdefault(mat, MATERIAL_COLORS[len(colors) % len(MATERIAL_COLORS)]))
-    cuts = {r.mold: r.cy for r in reversed(rects) if r.mold >= 0}          # 몰딩 → 첫 다이 중심 y
+    cuts: dict[int, float] = {}                                            # 몰딩 → 가장 뒤 다이의 중심 y
+    for r in rects:
+        if r.mold >= 0:
+            cuts[r.mold] = max(r.cy, cuts.get(r.mold, r.cy))
     step = max(max(r.length, r.width) for r in rects) / 16.0
 
     def lines(vals: Sequence[float], size: float) -> np.ndarray:
@@ -504,7 +508,8 @@ def _spread(vals: list[float], gap: float) -> list[float]:
 
 
 def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[Issue] = ()):  # noqa: ANN001
-    """평면(위)·단면 A–A(아래, y = 선택 블록 중심). 반환: 평면 축(블록 클릭 판정용), 그릴 것이 없으면 None."""
+    """평면(위)·단면 A–A(아래, y = 선택 블록 중심. 몰딩을 골랐는데 그 자리에 다이가 없으면 첫 다이 중심).
+    반환: 평면 축(블록 클릭 판정용), 그릴 것이 없으면 None."""
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch, Rectangle
 
@@ -625,7 +630,12 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
                                             arrowprops=dict(arrowstyle="<->", color=MARGIN_COLOR, linewidth=0.8)))
             tg = ax.annotate(fmt_mm(gy), xy=(x, (ya + yb) / 2), **gap)
             pl.free(tg, [((x, (ya + yb) / 2), (3, 0), "left", "center"), ((x, (ya + yb) / 2), (-3, 0), "right", "center")])
-    yA = s.cy if s.ok else 0.0
+    at = s                                          # 단면이 지나는 블록
+    if s.ok and s.overmold:
+        dies = [r for r in rects if r.ok and r.mold == s.index]
+        if dies and not any(r.y0 < s.cy < r.y1 for r in dies):
+            at = dies[0]
+    yA = at.cy if at.ok else 0.0
     pad = 0.06 * max(base.length, base.width)
     good = [r for r in rects if r.ok]               # 넘친 블록까지 다 보이게(A 표기도 그 바깥)
     xa0, xa1 = min(r.x0 for r in good), max(r.x1 for r in good)
@@ -694,7 +704,7 @@ def draw_plan_section(fig, pkg: PackageSpec | None, sel: int, issues: Sequence[I
     sx.set_ylim(-0.08 * zmax, top * 1.12)
     theme.style_axes(sx, grid_axis="y")
     sx.set_ylabel("z [mm]", fontsize=7)
-    sx.set_xlabel(f"x [mm] (단면 A–A, y = {s.label} 중심) · 두께 과장", fontsize=7)
+    sx.set_xlabel(f"x [mm] (단면 A–A, y = {at.label} 중심) · 두께 과장", fontsize=7)
     eng = fig.get_layout_engine()
     if eng is not None and hasattr(eng, "set"):
         eng.set(h_pad=0.02, w_pad=0.02)

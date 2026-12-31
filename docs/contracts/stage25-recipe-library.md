@@ -255,7 +255,7 @@ def register(self, kind, method_id, recipe_id, new: bool, base_rev, note="") -> 
 
 **바꾸기 확인 창** `RecipeUpdateDialog`: 바뀌는 값 표(값 · 지금 · 새 버전), 재확정이 필요한 조합 목록, 시험기 설정 고르기(있을 때, `shared` 문장도 같다), 안내(`warnings`), [vN로 바꾸기].
 
-구현 규칙: 두 패널에 같은 코드를 두지 않는다. 동작은 `ui/pages/recipe_library_actions.py`의 `RecipeLibraryActions`(믹스인) 하나, 창은 `ui/pages/recipe_library_dialogs.py`, 표시 이름·글은 Qt 없는 `ui/recipe_library_model.py`. 값 표시 이름은 `rig`는 `chit_model.FIELDS`, `bend`는 지금 지그 칸 이름을 다시 쓰고, 없는 경로는 경로 그대로 보인다. 삭제 기능은 없다(숨기기만).
+구현 규칙: 두 패널에 같은 코드를 두지 않는다. 동작은 `ui/pages/recipe_library_actions.py`의 `RecipeLibraryActions`(믹스인) 하나, 창은 `ui/pages/recipe_library_dialogs.py`(표·고르기·버튼 줄은 시편 라이브러리와 함께 쓰는 `library_dialogs.py`, 단계 40), 표시 이름·글은 Qt 없는 `ui/recipe_library_model.py`. 값 표시 이름은 `rig`는 `chit_model.FIELDS`, `bend`는 지금 지그 칸 이름을 다시 쓰고, 없는 경로는 경로 그대로 보인다. 삭제 기능은 없다(숨기기만).
 
 도움말(PR 111)이 main에 들어가면 `features.yaml`(버튼 4개·창 3개)과 `changelog.yaml`에 더한다. 그 전이면 PR 본문에 적는다.
 

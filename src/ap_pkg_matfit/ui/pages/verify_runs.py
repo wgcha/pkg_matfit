@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPlainTex
                                QWidget)
 
 from ap_pkg_matfit.application.events import MessageCode
+from ap_pkg_matfit.domain.local_time import seoul_text
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui import verify_model as vm
 from ap_pkg_matfit.ui._app import AppLike
@@ -222,7 +223,8 @@ class VerifyRunsPanel(QWidget):
                 t.setItem(r, R_STATUS, st)
                 t.setItem(r, R_DONE, _ro(f"{row.done}/{row.planned}"))
                 t.setItem(r, R_SHAPE, _ro(vm.grid_shape_text(row.n_variants, row.n_cases, row.excluded)))
-                t.setItem(r, R_TIME, _ro(run_time_text(row.created_utc, row.run_id), row.created_utc))
+                t.setItem(r, R_TIME, _ro(run_time_text(row.created_utc, row.run_id),
+                                         seoul_text(row.created_utc)))
         finally:
             t.blockSignals(False)
         self._select_row(self.run_id)

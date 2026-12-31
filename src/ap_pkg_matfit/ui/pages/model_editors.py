@@ -117,6 +117,8 @@ UP_DOWN_TIP = ("고른 층을 표에서 한 칸 옮깁니다(층 1 = PCB에 붙�
                "다시 확정해야 합니다.")
 UP_DOWN_TIP_BLOCK = "고른 층을 이 블록 안에서 한 칸 옮깁니다. 층 1 = 놓이는 블록 윗면(블록 1은 PCB)에 닿는 층."
 OVERMOLD_TEXT = "오버몰드(다이를 감싸는 몰딩)"
+MOLD_TIP = ("몰딩은 '놓이는 곳'으로 고른 블록 위에서 몰딩 평면과 겹치는 블록을 모두 감쌉니다. 나란히 놓은 다이 둘이나 "
+            "쌓은 다이 둘도 됩니다. 일부만 감싸려면 '놓이는 곳'이나 몰딩의 길이·폭·dx·dy를 바꾸세요.")
 _MOLD_ROLE = Qt.UserRole            # 블록 번호 칸: 오버몰드를 켰는가
 _MOLD_MEMO_ROLE = Qt.UserRole + 1   # 블록 번호 칸: 켜기 전 값과 켠 직후 값(끄면 되돌리기용)
 _BLOCK_PATH = re.compile(r"^package\.blocks\[(\d+)\](?:\.(\w+))?$")
@@ -246,7 +248,7 @@ class PackageEditor(QWidget):
         self.form.setHorizontalSpacing(12)
         self.form.setVerticalSpacing(6)
         self.form.addRow("패키지", self.package_label)
-        self.form.addRow("복합재(블록) 수 (1~4)", brow)
+        self.form.addRow(f"복합재(블록) 수 (1~{MAX_BLOCKS})", brow)
         self.form.addRow("길이 [mm]", self.length_spin)
         self.form.addRow("폭 [mm]", self.width_spin)
         self.form.addRow("층 수 (1~10)", self.layers_spin)
@@ -646,8 +648,9 @@ class PackageEditor(QWidget):
         return k > 0 and it is not None and bool(it.data(_MOLD_ROLE))
 
     def set_overmold(self, k: int, on: bool) -> None:
-        """블록 k를 몰딩으로 켜거나 끈다. 켤 때 다이 위에 올려 둔 블록이면 기판 위로 내리고 그 높이만큼 두껍게 하며(전체 높이와
-        다이 위 두께는 그대로), 다이를 감싸지 못하는 크기면 기판 크기로 맞춘다. 켠 뒤 고치지 않고 끄면 켜기 전 값으로 돌아간다."""
+        """블록 k를 몰딩으로 켜거나 끈다. 켤 때 다이 위에 올려 둔 블록이면 기판(블록 1과 크기가 같은 블록 중 맨 위) 위로 내리고
+        그 높이만큼 두껍게 하며(전체 높이와 다이 위 두께는 그대로, 나란하거나 쌓인 다이를 모두 감싼다), 다이를 감싸지 못하는
+        크기면 기판 크기로 맞춘다. 켠 뒤 고치지 않고 끄면 켜기 전 값으로 돌아간다."""
         if self._quiet or not self.block_mode or not (0 < k < self.block_table.rowCount()) or on == self.is_overmold(k):
             self._update_overmold()
             return
@@ -702,8 +705,14 @@ class PackageEditor(QWidget):
             return out
 
         lift = 0.0
-        if p > 0 and not any(blocks[j].on_block == p for j in dies(p)):     # 다이 위에 올려 둔 몰딩: 기판 위로 내린다
-            lift, p = zr[k][0] - zr[0][1], 0
+        def full_size(j: int) -> bool:
+            return (blocks[j].length_mm, blocks[j].width_mm) == (blocks[0].length_mm, blocks[0].width_mm)
+
+        if p > 0 and not dies(p) and not full_size(p):                      # 다이 위에 올려 둔 몰딩: 기판 위로 내린다
+            p = blocks[p].on_block
+            while p > 0 and not full_size(p):                               # 블록 1과 크기가 같은 블록(솔더 볼층 위 기판 등)까지만
+                p = blocks[p].on_block
+            lift = zr[k][0] - zr[p][1]
         inner = dies(p)
         base = blocks[p]
         thick = zr[k][1] - zr[k][0] + lift
@@ -726,7 +735,8 @@ class PackageEditor(QWidget):
 
     def _update_overmold(self) -> None:
         """고른 블록의 오버몰드 칸 상태와 설명(몰딩 두께·다이 위 두께, 또는 몰딩 안에 있음)."""
-        k, note, tip = self._sel, "켜면 이 블록이 기판 위 다이를 감쌉니다.", ""       # 말풍선 설명은 도움말(features.yaml)에
+        k, tip = self._sel, ""                                  # 말풍선 설명은 도움말(features.yaml)에
+        note = "켜면 이 블록이 기판 위 다이(하나 또는 여러 개)를 감쌉니다."
         on, usable = self.is_overmold(k), k > 0
         pkg = self.package()
         inside = mold_indices(pkg)
@@ -741,7 +751,9 @@ class PackageEditor(QWidget):
             tops = [zr[j][1] for j, m in enumerate(inside) if m == k]
             over = zr[k][1] - max(tops) if tops else float("nan")
             p = pkg.blocks[k].on_block
-            note = f"몰딩 두께 {fmt_mm(zr[k][1] - zr[k][0])} mm({'기판' if p == 0 else f'블록 {p + 1}'} 윗면부터)"
+            wrapped = ", ".join(str(j + 1) for j, m in enumerate(inside) if m == k)
+            note = (f"감싸는 블록: {wrapped or '없음'} · 몰딩 두께 {fmt_mm(zr[k][1] - zr[k][0])} mm(블록 {p + 1} 윗면부터)")
+            tip = MOLD_TIP
             if math.isfinite(over):
                 note += " · 다이 윗면이 드러남" if abs(over) <= 1e-9 else f" · 다이 위 {fmt_mm(over)} mm" if over > 0 else ""
         self.overmold_check.blockSignals(True)

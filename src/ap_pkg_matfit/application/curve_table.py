@@ -13,7 +13,7 @@ import csv
 import re
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 import numpy as np
@@ -21,9 +21,10 @@ import numpy as np
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries, FailureRule, detect_failure
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.hashing import sha256_bytes
+from ap_pkg_matfit.domain.hashing import OMIT_DEFAULT, sha256_bytes
 from ap_pkg_matfit.domain.impact_record import FIRST_LOAD, first_impact_end, first_load, record_notes
 from ap_pkg_matfit.domain.record_axis import MIN_POINTS, AxisRows, direction, increasing_rows
+from ap_pkg_matfit.domain.toe import Toe, find_toe, remove_toe
 
 Encoding = Literal["utf-8", "utf-16", "cp949", "cp1252", "latin-1"]
 Delimiter = Literal[",", ";", "\t", "|", "whitespace"]
@@ -98,6 +99,9 @@ class TrimInfo:
     end_index: int
     failure_index: int | None        # 잘라 낸 곡선에서 파손 직전 피크 위치
     failure_observed: bool | None
+    # 처음 휜 구간(toe): 찾은 결과("" = 찾지 않음)와 없앤 폭 [mm]. 찾지 않은 등록의 저장 내용은 예전 그대로다
+    toe: str = field(default="", metadata={OMIT_DEFAULT: True})
+    toe_mm: float = field(default=0.0, metadata={OMIT_DEFAULT: True})
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -453,10 +457,19 @@ def _made(axis: AxisRows, last: int, x_kind: str, impact: bool, **about: object)
     return curve, failed, None if at is None else int(axis.rows[at])
 
 
+def without_toe(axis: AxisRows, end: int) -> tuple[Toe, CurveSeries]:
+    """원본 `end`번 행까지의 하중–변위 곡선에서 처음 휜 구간을 찾은 결과와 없앤 곡선(찾지 못했으면 그대로). 화면의 미리보기와 등록이
+    같은 계산을 쓴다."""
+    curve = _made(axis, int(np.searchsorted(axis.rows, end, side="right")) - 1, "displacement", False, source_sha256=None)[0]
+    toe = find_toe(curve)
+    return toe, remove_toe(curve, toe)
+
+
 def build_curve(data: bytes, mapping: TableMapping, end_index: int | None, source_sha256: str, label: str,
-                sniff: TableSniff | None = None, impact: bool = False, axis: AxisRows | None = None) -> tuple[CurveSeries, TrimInfo]:
+                sniff: TableSniff | None = None, impact: bool = False, axis: AxisRows | None = None,
+                toe: bool = False) -> tuple[CurveSeries, TrimInfo]:
     """`end_index` = 원본의 행 번호(None = 추천 끝점). `sniff`·`axis` = `data`를 이미 읽고 정리한 결과(없으면 여기서 한다), `impact` =
-    `preview`와 같다."""
+    `preview`와 같다. `toe` = 하중–변위 곡선의 처음 휜 구간을 찾아 없앤다(`domain/toe`)."""
     sniff = sniff_table(data) if sniff is None else sniff
     axis = read_axis(sniff, mapping) if axis is None else axis
     rec, longest = int(axis.rows[_end_point(axis, impact, mapping.x_kind)]), int(axis.rows[-1])
@@ -479,7 +492,12 @@ def build_curve(data: bytes, mapping: TableMapping, end_index: int | None, sourc
         history += (f"x_order:{used}/{end + 1},tied={axis.tied},back={axis.back},empty={axis.empty}",)
     curve, failed, at = _made(axis, used - 1, mapping.x_kind, impact, source_sha256=source_sha256 or None, synthetic=False,
                               label=label, history=history)
-    return curve, TrimInfo(axis.n_raw, rec, end, at, failed)
+    trim = TrimInfo(axis.n_raw, rec, end, at, failed)
+    if toe and mapping.x_kind == "displacement":
+        found = find_toe(curve)
+        curve = remove_toe(curve, found)
+        trim = replace(trim, toe=found.status, toe_mm=found.zero)
+    return curve, trim
 
 
 def read_axis(sniff: TableSniff, mapping: TableMapping) -> AxisRows:

@@ -13,6 +13,7 @@ from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.domain.hashing import sha256_bytes
 from ap_pkg_matfit.domain.specimens import ImpactorSpec
 from tests.fixtures.make_project import submit_and_run
+from tests.fixtures.toe_table import toe_csv
 
 
 def _csv_bytes(n=40, peak=30, velocity_col="변위(mm)", drop_tail=True) -> bytes:
@@ -260,3 +261,59 @@ def test_refresh_auto_end_times_only_touches_stale_auto_cases(project, tmp_path)
     ps.set_end_time("impact_a_30", 9e-4)                                 # 직접 정한 값은 지킨다
     assert ps.refresh_auto_end_times(("impact_a_30",)) == ()
     assert dict(ps.load().case("impact_a_30").load)["end_time"] == 9e-4
+
+
+def _meta(project, obs) -> dict:
+    return json.loads((project.root / "inputs" / "normalized" / obs.dataset_id / "meta.json").read_bytes())
+
+
+def test_import_table_removes_the_toe_of_each_file(project, tmp_path):
+    """휜 길이가 파일마다 달라도 곡선마다 찾아 없앤다. 원본은 그대로 보관하고, 고르지 않으면 예전과 같은 기록이다."""
+    ps = project.app().project_service
+    files = [toe_csv(tmp_path / "a.csv", 0.12), toe_csv(tmp_path / "b.csv", 0.08), toe_csv(tmp_path / "c.csv", 0.0)]
+    plain = ps.import_table(files, _mapping(), "bend_a_front")
+    assert not any(k.startswith("toe") for t in _meta(project, plain)["import"]["trim"] for k in t)
+    assert ps.toe_shifts("bend_a_front") == () and ps.last_data_notes == ()
+
+    obs = ps.import_table(files, _mapping(), "bend_a_front", toe=True)
+    trims = _meta(project, obs)["import"]["trim"]
+    assert [t.get("toe") for t in trims] == ["found", "found", "none"]
+    assert ps.toe_shifts("bend_a_front") == pytest.approx((0.06, 0.04), abs=0.003)
+    assert obs.dataset_id != plain.dataset_id and obs.failure_observed is True and ps.last_data_notes == ()
+    for c in ps.dataset_curves("bend_a_front"):
+        assert (c.x[0], c.y[0]) == (0.0, 0.0) and c.x[-1] == pytest.approx(0.315, abs=0.003)
+        rise = c.x < 0.25
+        np.testing.assert_allclose(c.y[rise], 200.0 * c.x[rise], atol=1.0)         # 처음부터 곧다
+    assert (project.root / _meta(project, obs)["raw"][0]["path"]).read_bytes() == files[0].read_bytes()
+    assert dict(ps.load().case("bend_a_front").load)["end_time"] == pytest.approx(
+        obs.target.x[-1] / dict(ps.load().case("bend_a_front").load)["velocity"])
+
+
+def test_import_table_tells_when_the_toe_is_unclear_or_mixed(project, tmp_path):
+    ps = project.app().project_service
+    x = np.linspace(0.0, 0.3, 100)
+    curved = tmp_path / "curved.csv"
+    curved.write_text("변위(mm),Load(N)\n" + "".join(f"{a:.6f},{b:.6f}\n" for a, b in zip(x, 900 * x ** 3)), encoding="utf-8")
+    toe, straight = toe_csv(tmp_path / "toe.csv"), toe_csv(tmp_path / "straight.csv", 0.0)
+    ps.import_table([curved], _mapping(), "bend_a_front", toe=True)
+    assert len(ps.last_data_notes) == 1 and "보정하지 않고 그대로" in ps.last_data_notes[0]
+    assert ps.toe_shifts("bend_a_front") == ()
+
+    ps.import_table([toe], _mapping(), "bend_a_front")
+    ps.import_table([toe], _mapping(), "bend_a_front", append=True, toe=True)       # 보정하지 않은 곡선에 보정한 곡선을 더함
+    assert any("0점이 서로 달라" in n for n in ps.last_data_notes)
+    ps.import_table([toe], _mapping(), "bend_a_front", toe=True)
+    ps.import_table([straight], _mapping(), "bend_a_front", append=True, toe=True)  # 찾아 봤지만 없앨 것이 없는 곡선은 섞어도 된다
+    assert ps.last_data_notes == () and len(ps.toe_shifts("bend_a_front")) == 1
+    ps.import_table([toe], _mapping(), "bend_a_front", append=True)
+    assert any("0점이 서로 달라" in n for n in ps.last_data_notes)
+
+
+def test_import_table_ignores_the_toe_option_outside_bending(project, tmp_path):
+    ps = project.app().project_service
+    src = tmp_path / "impact.csv"
+    t = np.linspace(0.0, 0.001, 60)
+    src.write_text("Time(s),Load(N)\n" + "".join(f"{a},{b}\n" for a, b in zip(t, 50 * np.sin(np.pi * t / 0.001))), encoding="utf-8")
+    mapping = ps.preview_table(src, None, "impact_a_30").mapping
+    a = ps.import_table([src], mapping, "impact_a_30")
+    assert ps.import_table([src], mapping, "impact_a_30", toe=True).dataset_id == a.dataset_id
