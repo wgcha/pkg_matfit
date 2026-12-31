@@ -219,8 +219,8 @@ def test_the_scatter_of_repeats_is_analysed(app, make_window):
     page.select_case("frame_2")
     page.right_tabs.setCurrentIndex(1)
     assert page.scatter.analyze(), page.scatter.message.text()
-    assert page.scatter.make_cases() == ("frame_2_p05", "frame_2_p50", "frame_2_p95")
-    assert ps.load().case("frame_2_p95").test_id == "tape.impact@1"
+    assert page.scatter.make_cases() == ("frame_2_lo3s", "frame_2_p50", "frame_2_hi3s")
+    assert ps.load().case("frame_2_hi3s").test_id == "tape.impact@1"
 
 
 def test_a_tape_only_project_has_nothing_to_verify(app, make_window):

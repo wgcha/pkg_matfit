@@ -489,6 +489,9 @@ def test_scatter_failure_restores_project(world, monkeypatch):
     err = _err(ctx, "scatter_make_cases", {"case_id": "bend_new", "expected_manifest_hash": imp["manifest_hash"]})
     assert err["code"] == "INVALID_INPUT" and _hash(app) == imp["manifest_hash"]
     assert app.project_service.load().case("bend_new_p05") is None
+    # 다시 하면 된다. sigma를 주면 화면과 같은 ±kσ·중앙 케이스
+    sc = _ok(ctx, "scatter_make_cases", {"case_id": "bend_new", "sigma": 3, "expected_manifest_hash": imp["manifest_hash"]})
+    assert sc["created_cases"] == ["bend_new_lo3s", "bend_new_p50", "bend_new_hi3s"] and "시험 4개의 범위" in sc["notes"][0]
 
 
 # ---------------------------------------------------------------- 계획·결과(P4 통합 뒤): bounds_set 병합, result_export
