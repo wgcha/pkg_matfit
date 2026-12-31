@@ -42,6 +42,57 @@ def demo_banner() -> QLabel:
     return lab
 
 
+class ElideBadge(QLabel):
+    """상태 배지: 폭이 모자라면 줄마다 끝을 '…'로 줄인다(긴 글이 화면을 옆으로 밀지 않게). `text()` = 전체 글 한 줄, 줄인 글을
+    읽을 툴팁은 쓰는 쪽이 정한다."""
+
+    def __init__(self, text: str = "") -> None:
+        super().__init__()
+        self._set_lines(text, (text,))
+
+    def setText(self, text: str) -> None:  # noqa: N802 (Qt 이름)
+        self._set_lines(text, (text,))
+
+    def _set_lines(self, full: str, lines: tuple[str, ...]) -> None:
+        self._full, self._lines = full, lines
+        QLabel.setText(self, "\n".join(lines))
+        self.updateGeometry()
+        self._fit()
+
+    def text(self) -> str:
+        return self._full
+
+    def displayed(self) -> str:
+        """지금 배지에 보이는 글(두 줄이면 줄바꿈, 줄인 줄은 '…')."""
+        return QLabel.text(self)
+
+    def _widest(self, text: str) -> int:
+        fm = self.fontMetrics()
+        return max(fm.horizontalAdvance(line) for line in text.split("\n"))
+
+    def _pad(self) -> int:
+        return super().sizeHint().width() - self._widest(QLabel.text(self))
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt 이름)
+        s = super().sizeHint()
+        return QSize(self._pad() + max(self.fontMetrics().horizontalAdvance(t) for t in self._lines), s.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt 이름)
+        return QSize(self._pad() + self.fontMetrics().horizontalAdvance("✓ ①…"), super().minimumSizeHint().height())
+
+    def _fit(self) -> None:
+        fm = self.fontMetrics()
+        room = self.width() - self._pad()
+        shown = "\n".join(t if fm.horizontalAdvance(t) <= room else fm.elidedText(t, Qt.ElideRight, room)
+                          for t in self._lines)
+        if shown != QLabel.text(self):
+            QLabel.setText(self, shown)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802, ANN001 (Qt 이름)
+        super().resizeEvent(event)
+        self._fit()
+
+
 # ---------------------------------------------------------------- 플로차트
 
 class FlowChart(QWidget):
@@ -775,4 +826,4 @@ def check_icon(ok: bool | None) -> QLabel:
 
 
 __all__ = ["FlowChart", "OverlayChart", "ConvergenceChart", "ParamCard", "Collapsible", "Stepper", "KpiCard",
-           "demo_banner", "make_canvas", "empty_axes", "legend_swatches", "check_icon"]
+           "ElideBadge", "demo_banner", "make_canvas", "empty_axes", "legend_swatches", "check_icon"]

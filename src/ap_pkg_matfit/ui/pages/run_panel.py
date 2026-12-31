@@ -29,7 +29,7 @@ from ap_pkg_matfit.ui import run_data as rd
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._tasks import start_task
 from ap_pkg_matfit.ui.view_models import common_job_failure, describe_error, format_event, format_summary, is_terminal
-from ap_pkg_matfit.ui.widgets import (Collapsible, ConvergenceChart, FlowChart, OverlayChart, ParamCard,
+from ap_pkg_matfit.ui.widgets import (Collapsible, ConvergenceChart, ElideBadge, FlowChart, OverlayChart, ParamCard,
                                       demo_banner)
 
 # 잡이 끝날 때마다 다시 읽는다: 파이프라인이 후보의 케이스가 다 끝나면 live/<stage>.json에 평가를 바로 남기므로
@@ -104,15 +104,14 @@ class RunPanel(QWidget):
         self.run_label.setObjectName("cardTitle")
         self.run_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.run_label.setMinimumWidth(120)
-        self.status_label = QLabel("-")
+        self.status_label = ElideBadge("-")      # 긴 글은 '…'로 줄인다(전체는 툴팁)
         theme.set_badge(self.status_label, "neutral")
         self.progress = QProgressBar()
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
         self.demo_banner = demo_banner()
-        self.demo_banner.setWordWrap(True)      # 1280 폭 가로 스크롤 방지: 좁으면 두 줄
-        self.demo_banner.setMinimumWidth(240)
+        self.demo_banner.setWordWrap(True)
         self.cancel_btn = QPushButton("취소")
         self.resume_btn = QPushButton("이어서 실행")
         self.resume_btn.setToolTip("중간에 멈추거나 실패한 실행을 마지막 중간 저장 지점부터 이어서 실행합니다.")
@@ -162,8 +161,6 @@ class RunPanel(QWidget):
         top.setSpacing(10)
         top.addWidget(self.run_label, 1)
         top.addWidget(self.status_label)
-        if monitor:                      # 넓은 화면: 띠를 머리 줄에(세로 공간 절약)
-            top.addWidget(self.demo_banner)
         top.addWidget(self.cancel_btn)
         top.addWidget(self.resume_btn)
         top.addWidget(self.more_btn)
@@ -172,8 +169,7 @@ class RunPanel(QWidget):
         lay.setSpacing(10)
         lay.addLayout(top)
         lay.addWidget(self.progress)
-        if not monitor:
-            lay.addWidget(self.demo_banner)
+        lay.addWidget(self.demo_banner)          # 예제일 때만 한 줄. 머리 줄에 두면 1280 폭에서 화면이 옆으로 넘친다
         lay.addWidget(self.message_label)
         lay.addWidget(self.repick_row)
         lay.addWidget(self.search_label)
@@ -259,6 +255,7 @@ class RunPanel(QWidget):
         self.ident_label.setVisible(False)
         self.run_label.setText(f"실행 {run_id}" if run_id else "실행 없음")
         self.status_label.setText("실행 요청됨" if run_id else "-")
+        self.status_label.setToolTip("")
         theme.set_badge(self.status_label, "info" if run_id else "neutral")
         self.progress.setRange(0, 0 if run_id else 1)
         self._sync_buttons(None)
@@ -351,6 +348,7 @@ class RunPanel(QWidget):
             return
         st = str(s.status)
         self.status_label.setText(format_summary(s))
+        self.status_label.setToolTip(self.status_label.text())
         theme.set_badge(self.status_label, theme.status_kind(st))
         if s.planned_count:
             self.progress.setRange(0, s.planned_count)
