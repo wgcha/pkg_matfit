@@ -606,17 +606,21 @@ class RunReader:
         """제출 때 동결한 `NONDEFAULT_*`(`snapshot/nondefault.json`, §9.7.2)와, 에이전트가 제출한 실행이면 그때 적은 `GOAL_LOWERED:<단계>`
         (`agent.json`의 `flags`). 둘 다 없거나 못 읽으면 None(예전 실행)."""
         frozen = read_nondefault(self._files, run_id)
-        rec = self.read_json(f"{run_dir(run_id)}/agent.json")
-        raw = rec.get("flags") if isinstance(rec, Mapping) else None
-        lowered = [f for f in (raw if isinstance(raw, list) else ()) if isinstance(f, str) and f.startswith(D.GOAL_LOWERED)]
+        lowered = {sid: f"{D.GOAL_LOWERED}{sid}" for sid in self.lowered_stages(run_id)}
         if not lowered:
             return frozen
         out = {"flags": [], "stages": {}, **(frozen or {})}
         stages = dict(out["stages"])
-        for f in lowered:
-            sid = f[len(D.GOAL_LOWERED):]
+        for sid, f in lowered.items():
             stages[sid] = [*stages.get(sid, ()), f]
-        return {**out, "flags": [*out["flags"], *lowered], "stages": stages}
+        return {**out, "flags": [*out["flags"], *lowered.values()], "stages": stages}
+
+    def lowered_stages(self, run_id: str) -> tuple[str, ...]:
+        """에이전트가 제출할 때 `GOAL_LOWERED:<단계>`를 단 단계(`agent.json`의 `flags`). 사람이 화면에서 시작한 실행은 비어 있다."""
+        rec = self.read_json(f"{run_dir(run_id)}/agent.json")
+        raw = rec.get("flags") if isinstance(rec, Mapping) else None
+        return tuple(f[len(D.GOAL_LOWERED):] for f in (raw if isinstance(raw, list) else ())
+                     if isinstance(f, str) and f.startswith(D.GOAL_LOWERED))
 
     # -------------------------------------------------------------- 식별성 표본(단계 22 K3)
 

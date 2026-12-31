@@ -88,8 +88,8 @@ def frozen(*, test=BEND, cases=("c1",), kind="fit", compare_range="full", result
                         "cases": [{"case_id": c} for c in cases], "objective": {"compare_range": compare_range}}]}
 
 
-def reader(plans: dict[str, dict], unfinished_results: tuple[str, ...] = ()) -> SimpleNamespace:
-    return SimpleNamespace(finished_runs=lambda: iter(plans), plan=lambda r: plans[r],
+def reader(plans: dict[str, dict], unfinished_results: tuple[str, ...] = (), lowered: dict[str, tuple[str, ...]] | None = None) -> SimpleNamespace:
+    return SimpleNamespace(finished_runs=lambda: iter(plans), plan=lambda r: plans[r], lowered_stages=lambda r: (lowered or {}).get(r, ()),
                            read_json=lambda rel: None if any(f"/{r}/" in f"/{rel}" for r in unfinished_results) else {})
 
 
@@ -120,6 +120,16 @@ def test_the_latest_result_of_each_case_decides() -> None:
     assert GP.solved_past_failure(reader(plans, ("r2",)), BEND, ("c1",)) == "r1"                       # 결과가 없으면 최신이 아니다
     both = {"stages": [*low["stages"], *frozen()["stages"]]}
     assert GP.solved_past_failure(reader({"r1": both}), BEND, ("c1",)) == "r1"                         # 한 실행에 둘 다면 엄한 쪽
+
+
+def test_a_goal_the_agent_lowered_does_not_open_the_next_one() -> None:
+    """`GOAL_LOWERED`를 달고 제출한 단계는 건너뛰고 그 앞의 결과로 판정한다. 사람이 낮춰 푼 실행은 그대로 센다."""
+    low = frozen(compare_range="before_failure")
+    plans = {"r3": low, "r2": low, "r1": frozen()}
+    assert GP.solved_past_failure(reader(plans, lowered={"r3": ("s1",), "r2": ("s1",)}), BEND, ("c1",)) == "r1"
+    assert GP.solved_past_failure(reader(plans, lowered={"r3": ("s1",)}), BEND, ("c1",)) == ""         # r2는 사람이 낮췄다
+    assert GP.solved_past_failure(reader(plans, lowered={"r3": ("s2",)}), BEND, ("c1",)) == ""         # 다른 단계의 알림
+    assert GP.solved_past_failure(reader({"r2": low}, lowered={"r2": ("s1",)}), BEND, ("c1",)) == ""
 
 
 def test_lowered_flags_name_each_stage() -> None:
