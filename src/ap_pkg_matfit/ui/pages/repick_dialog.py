@@ -12,7 +12,6 @@ from collections.abc import Callable, Mapping
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QHeaderView, QLabel, QTableWidgetItem, QVBoxLayout, QWidget
 
-from ap_pkg_matfit.application.recipe_compiler import VALIDATION_STAGE_ID
 from ap_pkg_matfit.application.repick import PickedCandidate
 from ap_pkg_matfit.application.run_service import RepickPreview
 from ap_pkg_matfit.domain.fit_goals import STRENGTH
@@ -35,7 +34,7 @@ def preview_lines(pv: RepickPreview) -> list[str]:
     """표 아래에 적는 글: 해석이 드는 일과 들지 않는 일."""
     whole = pv.used + pv.skipped
     used = f"{whole}개 가운데 {pv.used}개를" if pv.skipped else f"{pv.used}개를 모두"
-    after = ["검증" if s == VALIDATION_STAGE_ID else s for s in pv.next_stages]
+    after = ["검증" if s == "validation" else s for s in pv.next_stages]      # 검증 단계의 고정 ID
     lines = [f"이미 푼 후보 {used} 다시 견줍니다. 이 단계의 새 해석은 0회입니다", *pv.notes,
              f"새 값으로 이어서 해석하는 단계: {', '.join(after)}" if after else "이어서 해석하는 단계는 없습니다"]
     if pv.lsdyna_check:
