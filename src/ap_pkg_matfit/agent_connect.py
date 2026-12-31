@@ -44,6 +44,7 @@ from ap_pkg_matfit.agent.client_config import (
 from ap_pkg_matfit.agent.mcp_server import require_mcp
 from ap_pkg_matfit.agent.spec import MODE_MAX_TIER, Mode
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.local_time import now_seoul
 from ap_pkg_matfit.infrastructure.execution.frozen_app import cli_executable, external_env, is_frozen
 
 CHECK_TIMEOUT_S = 90.0
@@ -273,7 +274,7 @@ def connect_gemini(workspace: Path, mode: Mode | str, *, record_dir: Path, allow
     프로젝트) 중 예전 프로젝트 단위 연결 기록이 있는 곳을 그 기록대로 정리한다(`legacy_cleaned`)."""
     ws = Path(os.path.abspath(workspace))
     mode = Mode(mode)
-    when = now or datetime.now()
+    when = now or now_seoul()
     entry = server_entry(console_python(python), str(ws), mode, frozen=python is None and is_frozen())
     path = _settings_path(ws)
     records = _read_records(record_dir)
@@ -339,7 +340,7 @@ def disconnect_gemini(workspace: Path, *, record_dir: Path, dry_run: bool = Fals
                       ) -> dict[str, Any]:
     """작업 폴더 연결 해제: 기록에 있는 것만 지운다(기록이 없으면 `mcpServers.matfit`만). 기록 항목도 지운다."""
     ws = Path(os.path.abspath(workspace))
-    when = now or datetime.now()
+    when = now or now_seoul()
     records = _read_records(record_dir)
     key = _key(ws)
     data = _unmerge_file(_settings_path(ws), records.get(key), dry_run=dry_run, when=when)
@@ -354,7 +355,7 @@ def disconnect_legacy_project(project: Path, *, dry_run: bool = False, now: date
     """예전 프로젝트 단위 연결(§10.1) 해제: `<project>/.gemini/settings.json`에서 그 프로젝트 기록에 있는 것만 지우고
     (기록이 없으면 `mcpServers.matfit`만) 기록 파일을 지운다(백업은 남는다)."""
     root = Path(os.path.abspath(project))
-    when = now or datetime.now()
+    when = now or now_seoul()
     data = _unmerge_file(_settings_path(root), read_legacy_record(root), dry_run=dry_run, when=when)
     if not dry_run:
         rp = _legacy_record_path(root)
@@ -478,7 +479,7 @@ def _client_base(client: str, workspace: Path, record_dir: Path, now: datetime |
                  ) -> tuple[Path, datetime, dict[str, dict[str, Any]], str]:
     """(작업 폴더 절대 경로, 시각, 이 클라이언트의 작업 폴더별 기록, 이 작업 폴더의 기록 키)."""
     ws = Path(os.path.abspath(workspace))
-    return ws, now or datetime.now(), _read_records(record_dir, client), _key(ws)
+    return ws, now or now_seoul(), _read_records(record_dir, client), _key(ws)
 
 
 def connect_codex(workspace: Path, mode: Mode | str, *, record_dir: Path, allow_shell: bool = False,

@@ -20,6 +20,7 @@ from ap_pkg_matfit.application.dupont_layout import NORMAL, SHEAR, DupontLayout
 from ap_pkg_matfit.application.tape_recipes import TapeMethod
 from ap_pkg_matfit.domain.errors import MatfitError
 from ap_pkg_matfit.domain.labels import DIRECT_CONTACT_KO
+from ap_pkg_matfit.domain.local_time import seoul_text
 from ap_pkg_matfit.domain.pkg_mesh import PKG_MESH_LABELS
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 from ap_pkg_matfit.ui import chit_model
@@ -379,10 +380,11 @@ def origin_text(entry: Any) -> str:
 
 
 def version_text(version: Any) -> str:
-    """버전 콤보 목록 글: 'v2 · 2026-12-23 · 메모'(기본 레시피는 '기본')."""
+    """버전 콤보 목록 글: 'v2 · 2026-12-23 · 메모'(기본 레시피는 '기본'). 날짜는 등록한 서울 날짜."""
     if version.builtin:
         return f"v{version.rev} · 기본"
-    parts = [f"v{version.rev}", str(version.registered_utc)[:10], str(version.note).strip()]
+    reg = str(version.registered_utc)
+    parts = [f"v{version.rev}", seoul_text(reg, "%Y-%m-%d", reg[:10]), str(version.note).strip()]
     return " · ".join(p for p in parts if p)
 
 
