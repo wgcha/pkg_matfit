@@ -199,16 +199,27 @@ def before_failure(target: CurveSeries, spec: ObjectiveSpec) -> BeforeFailure:
     return BeforeFailure(crop(target, target.x[0], until), until, span)
 
 
+def _simulated_break(part: CurveSeries, drop: float) -> float | None:
+    """시험의 첫 파손까지 남긴 해석 곡선에서 해석이 먼저 파손한 변위(떨어지기 직전의 최대점). 파손하지 않았으면 None.
+
+    해석 곡선에는 누르개와 시편이 부딪히며 생긴 떨림이 있어 하중이 잠깐 크게 떨어질 수 있다. 떨림은 하중이 계속 올라 앞선 봉우리를 곧
+    되찾으므로, 끝까지 되찾지 못한 강하(= 이 구간의 최대점 뒤의 강하)만 파손으로 본다."""
+    peak = int(np.argmax(part.y))
+    top = float(part.y[peak])
+    broke = peak > 0 and top > 0 and bool((part.y[peak:] <= (1.0 - drop) * top).any())
+    return float(part.x[peak]) if broke else None
+
+
 def _simulated_before(cut: BeforeFailure, sim: CurveSeries, spec: ObjectiveSpec) -> tuple[CurveSeries, float, str]:
     """시험의 첫 파손까지, 그 전에 해석이 먼저 파손하면 거기까지 남긴 해석 곡선 · 견준 마지막 변위 · 강성 구간을 덮지 못한
     까닭(`sim_failed_early` 해석이 먼저 파손, `sim_short` 해석이 짧게 끝남, 덮었으면 "")."""
     part = crop(sim, cut.target.x[0], cut.until)
-    ff = first_failure(part, spec.failure_rule.drop_fraction)
-    if ff.dropped and ff.index > 0:
-        part = crop(part, part.x[0], ff.x)
+    broke = _simulated_break(part, spec.failure_rule.drop_fraction)
+    if broke is not None:
+        part = crop(part, part.x[0], broke)
     end = min(cut.until, float(part.x[-1]))
     missing = cut.span is not None and cut.stiffness(part) is None
-    return part, end, "" if not missing else "sim_failed_early" if ff.dropped else "sim_short"
+    return part, end, "" if not missing else "sim_short" if broke is None else "sim_failed_early"
 
 
 def _r2(obs, sim, min_fraction: float, n_points: int = 201) -> tuple[float | None, str | None]:

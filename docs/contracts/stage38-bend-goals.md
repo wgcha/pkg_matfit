@@ -55,6 +55,7 @@ def bend_ratio(curve, until: float) -> float | None    # (50~90 % 하중 구간 
 
 프로필: `bending_slope_v1` = 강성(가중치 1, 합격 10 %, 도전 5 %) + `r2_weight 0.2`, `stiffness_range [0.1, 0.5]`, `failure_rule.drop_fraction 0.2`. `bending_slope_strength_v1` = 같은 값 + `strength true`. 합격 기준 `bending_slope_qualification_v1` = 필수 지표 `stiffness`만, 10 %.
 - R² 가중치를 0.5가 아니라 0.2로 두는 까닭: 강성 오차는 절댓값, 1−R²은 제곱으로 자라, 초기 눌림이나 휨이 있는 곡선에서도 최적점이 기울기가 맞는 자리에서 움직이지 않게 한다. 단위 시험으로 고정한다(초기 눌림·휨이 있는 가상 곡선에서 손실 최소점의 강성 오차 1 % 이하).
+- 해석이 먼저 파손했다 = 해석 하중이 최대점에서 `drop_fraction` 이상 떨어진 뒤 시험의 첫 파손 변위까지 그 봉우리 하중을 되찾지 못했다. 누르개가 부딪히며 생긴 떨림은 하중이 계속 올라 곧 되찾으므로 파손이 아니다.
 - 해석이 시험보다 먼저 파손해 `xb`를 못 덮으면 강성은 계산 못 함이고, `unmeasured_reason`이 그 까닭을 쉬운 말로 준다. `xb`는 덮지만 `compare_until` 앞에서 파손하면 R²은 해석이 파손하기 전까지로 잰다.
 - `Evaluation.compare_until: float | None`(OMIT_DEFAULT) = 견준 마지막 변위. 5·6번 탭 겹쳐 보기와 리포트가 그 자리에 점선과 '여기까지 맞춤'을 그린다. 시험 곡선은 전체를 보인다.
 - 결과 요약의 `CURVE_TRUNCATED`·`POST_PEAK_MISMATCH`·구간 오차는 이 목표에서 `compare_until`까지의 시험 곡선으로 잰다(해석을 일부러 거기까지만 푼다).

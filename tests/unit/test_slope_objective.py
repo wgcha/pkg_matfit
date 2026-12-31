@@ -97,6 +97,28 @@ def test_simulation_that_breaks_before_the_range_cannot_be_scored(spec: Objectiv
     assert "sim_failed_early" in ev.notes and "먼저 파손" in unmeasured_reason(ev, spec)
 
 
+def ringing(size: float, decay: float | None = None) -> np.ndarray:
+    """누르개가 부딪히며 생긴 떨림(최대 하중에 대한 진폭, 주기 0.03 mm). `decay` = 줄어드는 거리 [mm](None = 일정)."""
+    fade = 1.0 if decay is None else np.exp(-X / decay)
+    return size * K * BREAK * fade * np.sin(2 * np.pi * X / 0.03)
+
+
+@pytest.mark.parametrize("wave", [ringing(0.05), ringing(0.08), ringing(0.15, 0.12), ringing(0.24, 0.12)])
+def test_ringing_simulation_did_not_break(spec: ObjectiveSpec, wave: np.ndarray) -> None:
+    """해석 하중이 떨림으로 20 % 넘게 내려가도 시험의 파손 변위 전에 앞선 봉우리를 되찾으면 파손이 아니다."""
+    ev = run(broken(), K * X + wave, spec, failure=False)
+    assert ev.status == "evaluated" and ev.notes == () and ev.compare_until == pytest.approx(BREAK)
+    assert ev.metrics[0].rel_error_pct is not None and ev.metrics[0].rel_error_pct < 6.0
+
+
+@pytest.mark.parametrize("residual", [0.0, 0.7])
+def test_ringing_simulation_that_breaks_is_still_found(spec: ObjectiveSpec, residual: float) -> None:
+    early = run(broken(), broken(residual, at=0.2) + ringing(0.03, 0.12), spec)
+    assert (early.status, early.loss) == ("not_evaluated", None) and "sim_failed_early" in early.notes
+    later = run(broken(), broken(residual, at=0.4) + ringing(0.03, 0.12), spec)
+    assert later.status == "evaluated" and later.compare_until == pytest.approx(0.4, abs=0.02)
+
+
 def test_short_simulation_cannot_be_scored(spec: ObjectiveSpec) -> None:
     x = np.linspace(0.0, 0.2, 101)
     ev = run(broken(), K * x, spec, x, None)
