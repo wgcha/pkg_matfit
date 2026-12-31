@@ -495,13 +495,23 @@ SUGGESTION_RULES: Mapping[str, str] = {
     "LOCK_PENDING": "confirm_lock",
 }
 RESUMABLE_ERRORS: tuple[str, ...] = ("LICENSE_UNAVAILABLE", "SOLVER_TIMEOUT")
+# 굽힘 단계의 실행 뒤 제안(`goal_advisor.RunAdvice.code`) → 제안 키. 둘 다 사람이 화면에서 한다(계약 stage38-bend-goals §9)
+GOAL_SUGGESTIONS: Mapping[str, str] = {"REPICK": "repick_by_slope", "RERUN_SLOPE": "rerun_slope_goal"}
+_GOAL_REPLACES = frozenset({"increase_budget", "review_bounds_or_budget"})
+
+
+def goal_replaces(code: str) -> bool:
+    """실행 뒤 제안이 있는 단계에서는 이 까닭(합격 사유 코드·플래그)의 제안을 내지 않는가. 탄성계수로는 파손 시점을 옮길 수 없어 시도
+    횟수나 범위를 늘려도 같은 결과가 나온다."""
+    return SUGGESTION_RULES.get(flag_name(code)) in _GOAL_REPLACES
 
 
 def suggestions(*, status: str, error_code: str | None, failure_codes: Iterable[str] = (),
-                gate_codes: Iterable[str] = (), flags: Iterable[str] = ()) -> tuple[str, ...]:
-    """고정 규칙표로 다음 행동 제안 키(정렬). 중단(interrupted)·재시도 가능한 실패는 `retry_resume`."""
+                gate_codes: Iterable[str] = (), flags: Iterable[str] = (), goal_codes: Iterable[str] = ()) -> tuple[str, ...]:
+    """고정 규칙표로 다음 행동 제안 키(정렬). 중단(interrupted)·재시도 가능한 실패는 `retry_resume`. `goal_codes` = 굽힘 단계의
+    실행 뒤 제안 코드(그 단계의 까닭에서 `goal_replaces`인 것은 부르는 쪽이 뺀다)."""
     out = {SUGGESTION_RULES[c] for c in (*failure_codes, *gate_codes, *(flag_name(f) for f in flags))
-           if c in SUGGESTION_RULES}
+           if c in SUGGESTION_RULES} | {GOAL_SUGGESTIONS[c] for c in goal_codes if c in GOAL_SUGGESTIONS}
     if status == "interrupted" or (status == "failed" and (error_code or "") in RESUMABLE_ERRORS):
         out.add("retry_resume")
     return tuple(sorted(out))

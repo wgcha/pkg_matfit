@@ -8,16 +8,22 @@
 단계 20 A2(§9.7.2): 제출 때 동결한 `snapshot/nondefault.json`(`application/nondefault.read_nondefault`)의 `NONDEFAULT_*`
 플래그를 `stage_digest`(그 Stage 플래그)·`run_digest`(실행 `flags` + Stage 행 플래그)에 더한다(`digest.merge_flags`).
 파일이 없는 예전 실행은 더하지 않는다. `case_curves`는 결과 내보내기(`result_export`)용 관측·최선 후보 곡선(전체 점).
+
+단계 38: '맞출 목표'가 있는 시험(3점·4점굽힘)의 피팅 단계 요약에는 `goal`, 끝난 실행이면 실행 뒤 제안 `goal_advice`, '기울기와 강도'면
+층별 `strength`를 더한다. 계산은 `attach_goals`로 붙인 서비스가 한다. 다른 시험의 요약에는 이 칸들이 없다.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Sequence
 
 import numpy as np
 
 from ap_pkg_matfit.domain import digest as D
+from ap_pkg_matfit.domain.bend_strength import MEANING_KO, SURFACE_NOTE, CaseStrength
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
+from ap_pkg_matfit.domain.fit_goals import FULL, FitGoal, goal_of
 from ap_pkg_matfit.domain.labels import filtered_name
 from ap_pkg_matfit.domain.run_view import (
     BASIS_UNKNOWN, Observation, StageLive, align_for_display, best_of, box_of, candidate_index, curve_from_result,
@@ -33,6 +39,11 @@ from .ports import JobRecord, ProjectFiles, RunStore, RunSummary
 from .project_service import load_observation
 from .speed_scope import SINGLE_SPEED, speed_scope
 
+if TYPE_CHECKING:
+    from ap_pkg_matfit.domain.bend_strength import StageStrength
+
+    from .goal_advisor import PickedCandidate, RunAdvice
+
 __all__ = ["CaseCurve", "DoeData", "RunReader", "RESULT_MODES_REJECTED", "STAGE_STATUSES"]
 
 EVENT_PAGE = 1000                                   # RunStore.events 한 번에 읽는 수(끝까지 넘겨 읽는다)
@@ -45,6 +56,10 @@ MAX_COMPARE_CASES = 12
 MAX_DIAG_REASONS = 20
 DETAIL_JOB = 160
 DETAIL_SHIFT = 200
+DETAIL_GOAL = 300
+DETAIL_NOTE = 200
+_READ_ERRORS = (MatfitError, OSError, ValueError, KeyError, TypeError)       # 덧붙이는 칸: 못 읽으면 그 칸만 빠진다
+_log = logging.getLogger(__name__)
 _ACTIVE = (RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.WAITING_LICENSE, RunStatus.INTERRUPTED,
            RunStatus.AWAITING_LOCK)
 
@@ -82,6 +97,34 @@ class CaseCurve:
     y_unit: str
     obs: tuple[np.ndarray, np.ndarray] | None
     sim: tuple[np.ndarray, np.ndarray] | None
+
+
+def _goal(stage: Mapping[str, Any]) -> tuple[bool, FitGoal | None]:
+    """(맞출 목표가 있는 시험의 피팅 단계인가, 지금 목표). 직접 고친 계획의 목표는 None."""
+    kind = TEST_KINDS.match(str(stage.get("test_id")))
+    if kind is None or not kind.goals or str(stage.get("kind", "fit")) != "fit":
+        return False, None
+    objective, gate = (stage.get(k) if isinstance(stage.get(k), Mapping) else {} for k in ("objective", "gate"))
+    return True, goal_of(kind.goals, str(objective.get("objective_id")), str(gate.get("profile_id")))  # type: ignore[union-attr]
+
+
+def _picked_json(p: PickedCandidate | None) -> dict[str, Any] | None:
+    return None if p is None else {"candidate": p.candidate_id, "stiffness_err_pct": D.sig4(p.error_pct)}
+
+
+def _strength_json(c: CaseStrength) -> dict[str, Any]:
+    """케이스 하나의 층별 강도. 응력은 반복 시험의 평균과 표준편차 [MPa], 압축인 층은 값이 없다. 계산하지 않았으면 까닭만 있다."""
+    if not c.layers:
+        return {"case": c.case_id, "reason": D.clip_text(c.reason, DETAIL_NOTE)}
+    forces = np.array([ld.force_n for ld in c.loads])
+    failed = c.layer(c.chosen)
+    return {"case": c.case_id,
+            "load_n": {"n": len(forces), "mean": D.sig4(forces.mean()), "std": D.sig4(forces.std(ddof=1)) if len(forces) > 1 else None},
+            "layers": [{"layer": la.title, "material": la.material, "stress_mpa": D.sig4(la.mean), "std_mpa": D.sig4(la.std),
+                        "meaning": MEANING_KO.get(la.meaning, la.meaning),
+                        **({"reference_mpa": [D.sig4(v) for v in la.reference]} if la.reference is not None else {})} for la in c.layers],
+            "failed_layer": None if failed is None else failed.title,
+            **({"notes": [D.clip_text(n, DETAIL_NOTE) for n in c.notes]} if c.notes else {})}
 
 
 @dataclass(frozen=True)
@@ -160,6 +203,13 @@ class RunReader:
         self._files = files
         self._store = store
         self.thresholds = thresholds or D.DigestThresholds()
+        self._goal_after: Callable[[str, str], RunAdvice | None] | None = None
+        self._strength: Callable[[str], Sequence[StageStrength]] | None = None
+
+    def attach_goals(self, after: Callable[[str, str], RunAdvice | None],
+                     strength: Callable[[str], Sequence[StageStrength]]) -> None:
+        """굽힘 단계 요약에 더할 계산: 실행 뒤 제안(`GoalAdvisor.after`)과 층별 강도(`BendStrengthService.read`)."""
+        self._goal_after, self._strength = after, strength
 
     # -------------------------------------------------------------- 공통 판독
 
@@ -243,6 +293,10 @@ class RunReader:
         return st
 
     # -------------------------------------------------------------- 목록·상태
+
+    def finished_runs(self) -> Iterator[str]:
+        """끝난 실행의 ID(최신 먼저)."""
+        return (s.run_id for s in reversed(list(self._store.list_runs())) if RunStatus(str(s.status)) in TERMINAL)
 
     def run_list(self, limit: int = 10) -> list[dict[str, Any]]:
         """실행 목록(최신순, 최대 limit개)."""
@@ -478,6 +532,9 @@ class RunReader:
             "last_search_shift": None if shift is None else D.clip_text(shift, DETAIL_SHIFT), "flags": list(flags)}
         if notes := [t for t in (scope, *estimate_check.notes_of(differs)) if t]:       # 테이프 단계에서 알릴 것이 있을 때만 있는 칸
             out["notes"] = notes
+        has_goals, goal = _goal(stage)
+        if has_goals:
+            out["goal"] = None if goal is None else {"key": goal.key, "label": goal.label}
         if sd.kind == "validate":
             sets = [r for r in (sd.rank or {}).get("rank_summaries") or [] if isinstance(r, Mapping)]
             out["rank"] = [{k: r.get(k) for k in ("set_id", "status", "comparable_pairs", "inversions", "ties",
@@ -494,6 +551,41 @@ class RunReader:
         except (MatfitError, ValueError, OSError):
             return None
         return data if isinstance(data, Mapping) else None
+
+    def _advice(self, run_id: str, stage: Mapping[str, Any]) -> RunAdvice | None:
+        """'파손까지'로 맞춘 단계의 실행 뒤 제안. 끝나지 않은 실행과 다른 목표는 None."""
+        if self._goal_after is None or _goal(stage)[1] != FULL:
+            return None
+        try:
+            return self._goal_after(run_id, str(stage.get("stage_id")))
+        except _READ_ERRORS as e:
+            _log.warning("맞출 목표 제안 %s/%s: %s", run_id, stage.get("stage_id"), e)
+            return None
+
+    def _goal_parts(self, run_id: str, summary: RunSummary, stage: Mapping[str, Any], out: dict[str, Any]) -> None:
+        """굽힘 단계 요약에 더하는 칸(다른 시험은 그대로): 끝난 실행의 `goal_advice`(제안이 없으면 null), 강도 목표의 `strength`."""
+        if not _goal(stage)[0]:
+            return
+        if RunStatus(str(summary.status)) in TERMINAL:
+            a = self._advice(run_id, stage)
+            out["goal_advice"] = None if a is None else {
+                "code": a.code, "message": D.clip_text(a.message, DETAIL_GOAL), "recommend": a.goal, "limit_pct": D.sig4(a.limit_pct),
+                "current": _picked_json(a.current), "better": _picked_json(a.better)}
+        if self._strength is None or not (stage.get("objective") or {}).get("strength"):
+            return
+        try:
+            found = next((st for st in self._strength(run_id) if st.stage_id == stage.get("stage_id")), None)
+        except _READ_ERRORS as e:
+            _log.warning("층별 강도 %s/%s: %s", run_id, stage.get("stage_id"), e)
+            return
+        if found is None:
+            return
+        top = self.thresholds.max_cases
+        out["strength"] = [_strength_json(c) for c in found.cases[:top]]
+        if len(found.cases) > top:
+            out["strength_more"] = len(found.cases) - top
+        if any(la.stresses for c in found.cases for la in c.layers):
+            out["notes"] = [*out.get("notes", ()), SURFACE_NOTE]
 
     def _context(self, run_id: str) -> tuple[RunSummary, dict[str, Any], _Checkpoints, dict[str, JobRecord], _Events]:
         s, _mode = self._result_run(run_id)
@@ -547,11 +639,15 @@ class RunReader:
 
     # -------------------------------------------------------------- 공개 요약
 
-    def stage_digest(self, run_id: str, stage_id: str) -> dict[str, Any]:
-        """Stage 요약(§6.1): 게이트·예산·최선 후보와 경계 위치·케이스(loss 큰 순 6개)·수렴·식별성·플래그."""
+    def stage_digest(self, run_id: str, stage_id: str, *, goals: bool = True) -> dict[str, Any]:
+        """Stage 요약(§6.1): 게이트·예산·최선 후보와 경계 위치·케이스(loss 큰 순 6개)·수렴·식별성·플래그. 굽힘 단계는 실행 뒤 제안과
+        층별 강도도(`goals=False`면 뺀다 — 푼 후보와 시험 곡선을 모두 읽는 계산이다)."""
         s, plan, ckpts, jobs, facts = self._context(run_id)
-        return self._stage_digest(run_id, s, plan, self._stage_of(plan, stage_id), ckpts, jobs, facts,
-                                  self.frozen_flags(run_id))[0]
+        stage = self._stage_of(plan, stage_id)
+        out = self._stage_digest(run_id, s, plan, stage, ckpts, jobs, facts, self.frozen_flags(run_id))[0]
+        if goals:
+            self._goal_parts(run_id, s, stage, out)
+        return out
 
     def run_digest(self, run_id: str) -> dict[str, Any]:
         """실행 요약: Stage마다 상태·게이트 결과·최선 loss·예산·플래그(계획 순서), 실행 `flags` = 제출 때 동결한
@@ -632,26 +728,34 @@ class RunReader:
         return sd.best_params, sd.best_evals, list(d["flags"])
 
     def diagnose(self, run_id: str) -> dict[str, Any]:
-        """실패·정체 진단: 잡 실패 분류(코드별 수·최신 예), 게이트 사유, 고정 규칙표 제안 키."""
+        """실패·정체 진단: 잡 실패 분류(코드별 수·최신 예), 게이트 사유, 고정 규칙표 제안 키. '맞출 목표'의 실행 뒤 제안이 있는 단계의
+        까닭은 시도 횟수·범위 제안 대신 그 제안의 키를 낸다(다른 단계의 까닭은 그대로)."""
         s, plan, ckpts, jobs, facts = self._context(run_id)
         failures = [{"code": code, "n": n, "sample_job": facts.samples[code][0],
                      "sample_detail": D.clip_text(facts.samples[code][1], DETAIL_JOB)}
                     for code, n in sorted(facts.totals.items())]
         reasons: list[dict[str, Any]] = []
         flags: list[str] = []
+        gate_codes: list[str] = []
+        goal_codes: list[str] = []
         frozen = self.frozen_flags(run_id)
         for st in plan.get("stages") or []:
             if not isinstance(st, Mapping):
                 continue
             d = self._stage_digest(run_id, s, plan, st, ckpts, jobs, facts, frozen)[0]
-            flags += d["flags"]
-            if d["gate"] is not None:
-                reasons += [{"stage_id": d["stage_id"], **r} for r in d["gate"]["reasons"]]
-        gate_codes = [str(r["code"]) for r in reasons]
+            mine = [] if d["gate"] is None else d["gate"]["reasons"]
+            reasons += [{"stage_id": d["stage_id"], **r} for r in mine]
+            codes, marks = [str(r["code"]) for r in mine], list(d["flags"])
+            if (advice := self._advice(run_id, st)) is not None:
+                goal_codes.append(advice.code)
+                codes, marks = ([c for c in cs if not D.goal_replaces(c)] for cs in (codes, marks))
+            gate_codes += codes
+            flags += marks
         return {"run_id": run_id, "status": str(s.status), "error_code": s.error_code, "job_failures": failures,
                 "gate_reasons": reasons[:MAX_DIAG_REASONS], "gate_reasons_more": max(len(reasons) - MAX_DIAG_REASONS, 0),
                 "suggestions": list(D.suggestions(status=str(s.status), error_code=s.error_code,
-                                                  failure_codes=facts.totals, gate_codes=gate_codes, flags=flags))}
+                                                  failure_codes=facts.totals, gate_codes=gate_codes, flags=flags,
+                                                  goal_codes=goal_codes))}
 
     def case_curves(self, run_id: str, case_ids: Sequence[str] = ()) -> tuple[CaseCurve, ...]:
         """결과 내보내기 곡선(§9.3.3 `result_export`): 계획의 fit·검증 Stage마다 그 Stage 케이스의 관측 대표 곡선과 최선

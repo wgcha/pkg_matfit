@@ -6,7 +6,7 @@ from types import MappingProxyType
 from typing import Any, Mapping
 
 from ..spec import Tier, ToolContext, ToolSpec
-from .common import fit_budget, id_prop, object_schema, service
+from .common import SOFT_RESULT_BYTES, fit_budget, id_prop, object_schema, service, size_of
 
 SINCE = "0.1.0"
 CURVE_POINTS = ("0", "16", "32")
@@ -36,8 +36,12 @@ def _run_digest(ctx: ToolContext, args: Mapping[str, Any]) -> object:
 
 
 def _stage_digest(ctx: ToolContext, args: Mapping[str, Any]) -> object:
-    return fit_budget(service(ctx, "run_reader").stage_digest(args["run_id"], args["stage_id"]),
-                      ("flags", "cases"))
+    data = service(ctx, "run_reader").stage_digest(args["run_id"], args["stage_id"])
+    rows = data.get("strength") or []
+    while len(rows) > 1 and size_of(data) > SOFT_RESULT_BYTES:      # 플래그·케이스보다 층별 강도의 뒤 케이스를 먼저 줄인다
+        rows.pop()
+        data["strength_more"] = int(data.get("strength_more") or 0) + 1
+    return fit_budget(data, ("flags", "cases", "strength"))
 
 
 def _case_digest(ctx: ToolContext, args: Mapping[str, Any]) -> object:
@@ -70,11 +74,11 @@ RESULT_STAGE_DIGEST = ToolSpec(
     input_schema=object_schema({"run_id": RUN_ID, "stage_id": STAGE_ID}, ["run_id", "stage_id"]),
     hints=_hints(NOT_FOUND=("result_run_digest",), INVALID_STATE=("run_status",)),
     description=(
-        "화면: 6. 결과·리포트(진행 중이면 5). 단계 하나의 요약: 합격 판정 결과·사유, 시도 횟수, 최적 후보(목적함수 값, "
-        "변수마다 값·마지막 탐색 범위 lo/hi·위치 pos 0~1·at_bound), 케이스(목적함수 큰 순 6개: R²·지표 오차 %·판정·"
-        "파손 여부 일치·시작점 맞춤·피크 앞뒤 NRMSE), 수렴(지금까지 최적값 8점·마지막 20% 개선율·plateau), 영향 추정"
-        "(estimate: true; basis lhs_all 전체 LHS·initial_doe 적응형 탐색의 첫 DOE·unknown 그 밖, 표본 수 n, 영향 작은 "
-        "변수·겹치는 변수, 표본 부족이면 insufficient), 마지막 탐색 범위 기록, flags, notes(경고 글). " + _FLAGS_HELP))
+        "화면: 6. 결과·리포트(진행 중이면 5). 단계 하나의 요약: 합격 판정·사유, 시도 횟수, 최적 후보(변수마다 값·탐색 범위 "
+        "lo/hi·위치 pos 0~1·at_bound), 케이스(목적함수 큰 순 6개: R²·지표 오차 %·판정·피크 앞뒤 NRMSE), 수렴(마지막 20% 개선율·"
+        "plateau), 영향 추정(estimate; basis lhs_all·initial_doe 첫 DOE·unknown, 표본 수 n, 부족하면 insufficient), flags, "
+        "notes(경고 글). 굽힘만: goal 맞출 목표, goal_advice(뜻은 result_diagnose), strength 시험 하중에서 계산한 층별 응력"
+        "(파손한 층은 사람이 고름). " + _FLAGS_HELP))
 
 RESULT_CASE_DIGEST = ToolSpec(
     name="result_case_digest", title="케이스 결과 요약", tier=Tier.R0, since=SINCE, handler=_case_digest, core=True,
@@ -110,7 +114,11 @@ RESULT_DIAGNOSE = ToolSpec(
         "실행, increase_job_timeout, check_model_numerics, check_output_channels, inspect_job_logs, "
         "check_job_failures, review_bounds_or_budget, check_metric_definition, review_curve_fit, "
         "check_failure_model, widen_bounds, increase_budget, check_input_scale, extend_end_time, confirm_lock 결과 "
-        "확정). 제안은 다음 도구를 고르는 데 쓰는 표지일 뿐 자동으로 실행하지 않는다."))
+        "확정). 제안은 다음 도구를 고르는 데 쓰는 표지일 뿐 자동으로 실행하지 않는다. 굽힘을 '파손까지'로 맞춰 기울기가 치우친 단계는 "
+        "시도 횟수를 늘려도 같으므로 다른 제안을 준다(result_stage_digest의 goal_advice와 같은 판정): repick_by_slope(REPICK) = 이미 "
+        "푼 후보에 기울기가 맞는 것이 있어 해석 없이 다시 고르면 됨(5. 실행·진행 상황의 [기울기로 다시 고르기]), rerun_slope_goal"
+        "(RERUN_SLOPE) = 맞는 후보가 없어 4. 해석 계획의 '맞출 목표'를 '기울기만'으로 바꿔 새로 실행해야 함. 둘 다 합격 기준을 바꾸는 "
+        "일이라 사람만 한다: request_human_action(kind change_acceptance, run_id, stage_id)으로 부탁한다."))
 
 RESULT_TOOLS: tuple[ToolSpec, ...] = (RESULT_RUN_DIGEST, RESULT_STAGE_DIGEST, RESULT_CASE_DIGEST, RESULT_COMPARE,
                                       RESULT_DIAGNOSE)

@@ -7,7 +7,8 @@
 
 에이전트 초안(`draft_recipe`)은 GUI 4. 해석 계획과 같은 규칙으로 행을 만든다: 목적함수·게이트 프로필 = 시험 종류
 기본(`stage_defaults`, 굽힘은 찾는 변수에 맞는 '맞출 목표'), 게이트 정책 = "stop", 케이스 = 그 시험의 fit 케이스(`fit_cases`), 평가 수 = 변수 수 × 10
-(`suggested_evaluations`). 합격 기준(게이트·목적함수)과 발행 방식은 입력으로 받지 않는다(§9.7 — 사람만 바꾼다).
+(`suggested_evaluations`). 합격 기준(게이트·목적함수)과 발행 방식은 입력으로 받지 않는다(§9.7 — 사람만 바꾼다). 굽힘의 '맞출 목표'만
+이름으로 받고, 에이전트가 그 목표를 써도 되는지는 `goal_policy`가 정한다(계약 stage38-bend-goals §9).
 """
 from __future__ import annotations
 
@@ -29,11 +30,12 @@ from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 # 닿지 않게, test_layering). 이름은 여기서도 내보낸다
 from .eval_budget import DEFAULT_EVALUATIONS, EVALS_PER_VARIABLE, suggested_evaluations
 from .recipe_combos import specimen_package
-from .recipe_compiler import stage_waves
+from .recipe_compiler import REPLAY_REF, stage_waves
 from .speed_plan import Clear, base_speed, default_speed, fitting_cases, not_faster, speed_groups
 
 DEFAULT_OPTIMIZER = "lhs_search@1"
 ADAPTIVE_OPTIMIZER = "adaptive_lhs@3"      # @1·@2 레시피도 그대로 실행된다(재현·재개용)
+UNPLANNED_OPTIMIZERS = (REPLAY_REF,)       # 프로그램만 쓰는 탐색 방법(끝난 실행 다시 고르기). 계획에는 고를 수 없다
 GATE_POLICIES = ("stop", "continue_with_warning")
 LOCK_MODES = ("auto", "manual")
 # 기본값이었다가 새 판으로 바뀐 목적함수(이슈 88: 충격 F–t 시작점 정렬·상승 기울기). 화면에는 목적함수 선택이 없어
@@ -283,7 +285,8 @@ RECIPE_ISSUE_ROW = -1                            # draft_recipe issues의 레시
 
 @dataclass(frozen=True, slots=True)
 class StageDraft:
-    """에이전트 Stage 초안. 게이트·목적함수 칸이 없다(§9.7: 합격 기준은 사람만 바꾼다 — 시험 종류 기본값을 쓴다)."""
+    """에이전트 Stage 초안. 게이트·목적함수 칸이 없다(§9.7: 합격 기준은 사람만 바꾼다 — 시험 종류 기본값을 쓴다). `goal`은 굽힘의
+    '맞출 목표' 이름이고 비면 찾는 변수에 맞는 기본 목표다."""
     stage_id: str
     test: str
     cases: tuple[str, ...] = ()                 # 비면 그 시험의 fit 케이스(`fit_cases`)
@@ -294,6 +297,12 @@ class StageDraft:
     lock_output: str = ""
     lock_from: str = ""
     lock_confirmation: str = "auto"
+    goal: str = ""                              # slope·slope_strength·full(`fit_goals.FitGoal.key`)
+
+
+def plan_optimizers(refs: Iterable[str]) -> tuple[str, ...]:
+    """등록된 탐색 방법 가운데 계획에 고를 수 있는 것."""
+    return tuple(r for r in refs if r not in UNPLANNED_OPTIMIZERS)
 
 
 def goals_of(test_id: str) -> tuple[FitGoal, ...]:
@@ -442,12 +451,12 @@ def draft_recipe(manifest: Any, drafts: Sequence[StageDraft], *, recipe_id: str,
     """에이전트 초안 레시피 dict와 문제 목록(비면 저장해도 된다).
 
     ① 행 = `StageRow(test, cases or `_draft_cases`, material_keys, max_evaluations or suggested_evaluations, optimizer or
-    (ADAPTIVE if adaptive else DEFAULT), objective·gate_profile = stage_defaults(test, keys), gate_policy = "stop", …)`.
+    (ADAPTIVE if adaptive else DEFAULT), objective·gate_profile = stage_defaults(test, keys) 또는 준 `goal`, gate_policy = "stop", …)`.
     ② `StageModel(머리, 행).to_recipe()`(GUI와 같은 `to_dict` 규칙). ③ 머리: `schema_version 1`, `id = agent_<recipe_id>`,
     `revision`(새 파일 1, 덮어쓰면 호출자가 기존 + 1), `created_by`, `seed`·`validation`·`project_inputs.material_model`·
     `mesh`는 `base`에서(없으면 상수), `project_inputs.package = package_id`, `execution_profile`(입력 > base >
     매니페스트 `default_profile`), `publish = DEFAULT_PUBLISH`(base의 publish·Stage·게이트·목적함수는 가져오지 않음).
-    ④ 문제 = `StageModel.issues()` + 시험 종류에 기본이 없는 시험·케이스 없음·실행 프로필 없음(행 번호, 레시피 머리는
+    ④ 문제 = `StageModel.issues()` + 시험 종류에 기본이 없는 시험·그 시험에 없는 목표·케이스 없음·실행 프로필 없음(행 번호, 레시피 머리는
     `RECIPE_ISSUE_ROW`)."""
     base = base or {}
     issues: list[tuple[int, str]] = []
@@ -467,6 +476,11 @@ def draft_recipe(manifest: Any, drafts: Sequence[StageDraft], *, recipe_id: str,
             optimizer=optimizer, objective=objective, gate_policy=DEFAULT_GATE_POLICY, gate_profile=gate_profile,
             parallel=bool(d.parallel), lock_output=d.lock_output, lock_from=d.lock_from,
             lock_confirmation=d.lock_confirmation))
+        if d.goal:
+            try:
+                rows[-1].set_goal(d.goal)
+            except MatfitError as e:
+                issues.append((i, e.message))
     profile = execution_profile or str(base.get("execution_profile") or "") or \
         str(getattr(manifest, "default_profile", "") or "")
     if not profile:
@@ -481,8 +495,8 @@ __all__ = [
     "DEFAULT_OPTIMIZER", "ADAPTIVE_OPTIMIZER", "GATE_POLICIES", "LOCK_MODES", "SUPERSEDED_OBJECTIVES", "_keys_text",
     "DEFAULT_EVALUATIONS", "EVALS_PER_VARIABLE", "suggested_evaluations", "StageRow", "StageModel",
     "DEFAULT_GATE_POLICY", "DEFAULT_SEED", "DEFAULT_MATERIAL_MODEL", "DEFAULT_MESH", "DEFAULT_PUBLISH",
-    "ADAPTIVE_SETTING_KEY", "AGENT_RECIPE_PREFIX", "RECIPE_ISSUE_ROW", "StageDraft", "goals_of", "stage_defaults",
-    "follow_defaults", "fit_cases",
+    "ADAPTIVE_SETTING_KEY", "AGENT_RECIPE_PREFIX", "RECIPE_ISSUE_ROW", "StageDraft", "UNPLANNED_OPTIMIZERS", "plan_optimizers",
+    "goals_of", "stage_defaults", "follow_defaults", "fit_cases",
     "agent_recipe_id", "agent_recipe_path", "recipe_yaml", "default_publish", "plan_id", "new_plan_path", "plan_head",
     "plan_target", "draft_recipe",
 ]

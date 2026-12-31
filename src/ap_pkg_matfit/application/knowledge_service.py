@@ -777,7 +777,7 @@ class KnowledgeService:
 
     def _facts(self, run_id: str, stage_id: str, search: SearchSpace | None, st: Mapping[str, Any]) -> CauseFacts:
         try:
-            dg = self._reader.stage_digest(str(run_id), stage_id)
+            dg = self._reader.stage_digest(str(run_id), stage_id, goals=False)
         except (MatfitError, KeyError, TypeError, ValueError, AttributeError):
             dg = {}
         ident = dg.get("identifiability") or {}

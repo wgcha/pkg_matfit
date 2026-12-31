@@ -6,6 +6,7 @@ from __future__ import annotations
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
 
+from ap_pkg_matfit.application.plan_builder import plan_optimizers
 from ap_pkg_matfit.domain.digest import clip_text
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 
@@ -141,11 +142,13 @@ PROJECT_OVERVIEW = ToolSpec(
 # ---------------------------------------------------------------- registry_list
 
 def _registry_list(ctx: ToolContext, args: Mapping[str, Any]) -> object:
-    """열린 프로젝트의 레지스트리, 없으면 프로그램 레지스트리(같은 등록 목록) — 프로젝트 없이 된다."""
+    """열린 프로젝트의 레지스트리, 없으면 프로그램 레지스트리(같은 등록 목록) — 프로젝트 없이 된다. 계획에 고를 수 없는 탐색 방법(끝난
+    실행 다시 고르기용)은 뺀다."""
     reg = ctx.workspace.registry()
     if reg is None:
         raise MatfitError(ErrorCode.INTERNAL, internal_error("레지스트리가 없음"))
-    return {"kind": args["kind"], "ids": list(reg.refs(args["kind"]))}
+    refs = reg.refs(args["kind"])
+    return {"kind": args["kind"], "ids": list(plan_optimizers(refs) if args["kind"] == "optimizer" else refs)}
 
 
 REGISTRY_LIST = ToolSpec(
