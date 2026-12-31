@@ -224,8 +224,13 @@ def test_from_a_blank_project_to_a_finished_run(tmp_path, make_window, pump):
     assert (second.test, second.cases, second.material_keys) == ("impact.chit@1", (chit.case_id,), ("emc.dynamic_e",))
     assert second.lock_from == f"{first.stage_id}.{first.lock_output}"
     stage.save_btn.click()
+    assert first.goal.key == "slope"                                  # 탄성계수만 찾으면 기울기만 견준다 — 파손값이 없어도 점수가 나온다
+    assert stage.issue_table.rowCount() == 0, stage.issue_table.item(0, 1).text()
+    first.set_goal("full")
+    stage.save_btn.click()
     notes = [stage.issue_table.item(r, 1).text() for r in range(stage.issue_table.rowCount())]
-    assert len(notes) == 1 and "인장 파단변형률" in notes[0]          # 이대로 돌리면 모든 후보가 계산 못 함으로 끝난다
+    assert len(notes) == 1 and "인장 파단변형률" in notes[0]          # 파손까지 맞추려면 이대로는 모든 후보가 계산 못 함으로 끝난다
+    first.set_goal("slope")
     table.set_value("emc", "tens_strain", "0.03")
     assert page.save_package(), page.pkg_message.text()
     stage.save_btn.click()
