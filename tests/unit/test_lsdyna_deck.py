@@ -12,16 +12,16 @@ from ap_pkg_matfit.infrastructure.solvers.lsdyna.deck import LsDynaDeckBuilder
 from ap_pkg_matfit.infrastructure.solvers.lsdyna.material_cards import Mat024ErosionEncoder
 from tests.fixtures.lsdyna_cases import card_ctx, small_case
 
-GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "lsdyna" / "three_point_small.k"
+GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "lsdyna" / "three_point_small_gpu.k"
 ORDER = ("*KEYWORD", "*TITLE", "*CONTROL_TERMINATION", "*CONTROL_TIMESTEP", "*DATABASE_RCFORC",
-         "*DATABASE_RBDOUT", "*NODE", "*ELEMENT_SOLID", "*SECTION_SOLID", "*PART", "*MAT_RIGID", "*SET_SEGMENT",
-         "*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE", "*DEFINE_CURVE", "*BOUNDARY_PRESCRIBED_MOTION_RIGID", "*END")
+         "*DATABASE_RBDOUT", "*DATABASE_GLSTAT", "*CONTROL_ENERGY", "*NODE", "*ELEMENT_SOLID", "*SECTION_SOLID", "*PART", "*MAT_RIGID", "*SET_SEGMENT",
+         "*CONTACT_AUTOMATIC_ONE_WAY_SURFACE_TO_SURFACE", "*DEFINE_CURVE", "*BOUNDARY_PRESCRIBED_MOTION_RIGID", "*END")
 
 
-def _build(tmp_path, test_id="bending.3point@1", target="golden", **kw):
+def _build(tmp_path, test_id="bending.3point@1", target="golden", gpu=False, **kw):
     files = LocalProjectFiles(tmp_path)
     case = small_case(test_id, **kw)
-    deck = LsDynaDeckBuilder(files, Mat024ErosionEncoder()).build(case, case.setup.output_request,
+    deck = LsDynaDeckBuilder(files, Mat024ErosionEncoder(), gpu).build(case, case.setup.output_request,
                                                                   WorkspaceRef(target))
     return files, case, deck
 
@@ -50,7 +50,8 @@ def _section(text: str, kw: str) -> list[str]:
 
 
 def test_three_point_model_matches_golden(tmp_path):
-    _, _, deck = _build(tmp_path)
+    """예전 카드 그대로인 GPU Dyna 덱. LS-DYNA 덱이 여기서 달라지는 줄은 test_bend_deck_elements가 본다."""
+    _, _, deck = _build(tmp_path, gpu=True)
     assert (tmp_path / deck.includes[0].path).read_bytes() == GOLDEN.read_bytes()
 
 
@@ -88,7 +89,7 @@ def test_parts_rigid_and_contacts(tmp_path):
     parts = _section(text, "*PART")
     pids = [(ln[:10].strip(), ln[20:30].strip()) for ln in parts if ln[:10].strip().isdigit()]
     assert pids == [("1", "1"), ("2", "2"), ("101", "1001"), ("102", "1002"), ("103", "1003")]
-    assert text.count("*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE") == 3
+    assert text.count("*CONTACT_AUTOMATIC_ONE_WAY_SURFACE_TO_SURFACE") == 3
     m = deck.output_mapping
     assert [(c.channel, c.source, c.entity_id, c.sign) for c in m.channels] == [
         ("punch_force", "rcforc", 3, -1.0), ("punch_displacement", "rbdout", 103, -1.0)]

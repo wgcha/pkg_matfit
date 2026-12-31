@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+
 from ap_pkg_matfit.domain.geometry import Layer, PackageSpec
 from ap_pkg_matfit.domain.pkg_mesh import DEFAULT_PKG_MESH, PkgMesh
 from ap_pkg_matfit.ui.pages.chit_panel import ChitPanel
@@ -36,7 +39,10 @@ def test_bend_size_is_typed_saved_and_asks_for_reconfirm(make_window, tmp_path):
 
     _type(ed.mesh_spins["min_elements_per_layer"], "1")
     _type(ed.mesh_spins["max_size_z_mm"], "0.5")
+    assert "굽힘강성이 처음 크기보다" not in ed.mesh_note.text()        # 완전 적분 요소는 1줄이어도 굽힘을 푼다
+    ed.element_combo.setCurrentIndex(ed.element_combo.findData("one_point"))
     assert "굽힘강성이 처음 크기보다" in ed.mesh_note.text()
+    ed.element_combo.setCurrentIndex(ed.element_combo.findData("full"))
     _type(ed.mesh_spins["max_aspect_ratio"], "2")
     assert "종횡비가 한도 2을 넘어" in ed.mesh_note.text()
     for key, text in (("target_size_x_mm", "0.25"), ("target_size_y_mm", "0.5"), ("max_size_z_mm", "0.1"),
@@ -44,6 +50,21 @@ def test_bend_size_is_typed_saved_and_asks_for_reconfirm(make_window, tmp_path):
         _type(ed.mesh_spins[key], text)
     assert panel.flush("시험") and svc.method("bend_std").pkg_mesh == DEFAULT_PKG_MESH       # 되돌리면 저장 값도 비움
     assert {s.state for s in app.recipe_links.combo_table("bend")} == {"확정"}
+
+
+def test_element_choice_is_saved_and_asks_for_reconfirm(make_window, tmp_path):
+    app, panel, ed = _bend_panel(make_window, tmp_path)
+    svc = app.bend_recipes
+    assert ed.element_combo.currentText() == "완전 적분(ELFORM -1)" and not panel.unsaved
+    ed.element_combo.setFocus()
+    QTest.keyClick(ed.element_combo, Qt.Key_Down)
+    assert ed.element_combo.currentData() == "one_point" and panel.unsaved
+    assert panel.flush("시험") and svc.method("bend_std").pkg_element == "one_point"
+    assert {s.state for s in app.recipe_links.combo_table("bend")} == {"재확정 필요"}
+    panel.method_editor.load(svc.method("bend_std"))
+    assert ed.element_combo.currentData() == "one_point"
+    QTest.keyClick(ed.element_combo, Qt.Key_Up)
+    assert panel.flush("시험") and {s.state for s in app.recipe_links.combo_table("bend")} == {"확정"}
 
 
 def test_bend_untouched_values_stay_exact(make_window, tmp_path):

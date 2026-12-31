@@ -19,7 +19,7 @@ KINETIC_FLAG = "kinetic_energy_high"
 INVALID_FLAG = "energy_invalid"        # 에너지나 시각에 NaN·무한대가 있음(발산한 계산)
 UNCHECKED_FLAG = "energy_unchecked"    # 볼 에너지 기록이 없어 점검하지 못함(판독기가 붙인다)
 FLAG_NOTES: Mapping[str, str] = MappingProxyType({     # 결과에 남는 표시 → 사람에게 보일 글
-    KINETIC_FLAG: "하중을 너무 빠르게 주어 정적 결과로 보기 어렵습니다 — 종료 시간을 늘리세요",
+    KINETIC_FLAG: "하중을 너무 빠르게 주어 정적 결과로 보기 어렵습니다 — 속도를 낮추거나 종료 시간을 늘리세요",
     UNCHECKED_FLAG: "해석 결과에 에너지 기록이 없어 하중을 너무 빠르게 주었는지 점검하지 못했습니다",
 })
 

@@ -119,7 +119,7 @@ def aspect_ratios(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray      # 
 - 접합층(`bonded_to_below=True`): 경계 z 절점을 위·아래 층이 공유. 비접합 경계: 절점을 복제하고 `interface_<아래층>_<위층>_lower/_upper` 세그먼트 세트를 만든다.
 - 요소 절점 순서: LS-DYNA hexa(n1–n4 하면 반시계, +z에서 볼 때; n5–n8 상면) → Jacobian 양수.
 - 파트 ID: 층 `1..n`(아래→위), 지그 `101..`(`jigs` 순서). 재료가 같은 층도 파트는 층별.
-- **지그 표현: 강체 원통을 hexa 반원 셸(시편을 향한 180° 호, 반경 방향 1요소, 두께 = 반지름×0.2, y 방향은 시편 y 분할과 같은 수)로 메쉬한다.** 근거: `*MAT_RIGID` 파트와 `*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE` 세그먼트를 시편과 같은 메셔·세트 경로로 만들고, 해석적 강체 표면 키워드에 덱을 묶지 않기 위해서다. `arc_divisions`는 짝수로 강제해 호의 가장 가까운 절점이 정확히 원통 최하점(가압)·최상점(지지)에 놓인다.
+- **지그 표현: 강체 원통을 hexa 반원 셸(시편을 향한 180° 호, 반경 방향 1요소, 두께 = 반지름×0.2, y 방향은 시편 y 분할과 같은 수)로 메쉬한다.** 근거: `*MAT_RIGID` 파트와 `*CONTACT_AUTOMATIC_…SURFACE_TO_SURFACE` 세그먼트를 시편과 같은 메셔·세트 경로로 만들고, 해석적 강체 표면 키워드에 덱을 묶지 않기 위해서다. `arc_divisions`는 짝수로 강제해 호의 가장 가까운 절점이 정확히 원통 최하점(가압)·최상점(지지)에 놓인다.
 - 노드 ID·요소 ID는 1부터 연속, 시편 먼저, 지그 다음.
 - 세트: 세그먼트 `specimen_top`(1), `specimen_bottom`(2), `<jig>_surface`(11부터, 호의 바깥면), 비접합 인터페이스(51부터). 노드 세트 `<jig>_nodes`(101부터).
 

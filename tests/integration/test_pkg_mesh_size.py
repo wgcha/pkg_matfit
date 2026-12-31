@@ -46,6 +46,22 @@ def _layer_elements(preview) -> int:
     return sum(p in layers for p in preview.mesh.element_part_ids.tolist())
 
 
+def test_element_choice_reaches_cases_and_setup(combo):
+    """요소 계산 방식(계약 bend-deck-elements §2): 저장 → 케이스 → 시험 설정(덱), 기본값이면 파일에 남지 않고 재확정도 없다."""
+    fx, app = combo
+    first = _confirm(app, "pkg_a", "pkg_b")
+    [path] = [p for p in fx.root.rglob("method.json") if "bend_std" in p.parts]
+    assert "pkg_element" not in path.read_text("utf-8") and set(_states(app).values()) == {"확정"}
+    app.recipe_links.save_method("bend", replace(_method(app), pkg_element="one_point"))
+    case = app.project_service.load().case("bend_a_front")
+    assert case.pkg_element == "one_point" and app.registry.get("test", case.test_id).setup(case).pkg_element == "one_point"
+    assert set(_states(app).values()) == {"재확정 필요"}
+    again = _confirm(app, "pkg_a", "pkg_b")
+    assert {r.snapshot.recipe_hash for r in again}.isdisjoint({r.snapshot.recipe_hash for r in first})
+    app.recipe_links.save_method("bend", replace(_method(app), pkg_element="full"))
+    assert "pkg_element" not in path.read_text("utf-8")
+
+
 def test_saved_size_reaches_cases_preview_and_confirmation(combo):
     fx, app = combo
     first = _confirm(app, "pkg_a", "pkg_b")
