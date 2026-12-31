@@ -249,11 +249,15 @@ class MetricSummary:
     failed: bool | None
 
 
+REAL_PEAK = 0.05       # 곡선 전체의 최대 하중에서 이 몫이 안 되는 봉우리는 파손으로 보지 않는다(하중이 걸리기 전의 잡음)
+
+
 def detect_failure(curve: CurveSeries, rule: FailureRule) -> tuple[bool | None, int | None]:
+    """하중이 지금까지의 최대에서 `drop_fraction` 넘게 떨어진 첫 곳의 (파손 여부, 최고점 번호)."""
     y = curve.y
     run_max = np.maximum.accumulate(y)
     threshold = (1.0 - rule.drop_fraction) * run_max[:-1]
-    drops = np.nonzero((y[1:] < threshold) & (run_max[:-1] > 0))[0]
+    drops = np.nonzero((y[1:] < threshold) & (run_max[:-1] > max(REAL_PEAK * float(run_max[-1]), 0.0)))[0]
     if drops.size:
         i = int(drops[0])  # y[i+1]가 첫 하강점; 직전 구간의 마지막 피크
         idx = int(np.argmax(y[: i + 1]))

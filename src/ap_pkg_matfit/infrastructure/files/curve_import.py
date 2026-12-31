@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import numpy as np
 
+from ap_pkg_matfit.application.curve_table import axis_problem, decode_bytes
 from ap_pkg_matfit.application.ports import ImportSpec, ProjectFiles
 from ap_pkg_matfit.domain import units as U
 from ap_pkg_matfit.domain.curves import AxisKind, CurveSeries
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
+from ap_pkg_matfit.domain.record_axis import increasing_rows
 from ap_pkg_matfit.domain.refs import ArtifactRef
 
 _AXIS_UNIT = {AxisKind.DISPLACEMENT: U.LENGTH, AxisKind.TIME: U.TIME, AxisKind.FORCE: U.FORCE}
@@ -17,7 +19,7 @@ class CsvCurveImporter:  # CurveImporter
         self._files = files
 
     def read(self, source: ArtifactRef, mapping: ImportSpec) -> CurveSeries:
-        text = self._files.read_bytes(source.path, source.sha256).decode("utf-8-sig")
+        text, _, _ = decode_bytes(self._files.read_bytes(source.path, source.sha256))
         lines = [ln for ln in text.splitlines()[mapping.skip_rows:] if ln.strip()]
         if len(lines) < 3:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"곡선 행이 부족하다: {source.path}")
@@ -46,8 +48,11 @@ class CsvCurveImporter:  # CurveImporter
         xu, yu = _AXIS_UNIT[x_kind], U.FORCE
         x = np.asarray(U.convert(x, mapping.x_unit, xu)) * mapping.sign_x
         y = np.asarray(U.convert(y, mapping.y_unit, yu)) * mapping.sign_y
+        axis = increasing_rows(x, y)
+        if axis is None:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"{source.path}: {axis_problem(x)}")
         history = (f"import:{source.path}#{source.sha256[:12]}",
                    f"x:{mapping.x_column}[{mapping.x_unit}]*{mapping.sign_x}->{xu}",
                    f"y:{mapping.y_column}[{mapping.y_unit}]*{mapping.sign_y}->{yu}")
-        return CurveSeries(x, y, x_kind, AxisKind.FORCE, xu, yu, source_sha256=source.sha256,
+        return CurveSeries(axis.x, axis.y, x_kind, AxisKind.FORCE, xu, yu, source_sha256=source.sha256,
                            synthetic=False, label=mapping.replicate_id, history=history)
