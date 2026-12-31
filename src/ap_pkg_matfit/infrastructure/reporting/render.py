@@ -24,6 +24,7 @@ from ap_pkg_matfit.domain.optimization import SearchSpace
 from ap_pkg_matfit.domain.refs import ArtifactRef, WorkspaceRef
 from ap_pkg_matfit.domain.knowledge.catalog import LAYER_KO
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, Grade, causes_for, limit_mark
+from ap_pkg_matfit.domain.local_time import seoul_text
 from ap_pkg_matfit.domain.search_bounds import SOURCE_KO
 from ap_pkg_matfit.domain.specimen_load import BACKING, SENSOR, SPECIMEN, SpecimenLoad, peak_of, thinned
 
@@ -583,13 +584,16 @@ def _plausibility_section(data: ReportData) -> str:
     return "".join(h)
 
 
+APPROVAL_TIME = "시각(한국 시간)"        # 승인 시각: 저장은 UTC, 리포트에는 서울 시간(`domain.local_time`)
+
+
 def _report_html(data: ReportData) -> str:
     h = _head(f"MatFit 리포트 {data.run_id}")
     if data.demo:
         h.append(f'<div class="banner">⚠ {_esc(DEMO_TEXT)}</div>')
     a = data.approval
     appr = (f'<dl class="kv"><dt>판정</dt><dd><b>{_esc(KO.label(KO.APPROVAL_KO, a.verdict))}</b></dd><dt>검토자</dt><dd>{_esc(a.reviewer)}</dd>'
-            f'<dt>시각(UTC)</dt><dd>{_esc(a.time_utc)}</dd></dl>') if a is not None else \
+            f'<dt>{APPROVAL_TIME}</dt><dd>{_esc(seoul_text(a.time_utc))}</dd></dl>') if a is not None else \
         '<p class="meta">승인 기록 없음(검토 대기)</p>'
     h.append(f'<section class="card hero"><div><h1>재료계수 피팅 리포트</h1><p class="meta">실행 '
              f'<code>{_esc(data.run_id)}</code> · 실행 상태 <span class="badge {_RUN_KIND.get(data.run_status, "neutral")}">'
@@ -600,7 +604,7 @@ def _report_html(data: ReportData) -> str:
         h.append('<section class="card"><h2>승인 기록</h2>' + _table(
             ("항목", "값"), [("결정 ID", a.decision_id), ("승인 방식", _MODE_KO.get(a.mode, a.mode)),
                             ("판정", KO.label(KO.APPROVAL_KO, a.verdict)),
-                            ("검토자", a.reviewer), ("시각(UTC)", a.time_utc), ("사유", a.reason),
+                            ("검토자", a.reviewer), (APPROVAL_TIME, seoul_text(a.time_utc)), ("사유", a.reason),
                             ("결과 식별값", a.result_hash), ("자동 승인 기준", a.policy_id or "-")], left=2) + "</section>")
     if data.warnings:
         h.append('<section class="card"><h2>경고</h2><ul>' + "".join(f"<li>{_esc(_warning_text(w))}</li>" for w in data.warnings)

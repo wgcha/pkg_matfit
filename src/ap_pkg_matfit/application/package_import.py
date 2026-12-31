@@ -174,13 +174,40 @@ class PackageImportService:
             imp = dataclasses.replace(imp, mount=pv.detection.auto, mount_tol_mm=0.0)
             pkg = derive_spec(package_id, imp, pv.mesh, _modes(old))
         check_package_slot(old, pkg)            # 저장할 수 없는 ID면 원본·판독 파일도 남기지 않는다
+        self._store(package_id, sha, data, pv)
+        self._projects.update_package(pkg)
+        return pkg
+
+    def _store(self, package_id: str, sha: str, data: bytes, pv: PackageImportPreview) -> None:
+        """원본과 판독 결과를 PKG 보관 폴더에 쓴다."""
         base = package_store_dir(package_id, sha)
         self._files.write_bytes_atomic(f"{base}/{PACKAGE_SOURCE_FILE}", data, kind="package_source")
         self._files.write_bytes_atomic(f"{base}/{PACKAGE_MESH_FILE}", mesh_to_bytes(pv.mesh), kind="package_mesh")
         model = dataclasses.replace(pv.model, issues=pv.issues)
         self._files.write_json_atomic(f"{base}/{PACKAGE_MODEL_FILE}", model, kind="package_model")
-        self._projects.update_package(pkg)
-        return pkg
+
+    # -------------------------------------------------------------- 라이브러리 시편(단계 40)
+
+    def source(self, pkg: PackageSpec) -> bytes:
+        """가져온 PKG의 원본 바이트(sha 확인)."""
+        return load_package_source(self._files, pkg)
+
+    def rebuild(self, package: PackageSpec, data: bytes) -> tuple[PackageSpec, PackageImportPreview]:
+        """원본을 다시 읽어 저장해 둔 연결·장착면·배치 그대로의 PKG를 만든다(쓰기 없음). 원본이 그 PKG의 것이 아니거나 연결한 파트가
+        원본과 다르면 INVALID_INPUT."""
+        imp = _imported(package)
+        if sha256_bytes(data) != imp.source_sha256:
+            raise MatfitError(ErrorCode.HASH_MISMATCH, f"가져온 PKG의 원본이 등록 때와 다릅니다: {imp.source_name}")
+        pv = self.read(data, imp.source_name)
+        if {p.pid for p in pv.parts} != {lk.pid for lk in imp.links}:
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"가져온 PKG의 파트가 등록 때와 다르게 읽힙니다: {imp.source_name}")
+        pkg = derive_spec(package.package_id, dataclasses.replace(imp, parts=pv.parts), pv.mesh, _modes(package))
+        mount_segments(pv.mesh, pkg.imported.mount, pkg.imported.mount_tol_mm)  # type: ignore[union-attr]
+        return pkg, pv
+
+    def store(self, package: PackageSpec, data: bytes, pv: PackageImportPreview) -> None:
+        """`rebuild`한 PKG의 원본·판독 결과를 보관 폴더에 쓴다(프로젝트 등록은 부르는 쪽이 한다)."""
+        self._store(package.package_id, _imported(package).source_sha256, data, pv)
 
     def get(self, package_id: str) -> PackageSpec:
         pkg = self._projects.load().package(package_id)
