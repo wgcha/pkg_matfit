@@ -33,7 +33,7 @@ from ap_pkg_matfit.application.nondefault import read_nondefault
 from ap_pkg_matfit.application.result_export import ResultExporter
 from ap_pkg_matfit.application.run_service import RunRequest
 from ap_pkg_matfit.domain.continuation import plain_note
-from ap_pkg_matfit.domain.digest import GOAL_LOWERED, clip_text, sig4
+from ap_pkg_matfit.domain.digest import clip_text, sig4
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO
 
@@ -43,7 +43,7 @@ from ..spec import Tier, ToolContext, ToolSpec
 from .common import (
     HASH_KEY, fit_budget, id_prop, invalid, object_schema, recipe_rel, with_approval,
 )
-from .plan import goal_flags, policy_preview, stale_flags
+from .plan import continued_goal_flags, goal_flags, policy_preview, stale_flags
 
 SINCE = "0.5.0"
 MAX_CASE_IDS = 50
@@ -403,13 +403,13 @@ def _run_continue(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         jobs, evals = _continue_cost(app, run_id, stage_id, int(p.budget))
         req = guard.CostRequest("run_continue", args, profile, jobs, evals,
                                 scope={"parent_plan_hash": _run_plan_hash(app, run_id), "budget": int(p.budget)})
+        lowered = continued_goal_flags(app, run_id)
         with guard.budget(ctx, app, req) as charge:
             new_id = str(rs.continue_run(run_id, stage_id, int(p.budget)))
             charge.bind(new_id)
     _warn(ctx, rs.last_warnings)
     frozen = read_nondefault(app.project_files, new_id)
-    lowered = [f for f in (guard.read_agent_run(app, run_id) or {}).get("flags") or [] if str(f).startswith(GOAL_LOWERED)]
-    flags = sorted({*((frozen or {}).get("flags") or []), *lowered})      # 이어지는 탐색은 이전 실행의 목표 그대로다
+    flags = sorted({*((frozen or {}).get("flags") or []), *lowered})
     snap = _read(app, f"runs/{new_id}/snapshot/recipe_resolved.json")
     recipe_path = snap.get("recipe_path") if isinstance(snap, Mapping) else None
     guard.record_agent_run(ctx, app, new_id, tool="run_continue", charge=charge, profile=profile,
@@ -433,7 +433,7 @@ RUN_CONTINUE = ToolSpec(
         "사람이 시작한 실행도 부모로 쓸 수 있다(부모 실행의 계획이 자동 승인 내보내기면 POLICY_DENIED HUMAN_ONLY). "
         "비용·승인은 run_submit과 같다(NEEDS_APPROVAL이면 approval_id를 붙여 "
         "다시). data: run_id(새 실행), parent_run_id, stage_id, budget(시도 횟수), status, estimate, flags(지금 프로젝트 기준 "
-        "NONDEFAULT_*), policy{verdict, approval_id}, manifest_hash, project_root. 다음: run_wait → result_compare."))
+        "NONDEFAULT_*와 GOAL_LOWERED), policy{verdict, approval_id}, manifest_hash, project_root. 다음: run_wait → result_compare."))
 
 
 # ---------------------------------------------------------------- run_confirm_lock (R2)

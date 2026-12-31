@@ -127,8 +127,9 @@ class BendStrengthService:
 
 ## 9. 에이전트 (`agent/tools`, TOOLSET 0.17.0)
 - `plan_draft` 단계에 선택 칸 `goal`(slope|slope_strength|full). 비우면 기본 목표. 허용: 기본 목표, 규칙이 권한 목표, 더 엄한 목표(`full`), `slope`가 허용이면 `slope_strength`도. 그 밖(기준을 낮추는 것)은 `HUMAN_ONLY`.
-- 케이스마다 결과가 있는 가장 최근에 끝난 피팅을 보고, 하나라도 '파손까지'면 초안의 목표를 낮추는 것은 `HUMAN_ONLY`다(결과를 보고 기준을 바꾸지 않게). `goal: "full"`로 이전 목표를 유지할 수 있고, 사람이 화면에서 다시 고르거나 낮춰 실행한 뒤에는 그 목표를 이어 쓴다. 에이전트가 `GOAL_LOWERED`를 달고 제출한 실행의 그 단계는 건너뛰고 그 앞의 결과로 판정한다.
-- `run_submit`은 같은 판정으로 막지 않고 `GOAL_LOWERED:<단계>` 플래그로 알린다(계획 검사, 제출 응답, 실행·단계 요약). 4번 탭에서 그대로 저장한 초안은 바이트와 `created_by`가 같아, 그 목표를 사람이 정했는지 가릴 수 없다.
+- 케이스의 시험 데이터마다 가장 최근에 나온 피팅 결과(결과 확정 대기처럼 끝나지 않은 실행도 결과 파일이 있으면 센다)를 보고, 하나라도 '파손까지'면 초안의 목표를 낮추는 것은 `HUMAN_ONLY`다(결과를 보고 기준을 바꾸지 않게). `goal: "full"`로 이전 목표를 유지할 수 있고, 사람이 화면에서 다시 고르거나 낮춰 실행한 뒤에는 그 목표를 이어 쓴다. 에이전트가 `GOAL_LOWERED`를 달고 제출한 실행의 그 단계는 건너뛰고 그 앞의 결과로 판정한다.
+- 같은 시험 데이터: 데이터셋, 정리한 곡선, 원본 파일과 하중 열이 같거나, 산포에서 만든 대표 케이스의 원본이 같은 것(이미 있는 데이터셋 기록으로 본다). 한계: 내용을 고쳐 다시 저장한 파일은 다른 데이터로 보고, 결과 파일이 생기기 전에 취소한 실행은 세지 않는다.
+- `run_submit`·`run_continue`는 같은 판정으로 막지 않고 `GOAL_LOWERED:<단계>` 플래그로 알린다(계획 검사, 제출 응답, 실행·단계 요약). 4번 탭에서 그대로 저장한 초안은 바이트와 `created_by`가 같아, 그 목표를 사람이 정했는지 가릴 수 없다.
 - 계획 검사·초안 응답과 단계 요약에 `goal`(key, label)과 `goal_advice`(code, message, recommend, others)를 더한다. 강도 목표면 단계 요약에 `strength`.
 - 실행 뒤 제안이 있으면 `suggestions`에서 그 단계 때문에 나온 `increase_budget`·`review_bounds_or_budget` 대신 `repick_by_slope` 또는 `rerun_slope_goal`을 준다. 다시 고르기는 사람 전용이라 도구를 만들지 않고 `request_human_action`을 안내한다.
 - `NONDEFAULT_OBJECTIVE`·`NONDEFAULT_GATE`: 기본 목표, `full`, (기본이 `slope`일 때) `slope_strength`는 표시하지 않는다. 기준을 낮춘 목표는 표시한다.

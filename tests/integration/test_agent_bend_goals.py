@@ -12,6 +12,7 @@ import yaml
 from ap_pkg_matfit.agent.spec import AgentSession, Mode, ToolContext
 from ap_pkg_matfit.agent.tools.common import size_of
 from ap_pkg_matfit.agent.toolset import build_toolset
+from ap_pkg_matfit.application.curve_table import TableMapping
 from ap_pkg_matfit.application.plan_builder import StageModel
 from ap_pkg_matfit.application.run_reader import _strength_json
 from ap_pkg_matfit.application.run_service import RunRequest
@@ -21,7 +22,7 @@ from ap_pkg_matfit.ui.view_models import dump_recipe
 from tests.fixtures.agent_host import make_host
 from tests.fixtures.agent_project import AgentWorld
 from tests.fixtures.broken_bend import broken_project, set_baseline, write_recipe
-from tests.fixtures.make_project import RECIPE_PATH, ProjectFixture, submit_and_run
+from tests.fixtures.make_project import RECIPE_PATH, ProjectFixture, submit_and_run, write_config_profile
 from tests.fixtures.strength_project import strength_project
 
 REG = build_toolset()
@@ -217,6 +218,72 @@ def test_a_plan_saved_by_a_person_can_be_submitted(world) -> None:
     assert _lowered(out["flags"]) == ["GOAL_LOWERED:s1"] and out["policy"]["verdict"] == "allowed"
     assert w.run_once() == out["run_id"]
     assert _lowered(w.ok("result_run_digest", {"run_id": out["run_id"]})["flags"]) == ["GOAL_LOWERED:s1"]
+
+
+def test_continuing_an_older_slope_run_after_a_full_result_is_marked(world) -> None:
+    w = world
+    write_recipe(w.fx, "slope", path="recipes/sl.yaml")
+    first = submit_and_run(w.app, "recipes/sl.yaml")
+    args = {"run_id": first, "stage_id": STAGE, "budget": 6}
+    assert _lowered(w.ok("run_continue", {**args, "expected_manifest_hash": w.hash()})["flags"]) == []       # 아직 '파손까지'를 풀지 않았다
+    w.run_once()
+    full = submit_and_run(w.app, RECIPE_PATH)
+    more = w.ok("run_continue", {**args, "expected_manifest_hash": w.hash()})
+    assert _lowered(more["flags"]) == [f"GOAL_LOWERED:{STAGE}"] and w.run_once() == more["run_id"]
+    assert _lowered(w.ok("result_run_digest", {"run_id": more["run_id"]})["flags"]) == [f"GOAL_LOWERED:{STAGE}"]
+    err = w.err("plan_draft", {"expected_manifest_hash": w.hash(), "recipe_id": "t1", "stages": [BEND]})
+    assert err["detail"]["run_id"] == full
+
+
+def test_a_result_waiting_for_confirmation_counts(tmp_path, monkeypatch) -> None:
+    """확정 대기 실행도 결과를 볼 수 있으니 센다. 사람이 다시 고른 실행이 확정 대기여도 그 목표를 이어 쓴다."""
+    hf = make_host(tmp_path, monkeypatch)
+    fx = broken_project(tmp_path / "a", stages=2, policy="continue_with_warning")
+    path = fx.root / RECIPE_PATH
+    recipe = yaml.safe_load(path.read_text(encoding="utf-8"))
+    recipe["stages"][0]["lock_confirmation"] = "manual"
+    path.write_text(yaml.safe_dump(recipe, sort_keys=False, allow_unicode=True), encoding="utf-8", newline="\n")
+    write_config_profile(fx.root, "gates", FULL.gate, {"required_metrics": ["stiffness"], "max_rel_error_pct": 10.0,
+                                                       "preapproved_warnings": ["METRIC_FAIL"]})
+    w = AgentWorld(hf, hf.workspace(hf.host.open_project(fx.root)), fx)
+    run = submit_and_run(w.app, RECIPE_PATH)
+    assert w.app.run_service.status(run).status == "awaiting_lock"
+    err = _refused(w.call("plan_draft", {"expected_manifest_hash": w.hash(), "recipe_id": "t1", "stages": [BEND]}),
+                   "RESULT_SEEN", "slope", fx)
+    assert err["detail"]["run_id"] == run
+    w.app.run_service.confirm_lock(run, STAGE, "검토자", "확인")
+    w.run_once()
+    child = w.app.run_service.repick_run(run, STAGE)
+    w.run_once()
+    assert w.app.run_service.status(child).status == "awaiting_lock"
+    assert w.ok("plan_draft", {"expected_manifest_hash": w.hash(), "recipe_id": "t1", "stages": [BEND]})["valid"]
+
+
+def test_the_same_data_in_another_case_counts(world, tmp_path) -> None:
+    """산포에서 만든 대표 케이스와 같은 파일을 다시 넣은 케이스는 같은 데이터다. 같은 파일의 다른 열과 바꾼 데이터는 새 데이터다."""
+    w, ps = world, world.app.project_service
+    tables = [tmp_path / f"bend{i}.csv" for i in range(3)]
+    for table, c in zip(tables, ps.dataset_curves(FRONT), strict=True):
+        table.write_text("d,f1,f2\n" + "".join(f"{x},{y},{0.9 * y}\n" for x, y in zip(c.x, c.y)), encoding="utf-8")
+
+    def load(case: str, column: str, n: int = 3) -> None:
+        ps.import_table(tables[:n], TableMapping("d", column, "displacement", "mm", "N"), case, update_end_time=False)
+    load(FRONT, "f1")
+    full = submit_and_run(w.app, RECIPE_PATH)
+    for case, column in (("again", "f1"), ("other", "f2")):
+        ps.copy_case(REAR, case)
+        load(case, column, 1)                                            # 파일 하나만 다시 넣어도 같은 데이터다
+
+    def drafted(cases: str) -> dict:
+        return w.call("plan_draft", {"expected_manifest_hash": w.hash(), "recipe_id": "t1", "stages": [{**BEND, "cases": cases}]})
+    (made,) = w.ok("scatter_make_cases", {"expected_manifest_hash": w.hash(), "case_id": FRONT, "quantiles": [0.5]})["created_cases"]
+    for case in (made, "again", f"other, {made}"):
+        assert _refused(drafted(case), "RESULT_SEEN", "slope", w.fx)["detail"]["run_id"] == full
+    assert drafted("other")["ok"]
+    (w.root / AGENT_REL).unlink()
+    w.app.run_service.repick_run(full, STAGE, "slope")                   # 사람이 낮추면 같은 데이터를 쓰는 케이스도 이어 쓴다
+    w.run_once()
+    assert drafted(made)["ok"]
 
 
 def test_unfinished_or_unreadable_runs_do_not_block(tmp_path: Path, copy) -> None:

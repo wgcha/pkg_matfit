@@ -89,8 +89,16 @@ def frozen(*, test=BEND, cases=("c1",), kind="fit", compare_range="full", result
 
 
 def reader(plans: dict[str, dict], unfinished_results: tuple[str, ...] = (), lowered: dict[str, tuple[str, ...]] | None = None) -> SimpleNamespace:
-    return SimpleNamespace(finished_runs=lambda: iter(plans), plan=lambda r: plans[r], lowered_stages=lambda r: (lowered or {}).get(r, ()),
-                           read_json=lambda rel: None if any(f"/{r}/" in f"/{rel}" for r in unfinished_results) else {})
+    """`plans`는 최신 먼저다."""
+    order = list(plans)[::-1]
+    return SimpleNamespace(
+        fit_results=lambda test: [(r, st) for r in order if r not in unfinished_results for st in plans[r].get("stages") or ()
+                                  if st and st.get("kind") == "fit" and st.get("test_id") == test],
+        result_utc=lambda r, sid: f"{order.index(r):03d}", lowered_stages=lambda r: (lowered or {}).get(r, ()), read_json=lambda rel: None)
+
+
+def solved_by(rd: SimpleNamespace, test: str, cases: tuple[str, ...]) -> str:
+    return GP.solved_past_failure(rd, test, cases, {})
 
 
 @pytest.mark.parametrize("plan,want", [
@@ -99,37 +107,37 @@ def reader(plans: dict[str, dict], unfinished_results: tuple[str, ...] = (), low
     (frozen(compare_range="before_failure"), ""),                                # '기울기만'·'기울기와 강도'로 푼 실행
     ({}, ""), ({"stages": [None, {"kind": "fit"}]}, "")])                        # 읽지 못한 계획
 def test_solved_past_failure(plan, want) -> None:
-    assert GP.solved_past_failure(reader({"r1": plan}), BEND, ("c1", "c3")) == want
+    assert solved_by(reader({"r1": plan}), BEND, ("c1", "c3")) == want
 
 
 def test_solved_past_failure_needs_a_result_and_reads_on() -> None:
     plans = {"r3": {}, "r2": frozen(), "r1": frozen()}
-    assert GP.solved_past_failure(reader(plans), BEND, ("c1",)) == "r2"
-    assert GP.solved_past_failure(reader(plans, ("r2",)), BEND, ("c1",)) == "r1"      # 결과 없이 멈춘 실행은 건너뛴다
-    assert GP.solved_past_failure(reader(plans, ("r1", "r2")), BEND, ("c1",)) == ""
+    assert solved_by(reader(plans), BEND, ("c1",)) == "r2"
+    assert solved_by(reader(plans, ("r2",)), BEND, ("c1",)) == "r1"      # 결과 없이 멈춘 실행은 건너뛴다
+    assert solved_by(reader(plans, ("r1", "r2")), BEND, ("c1",)) == ""
 
 
 def test_the_latest_result_of_each_case_decides() -> None:
     """사람이 낮은 목표로 다시 푼 케이스는 그 목표를 이어 쓴다. 하나라도 최신이 '파손까지'면 막는다."""
     low = frozen(compare_range="before_failure")
-    assert GP.solved_past_failure(reader({"r2": low, "r1": frozen()}), BEND, ("c1",)) == ""            # 낮춰 푼 것이 최신
-    assert GP.solved_past_failure(reader({"r3": frozen(), "r2": low}), BEND, ("c1",)) == "r3"          # 그 뒤 '파손까지'를 또 풀었다
+    assert solved_by(reader({"r2": low, "r1": frozen()}), BEND, ("c1",)) == ""            # 낮춰 푼 것이 최신
+    assert solved_by(reader({"r3": frozen(), "r2": low}), BEND, ("c1",)) == "r3"          # 그 뒤 '파손까지'를 또 풀었다
     plans = {"r2": low, "r1": frozen(cases=("c1", "c2"))}
-    assert GP.solved_past_failure(reader(plans), BEND, ("c1",)) == ""
-    assert GP.solved_past_failure(reader(plans), BEND, ("c1", "c2")) == "r1"                           # c2의 최신은 '파손까지'
-    assert GP.solved_past_failure(reader(plans, ("r2",)), BEND, ("c1",)) == "r1"                       # 결과가 없으면 최신이 아니다
+    assert solved_by(reader(plans), BEND, ("c1",)) == ""
+    assert solved_by(reader(plans), BEND, ("c1", "c2")) == "r1"                           # c2의 최신은 '파손까지'
+    assert solved_by(reader(plans, ("r2",)), BEND, ("c1",)) == "r1"                       # 결과가 없으면 최신이 아니다
     both = {"stages": [*low["stages"], *frozen()["stages"]]}
-    assert GP.solved_past_failure(reader({"r1": both}), BEND, ("c1",)) == "r1"                         # 한 실행에 둘 다면 엄한 쪽
+    assert solved_by(reader({"r1": both}), BEND, ("c1",)) == "r1"                         # 한 실행에 둘 다면 엄한 쪽
 
 
 def test_a_goal_the_agent_lowered_does_not_open_the_next_one() -> None:
     """`GOAL_LOWERED`를 달고 제출한 단계는 건너뛰고 그 앞의 결과로 판정한다. 사람이 낮춰 푼 실행은 그대로 센다."""
     low = frozen(compare_range="before_failure")
     plans = {"r3": low, "r2": low, "r1": frozen()}
-    assert GP.solved_past_failure(reader(plans, lowered={"r3": ("s1",), "r2": ("s1",)}), BEND, ("c1",)) == "r1"
-    assert GP.solved_past_failure(reader(plans, lowered={"r3": ("s1",)}), BEND, ("c1",)) == ""         # r2는 사람이 낮췄다
-    assert GP.solved_past_failure(reader(plans, lowered={"r3": ("s2",)}), BEND, ("c1",)) == ""         # 다른 단계의 알림
-    assert GP.solved_past_failure(reader({"r2": low}, lowered={"r2": ("s1",)}), BEND, ("c1",)) == ""
+    assert solved_by(reader(plans, lowered={"r3": ("s1",), "r2": ("s1",)}), BEND, ("c1",)) == "r1"
+    assert solved_by(reader(plans, lowered={"r3": ("s1",)}), BEND, ("c1",)) == ""         # r2는 사람이 낮췄다
+    assert solved_by(reader(plans, lowered={"r3": ("s2",)}), BEND, ("c1",)) == ""         # 다른 단계의 알림
+    assert solved_by(reader({"r2": low}, lowered={"r2": ("s1",)}), BEND, ("c1",)) == ""
 
 
 def test_lowered_flags_name_each_stage() -> None:
@@ -139,18 +147,47 @@ def test_lowered_flags_name_each_stage() -> None:
     assert GP.lowered_flags(stages, NOT_SOLVED) == ()
 
 
-def test_finished_runs_are_ordered_by_the_finish() -> None:
-    """함께 돈 실행은 먼저 만든 것이 나중에 끝날 수 있다. 끝난 뒤의 승인 기록은 순서를 바꾸지 않는다."""
-    def ev(code, at, seq):
-        return RunEvent("r", seq, at, None, None, "x", 0, None, code, "")
-    events = {"r1": [ev(MessageCode.RUN_FINISHED, "2026-01-01T09", 1)],
-              "r2": [ev(MessageCode.RUN_FINISHED, "2026-01-01T05", 1), ev(MessageCode.APPROVAL_RECORDED, "2026-01-02T00", 2)],
-              "r3": [ev(MessageCode.RUN_STARTED, "2026-01-01T06", 1)], "r4": [], "r5": [ev(MessageCode.RUN_CANCELLED, "2026-01-01T09", 1)]}
-    status = {"r3": "running", "r5": "cancelled"}
-    runs = [RunSummary(r, RunStatus(status.get(r, "succeeded")), "none", None, 0, None, len(e), None, "2026-01-01T01" if r == "r4" else "2026-01-03")
-            for r, e in events.items()]
-    store = SimpleNamespace(list_runs=lambda: runs, events=lambda r, after, limit: [e for e in events[r] if e.seq > after][:limit])
-    assert RunReader(SimpleNamespace(), store).finished_runs() == ["r5", "r1", "r2", "r4"]
+def test_results_are_ordered_by_the_time_they_came_out() -> None:
+    """먼저 만든 실행의 결과가 나중에 나올 수 있다. 끝나지 않은 실행의 결과도 세고, 이전 실행에서 가져온 단계와 결과가 없는 단계는 뺀다."""
+    def ev(at, sid="s1", code=MessageCode.GATE_DECIDED):
+        return RunEvent("r", 1, at, sid, None, "x", 0, None, code, "")
+    low = frozen(compare_range="before_failure")
+    plans = {"r1": frozen(), "r2": low, "r3": {**frozen(), "continuation": {"carried": [["s1", "results/stage1"]]}}, "r4": frozen()}
+    events = {"r1": [ev("T05"), ev("T09", None, MessageCode.LOCK_AWAITING)], "r2": [ev("T07")], "r3": [ev("T08")], "r4": []}
+    runs = [RunSummary(r, RunStatus.AWAITING_LOCK if r == "r1" else RunStatus.SUCCEEDED, "none", None, 0, None, 1, None, "T10") for r in plans]
+
+    def read(rel: str):
+        run, _, name = rel.removeprefix("runs/").partition("/")
+        return {"plan": plans[run]} if name == "snapshot/plan.json" else {}
+    files = SimpleNamespace(exists=lambda rel: rel.endswith("plan.json") or (rel.endswith("stage_result.json") and "r4" not in rel), read_json=read)
+    store = SimpleNamespace(list_runs=lambda: runs, summary=lambda r: next(s for s in runs if s.run_id == r),
+                            events=lambda r, after, limit: [e for e in events[r] if e.seq > after])
+    rd = RunReader(files, store)
+    assert [r for r, _ in rd.fit_results(BEND)] == ["r1", "r2"] and rd.fit_results("bending.4point@1") == []
+    assert [rd.result_utc(r, "s1") for r in ("r1", "r2", "r4")] == ["T05", "T07", "T10"]
+    assert GP.solved_past_failure(rd, BEND, ("c1",), {}) == ""                  # 낮은 목표의 결과가 나중에 나왔다
+    events["r1"][0] = ev("T08")
+    assert GP.solved_past_failure(rd, BEND, ("c1",), {}) == "r1"
+
+
+def test_the_same_test_data_is_found_through_the_records() -> None:
+    def imported(y, *hashes, before=None):
+        return {"curves_sha256": f"c-{y}-{hashes}", "source_hashes": list(hashes), "import": {"mapping": {"y_column": y}, "previous_import": before}}
+    metas = {"a": imported("F1", "f1"), "again": {**imported("F1", "f1"), "curves_sha256": "trimmed"}, "column": imported("F2", "f1"),
+             "more": imported("F1", "f1", "f9", before={"mapping": {"y_column": "F1"}}), "bare": {"curves_sha256": "x", "source_hashes": ["f1"]},
+             "twin": {"curves_sha256": "x"}, "p50": {"curves_sha256": "p", "import": {"scatter": {"source_case": "c1", "source_dataset": "a"}}}}
+    fake = SimpleNamespace(read_json=lambda rel: metas.get(rel.split("/")[-2]))
+
+    def same(a, b):
+        return bool(GP._marks(fake, "c1", a) & GP._marks(fake, "c2", b))
+    assert same("a", "a") and same("a", "again") and same("a", "more") and same("a", "p50") and same("bare", "twin") and same("gone", "gone")
+    assert not same("a", "column") and not same("a", "bare") and not same("a", "gone")             # 한 파일의 다른 열, 열 기록이 없는 파일
+    assert GP._marks(fake, "c1", None) == {"case:c1"}
+    fake.lowered_stages, fake.result_utc = (lambda r: ()), (lambda r, s: r)
+    plan = frozen()["stages"][0] | {"cases": [{"case_id": "c1", "dataset_id": "a"}]}
+    fake.fit_results = lambda test: [("r1", plan)]
+    assert GP.solved_past_failure(fake, BEND, ("c2",), {"c2": "p50"}) == "r1"
+    assert GP.solved_past_failure(fake, BEND, ("c1",), {"c1": "column"}) == ""                    # 사람이 케이스의 데이터를 바꿨다
 
 
 def test_received_keys_come_from_the_earlier_stage() -> None:

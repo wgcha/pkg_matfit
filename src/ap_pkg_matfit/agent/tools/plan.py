@@ -137,9 +137,22 @@ def _add_goals(app: Any, rows: Sequence[dict[str, Any]], stages: Sequence[GP.Goa
                          for a in GP.advise_stage(app.goal_advisor, app.project_files, stages, i, package_id)])
 
 
+def _seen_results(app: Any, datasets: Mapping[str, str | None] | None = None) -> GP.Solved:
+    """시험 데이터의 가장 최근 결과가 '파손까지'인지 보는 판정. `datasets`를 비우면 프로젝트 케이스의 지금 데이터로 본다."""
+    if datasets is None:
+        datasets = {c.case_id: c.dataset_id for c in app.project_service.load().cases}
+    return lambda test, cases: GP.solved_past_failure(app.run_reader, test, cases, datasets)
+
+
 def goal_flags(app: Any, plan: Any) -> list[str]:
     """`GOAL_LOWERED:<단계>`(판정은 `goal_policy.lowered_flags`). 사람이 4번 탭에서 정한 목표일 수 있어 막지 않고 알린다."""
-    return list(GP.lowered_flags(GP.stages_of_plan(plan), lambda test, cases: GP.solved_past_failure(app.run_reader, test, cases)))
+    return list(GP.lowered_flags(GP.stages_of_plan(plan), _seen_results(app)))
+
+
+def continued_goal_flags(app: Any, run_id: str) -> list[str]:
+    """이전 실행의 목표 그대로 이어지는 추가 탐색에도 같은 판정을 한다."""
+    stages, datasets = GP.frozen_stages(app.run_reader.plan(run_id))
+    return list(GP.lowered_flags(stages, _seen_results(app, datasets)))
 
 
 def stale_flags(app: Any, plan: Any) -> list[str]:
@@ -672,8 +685,7 @@ def _plan_package(app: Any, m: Any, case_ids: Sequence[str], base: Mapping[str, 
 def _refuse_lower_goals(app: Any, stages: Sequence[GP.GoalStage], package_id: str) -> None:
     """합격 기준을 낮추는 '맞출 목표'면 POLICY_DENIED `HUMAN_ONLY`(판정은 `goal_policy.refusals`, 쓰기 전에 부른다)."""
     found = GP.refusals(
-        stages, lambda i: GP.advise_stage(app.goal_advisor, app.project_files, stages, i, package_id, FULL),
-        lambda test, cases: GP.solved_past_failure(app.run_reader, test, cases))
+        stages, lambda i: GP.advise_stage(app.goal_advisor, app.project_files, stages, i, package_id, FULL), _seen_results(app))
     if not found:
         return
     r = found[0]
@@ -780,7 +792,7 @@ _STAGE_ITEM = {
                  "description": "굽힘(3점·4점) 단계의 맞출 목표: slope 기울기만(시험이 파손하기 전까지의 탄성계수), slope_strength 기울기와 "
                                 "강도(같은 기준 + 시험의 최대 하중에서 층별 강도 계산, 해석 수 같음), full 파손까지. 생략 = 기본(찾는 변수가 "
                                 "모두 static_e면 slope, 아니면 full). 고를 수 있는 것: 기본 목표, goal_advice의 recommend가 권한 목표, "
-                                "full, 그리고 slope가 되면 slope_strength도. 그 밖과, 케이스의 가장 최근 결과가 full로 푼 것인데 "
+                                "full, 그리고 slope가 되면 slope_strength도. 그 밖과, 같은 시험 데이터의 가장 최근 결과가 full로 푼 것인데 "
                                 "낮추는 것(생략한 기본값 포함)은 POLICY_DENIED HUMAN_ONLY — full로 두거나 request_human_action으로 사람에게 "
                                 "4. 해석 계획 탭의 '맞출 목표'를 부탁한다"},
         "lock_confirmation": {"type": "string", "enum": ["auto", "manual"],
