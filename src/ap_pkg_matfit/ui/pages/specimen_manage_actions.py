@@ -83,7 +83,7 @@ class SpecimenManageActions:
         new = self._free_pkg_id(m, FIRST["pkg"].base) if m is not None else None
         if new is None or not self._leave("새 PKG"):
             return None
-        return self._add_package(new, lambda: self._app.project_service.update_package(replace(NEW_PACKAGE, package_id=new)), "layered",
+        return self._add_package(new, lambda: self._app.project_service.update_package(replace(NEW_PACKAGE, package_id=new)), False,
                                  f"PKG {new}을(를) 만들었습니다. 치수와 재료 값을 확인하고 [PKG 저장]을 누르세요.")
 
     def copy_package(self) -> str | None:
@@ -100,7 +100,7 @@ class SpecimenManageActions:
         new = self._free_pkg_id(m, src.package_id)
         if new is None:
             return None
-        return self._add_package(new, lambda: self._app.specimens.copy(src.package_id, new), "imported" if is_imported(src) else "layered",
+        return self._add_package(new, lambda: self._app.specimens.copy(src.package_id, new), is_imported(src),
                                  f"PKG 복사: {src.package_id} → {new}(저장됨).", " 시험 탭 '대상 PKG'에서 켜세요.")
 
     def _load_or_tell(self) -> Any:
@@ -118,8 +118,8 @@ class SpecimenManageActions:
             say(self.pkg_message, why, "danger")
         return None if why else new
 
-    def _add_package(self, new: str, save: Callable[[], Any], kind: str, done: str, hint: str = "") -> str | None:
-        """새 PKG를 저장하고 연다. `kind` = 만드는 방법, `hint` = 대상으로 켠 시험 레시피가 없을 때의 안내."""
+    def _add_package(self, new: str, save: Callable[[], Any], imported: bool, done: str, hint: str = "") -> str | None:
+        """새 PKG를 저장하고 연다. `imported` = 가져온 PKG인가, `hint` = 대상으로 켠 시험 레시피가 없을 때의 안내."""
         try:
             save()
         except Exception as e:  # noqa: BLE001 - 거절 이유를 그대로 보인다
@@ -127,16 +127,16 @@ class SpecimenManageActions:
             return None
         self.pkg_new_id.clear()
         note = self._aim_recipes(new)
-        self._show_package(new, kind)
+        self._show_package(new, imported)
         say(self.pkg_message, done + (note or hint), "success")
         return new
 
-    def _show_package(self, package_id: str, kind: str) -> None:
+    def _show_package(self, package_id: str, imported: bool) -> None:
         """저장된 PKG를 열고 프로젝트를 다시 읽는다(저장 안 한 편집이 없을 때 부른다)."""
         self._pkg_id = package_id
-        if kind == "imported":
+        if imported:
             self.import_panel.package_id = package_id
-        self.kind_combo.setCurrentIndex(self.kind_combo.findData(kind))
+        self.kind_combo.setCurrentIndex(self.kind_combo.findData("imported" if imported else "layered"))
         self.reload_project()
 
     # ================================================================ ID 변경·삭제(모든 쪽)
