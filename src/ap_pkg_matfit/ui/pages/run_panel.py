@@ -45,7 +45,8 @@ _REFRESH_CODES = ("JOB_FINISHED", "JOB_FAILED", "JOB_REUSED", "CHECKPOINT_COMMIT
 # [추가 탐색…]을 켤 끝난 실행 상태(stage17 B)
 _CONTINUABLE = ("succeeded", "completed_with_warnings", "gate_blocked")
 # 다시 고르기·새 실행 말고 남는 방법(제안 글 끝에 붙인다)
-OTHER_WAY = "파손까지 맞추려면 재료 표의 인장 파단변형률을 해석이 시험의 파손 변위에서 깨지게 고친 뒤 새로 실행하세요"
+OTHER_WAY = ("파손까지 맞추려면 재료 표의 인장 파단변형률(취성 모델은 인장 파단응력)을 해석이 시험의 파손 변위에서 깨지게 고친 뒤 새로 "
+             "실행하세요")
 IDENT_TAIL = "바꾸려면 4. 해석 계획 › 최적화"
 
 

@@ -12,6 +12,7 @@ from ap_pkg_matfit.domain.continuation import ContinueBox, plan_continue
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.fit_goals import FitGoal, goal_by_key, goal_of, judges_before_failure
 from ap_pkg_matfit.domain.hashing import content_hash
+from ap_pkg_matfit.domain.material_modes import failure_keys
 from ap_pkg_matfit.domain.nondefault import NondefaultReport
 from ap_pkg_matfit.domain.objectives import GateDecision
 from ap_pkg_matfit.domain.results import StageResult
@@ -682,6 +683,9 @@ class RunService:
         if pst is None or pst.kind != "fit" or pst.search is None or pst.gate is None:
             raise MatfitError(ErrorCode.INVALID_INPUT, f"다시 고를 피팅 단계가 아니다: {stage_id}")
         goal = self._repick_goal(pst, key)
+        if broken := failure_keys(pst.search.keys):
+            raise MatfitError(ErrorCode.INVALID_INPUT, f"단계 {stage_id}는 파손값({', '.join(broken)})도 찾아 기울기로 다시 고를 수 없다 — "
+                                                       "기울기만 견주면 파손값이 정해지지 않는다")
         origin = stage_origin_run(self._files, self._store, run_id, stage_id) or run_id
         past = repick.past_stage(self._files, self._store, run_id, origin, pst)
         if past is None or not past.candidates:

@@ -280,7 +280,6 @@ def test_bend_goals_added_only_an_optional_field_in_0_17_0():
     """0.16.0 → 0.17.0(단계 38 §9): `plan_draft` 단계의 선택 칸 `goal`(맞출 목표)만 더했다. 다시 고르기와 파손한 층 고르기는 사람
     전용이라 새 도구가 없다."""
     new = _current()
-    assert TOOLSET_VERSION == "0.17.0" and _old()["toolset_version"] == "0.17.0"
     assert not [n for n, t in new["tools"].items() if t["since"] == "0.17.0"]
     old = copy.deepcopy(new)
     new["toolset_version"], old["toolset_version"] = "0.17.0", "0.16.0"
@@ -289,3 +288,16 @@ def test_bend_goals_added_only_an_optional_field_in_0_17_0():
     assert "goal" not in stage["required"]
     assert compat_issues(old, new) == [] and version_issues(old, new) == []
     assert version_issues(old, {**new, "toolset_version": "0.16.0"})         # 칸을 더했는데 그대로면 실패
+
+
+def test_brittle_added_only_an_enum_value_in_0_18_0():
+    """0.17.0 → 0.18.0(단계 39 §6): `package_patch` 층 재료 모델에 `brittle`(취성)만 더했다."""
+    new = _current()
+    assert TOOLSET_VERSION == "0.18.0" and _old()["toolset_version"] == "0.18.0"
+    assert not [n for n, t in new["tools"].items() if t["since"] == "0.18.0"]
+    old = copy.deepcopy(new)
+    new["toolset_version"], old["toolset_version"] = "0.18.0", "0.17.0"
+    layer = old["tools"]["package_patch"]["input_schema"]["properties"]["layers"]["items"]["properties"]
+    layer["material_model"]["enum"].remove("brittle")
+    assert compat_issues(old, new) == [] and version_issues(old, new) == []
+    assert version_issues(old, {**new, "toolset_version": "0.17.0"})         # 값을 더했는데 그대로면 실패

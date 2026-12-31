@@ -31,6 +31,7 @@ from typing import Iterable, Mapping, Sequence
 
 from ..cohesive import COH_REQUIRED, COHESIVE, uses_param
 from ..hardening import RATE_KEYS, RATE_WHERE
+from ..material_modes import BRITTLE, ELASTIC_PARAMS, FAILURE_PARAMS, MODE_KO, STRENGTH, mode_uses
 from ..materials import ParameterSpec
 from ..search_bounds import (Limit, auto_rule_text, key_bounds, legacy_log, limit_conflict, limit_text, merge_limit,
                              model_lower, norm_limit)
@@ -38,15 +39,13 @@ from .catalog import ESTIMATE_NOTE, HARDENING_PARAMS, LAYER_KO, LAYERS, Catalog,
 from .matching import CONFIDENCES, NAME_KIND_KO, Classification, FamilyCandidate, classify, evidence_text
 from .plausibility import AT_LIMIT_FRACTION, position
 
-BASE_PARAMS = ("rho", "nu", "static_e", "dynamic_e")
-EROSION_PARAMS = ("tens_stress", "tens_strain", "comp_pressure", "comp_strain")
+BASE_PARAMS = ELASTIC_PARAMS
+EROSION_PARAMS = FAILURE_PARAMS
 ALL_HARDENING: tuple[str, ...] = tuple(dict.fromkeys(p for ps in HARDENING_PARAMS.values() for p in ps))
 HISTORY_MIN = 3                    # 이력 중앙값을 쓰는 최소 건수(K4)
 VALUE_ORIGINS = ("history", "user", "team", "builtin", "agent")
 BOUND_ORIGINS = ("catalog", "history", "auto")       # auto = 제안 값 기준 자동 규칙(사용자 지정 범위를 지움)
 SOURCES = ("rules", "agent")
-MODE_KO = {"auto": "자동", "elastic": "탄성", "plastic": "탄소성", "plastic_erosion": "탄소성+파단(요소 삭제)",
-           "cohesive": "점착 요소"}
 CONFIDENCE_KO = {"high": "높음", "medium": "보통", "low": "낮음", "assigned": "지정됨"}
 ORIGIN_KO = {"history": "과거 피팅 기록", "user": "사용자", "team": "팀", "builtin": "기본", "agent": "AI 에이전트",
              "catalog": "참고값표", "auto": "자동 규칙"}
@@ -103,7 +102,7 @@ class CardRef:
 class MaterialInput:
     """재료 키 하나의 제안 입력. `names` = 매칭 이름(재료 키·층 이름·`.k` 부품 이름·카드 이름, 신뢰하지 않음),
     `values` = 그 재료의 파라미터 → 값(입력한 값, 기본값 칸 제외), `roles` = 적층 위치 집합(None = 모름),
-    `mode` = 층 재료 모델(auto·elastic·plastic·plastic_erosion; 값 카드면 카드 mode), `imported` = 가져온 PKG의 재료
+    `mode` = 층 재료 모델(auto·elastic·brittle·plastic·plastic_erosion; 값 카드면 카드 mode), `imported` = 가져온 PKG의 재료
     키(이름이 `.k`에서 왔을 수 있다 — 별칭으로 기억하지 않는다)."""
     material: str
     names: tuple[str, ...] = ()
@@ -199,15 +198,8 @@ class ApplyPlan:
 # ---------------------------------------------------------------- 모드·경화 형식
 
 def mode_allows(mode: str, param: str) -> bool:
-    """이 재료 모드가 쓰는 파라미터(표의 `applicable`과 같은 규칙): 탄성 = ρ·ν·E·동적 E, 탄소성 = 침식 키 제외,
-    탄소성+EROSION·자동 = 전부, 점착 요소 = ρ·ν·E·동적 E와 `coh_*`(그 밖의 모드는 `coh_*`를 쓰지 않는다)."""
-    if not uses_param(mode, param):
-        return False
-    if mode == "elastic":
-        return param in BASE_PARAMS
-    if mode == "plastic":
-        return param not in EROSION_PARAMS
-    return True
+    """이 재료 모드가 쓰는 파라미터(표의 `applicable`과 같은 규칙, `material_modes.mode_uses`)."""
+    return mode_uses(mode, param)
 
 
 def _is_estimate(family: Family, param: str) -> bool:
@@ -250,8 +242,8 @@ def _plan_params(family: Family, inp: MaterialInput, specs: Mapping[str, Paramet
         # 탄성: 경화 값을 쓰지 않는다. 층이 자동이고 권장이 탄성이면 다른 경화 형식 값을 지운다(권장 모델을 따름).
         clears = tuple(p for p in ALL_HARDENING if p in have) if layer == "auto" else ()
         return [p for p in entries if p in BASE_PARAMS], clears, hint.mode, hint.hardening, notes
-    if hint.hardening == "none" or eff == COHESIVE:
-        # 층이 탄소성인데 권장이 탄성(경화 없음)이거나 점착 요소: 경화 값은 건드리지 않는다
+    if hint.hardening == "none" or eff in (COHESIVE, BRITTLE):
+        # 층이 탄소성인데 권장이 탄성(경화 없음)이거나 점착 요소·취성: 경화 값은 건드리지 않는다
         return ([p for p in entries if mode_allows(eff, p) and p not in ALL_HARDENING], (), hint.mode, hint.hardening,
                 notes)
     keep = set(HARDENING_PARAMS.get(hint.hardening, ()))
@@ -352,8 +344,9 @@ def _proposal_values(family: Family, inp: MaterialInput, specs: Mapping[str, Par
     overrides = overrides or {}
     want, clears, mode_hint, hardening, notes = _plan_params(family, inp, specs, overrides)
     have = inp.value_map()
-    if inp.mode == COHESIVE:
-        need = [p for p in COH_REQUIRED if family.param(p) is None and p not in have and p not in overrides]
+    if inp.mode in (COHESIVE, BRITTLE):
+        need = [p for p in (COH_REQUIRED if inp.mode == COHESIVE else (STRENGTH,))
+                if family.param(p) is None and p not in have and p not in overrides]
         if need:
             notes.append(f"참고값표에 값이 없는 필수 항목: {', '.join(need)} — 시험이나 제품 자료의 값을 직접 넣으세요")
     values: dict[str, ProposedValue] = {}
