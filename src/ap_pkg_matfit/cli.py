@@ -43,7 +43,7 @@ from ap_pkg_matfit.domain.labels import APPROVAL_KO, MESSAGE_KO, REPORT_STATUS_K
 from ap_pkg_matfit.domain.knowledge.catalog import ESTIMATE_NOTE, LAYER_KO
 from ap_pkg_matfit.domain.knowledge.plausibility import GRADE_KO, ROOM_TEMPERATURE_KO, summary_text, verdict_lines
 from ap_pkg_matfit.domain.refs import ArtifactRef
-from ap_pkg_matfit.domain.scatter import ScatterSpec
+from ap_pkg_matfit.domain.scatter import SIGMA_DEFAULT, ScatterSpec
 
 EXIT_CODES: Mapping[ErrorCode, int] = {
     ErrorCode.INTERNAL: 1,
@@ -261,11 +261,11 @@ def _cmd_data_import(args: argparse.Namespace, out: _Out) -> int:
 def _cmd_data_scatter(args: argparse.Namespace, out: _Out) -> int:
     app = build_app(_project_root(args), args.profile)
     try:
-        qs = tuple(float(v) for v in args.quantiles.split(",") if v.strip())
+        qs = None if args.quantiles is None else tuple(float(v) for v in args.quantiles.split(",") if v.strip())
     except ValueError as e:
         raise MatfitError(ErrorCode.INVALID_INPUT, f"--quantiles 형식이 맞지 않습니다: {e}") from e
     excl = tuple(v.strip() for v in (args.exclude or "").split(",") if v.strip())
-    spec = ScatterSpec(quantiles=qs, family=args.family, exclude=excl)
+    spec = ScatterSpec(quantiles=qs, sigma=args.sigma, family=args.family, exclude=excl)
     svc = app.scatter
     if args.make_cases:
         report, made = svc.make_representative_cases(args.case, spec)
@@ -275,13 +275,15 @@ def _cmd_data_scatter(args: argparse.Namespace, out: _Out) -> int:
     best = {f.name: f.best.family for f in r.fits}
     lines = [f"산포 분석: 케이스 {args.case}, 시편 {len(r.replicates)}개, 저장 {report.rel_dir}"]
     lines += [f"  {f.name}: {f.best.family}, 평균 {f.mean:.4g}, CoV {f.cov_pct:.2f}%" for f in r.fits]
-    lines += [f"  {rep.curve.label}: " + ", ".join(f"{k}={v:.4g}" for k, v in rep.features)
+    lines += [f"  {rep.label}: " + ", ".join(f"{k}={v:.4g}" for k, v in rep.features)
               for rep in r.representatives]
+    lines += [f"  참고: {n}" for n in r.notes]
     if made:
         lines.append("대표 케이스: " + ", ".join(made))
     out.emit({"case_id": args.case, "analysis_id": report.analysis_id, "dir": report.rel_dir,
               "n": len(r.replicates), "best": best, "cases": list(made),
-              "representatives": [{"tag": rep.curve.label, **dict(rep.features)} for rep in r.representatives]},
+              "representatives": [{"tag": rep.tag, **dict(rep.features)} for rep in r.representatives],
+              "notes": list(r.notes)},
              "\n".join(lines))
     return 0
 
@@ -1333,11 +1335,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = leaf(data, "scatter", _cmd_data_scatter, "반복 시험 산포 분석(분포 맞춤·분위 대표 곡선)")
     sp.add_argument("--case", required=True)
-    sp.add_argument("--quantiles", default="0.05,0.5,0.95", help="쉼표로 구분한 분위(기본 0.05,0.5,0.95)")
+    how = sp.add_mutually_exclusive_group()
+    how.add_argument("--sigma", type=float, default=SIGMA_DEFAULT,
+                     help=f"하한·상한 대표 곡선의 시그마(기본 {SIGMA_DEFAULT:g} = ±{SIGMA_DEFAULT:g}σ와 중앙)")
+    how.add_argument("--quantiles", default=None, help="시그마 대신 쉼표로 구분한 분위(예: 0.05,0.5,0.95)")
     sp.add_argument("--family", choices=("normal", "lognormal", "weibull"), default=None,
                     help="분포 고정(기본: 곡선 지표별로 가장 잘 맞는 분포)")
     sp.add_argument("--exclude", default=None, help="제외할 시편 이름(쉼표 구분)")
-    sp.add_argument("--make-cases", action="store_true", help="분위마다 <case>_pNN 대표 케이스 생성")
+    sp.add_argument("--make-cases", action="store_true", help="대표 케이스 생성(시그마 <case>_lo3s·_p50·_hi3s, 분위 <case>_pNN)")
 
     sp = leaf(group("recipe", "계획 파일"), "validate", _cmd_recipe_validate, "계획 파일 검사")
     sp.add_argument("recipe")

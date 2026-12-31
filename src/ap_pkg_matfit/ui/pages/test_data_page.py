@@ -19,11 +19,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QSplitter,
                                QStyleOptionViewItem, QTableWidgetItem, QTabWidget, QWidget)
 
-from ap_pkg_matfit.application.curve_table import TableMapping, monotonic_end_index
+from ap_pkg_matfit.application.curve_table import TableMapping
 from ap_pkg_matfit.application.example_loads import ExampleInfo, answer_guide, answer_text, filled_text
 from ap_pkg_matfit.application.matnexus_curves import write_tables
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.geometry import COMPRESSION_TESTS, TAPE_TESTS, is_specimen
+from ap_pkg_matfit.domain.record_axis import MIN_POINTS, AxisRows
 from ap_pkg_matfit.domain.test_kinds import TAPE_SHEAR, TEST_KINDS
 from ap_pkg_matfit.ui import theme
 from ap_pkg_matfit.ui._app import AppLike
@@ -40,7 +41,7 @@ from ap_pkg_matfit.ui.widgets import empty_axes, make_canvas
 X_UNITS = {"displacement": ("mm", "um", "m"), "time": ("s", "ms", "us")}
 UNIT_KO = {"us": "µs"}           # 화면 글(없으면 이름 그대로)
 Y_UNITS = ("N", "kN")
-DELIM_KO = {",": "쉼표", "\t": "탭", "whitespace": "공백"}
+DELIM_KO = {",": "쉼표", ";": "세미콜론", "\t": "탭", "|": "세로줄(|)", "whitespace": "공백"}
 X_KIND_KO = {"displacement": "변위", "time": "시간"}
 VALID_COLOR = "#2563EB"
 CUT_COLOR = "#9CA3AF"
@@ -70,8 +71,9 @@ def _shows_failure(test_id: str) -> bool:
 
 def draw_trim_preview(fig, x: np.ndarray | None, y: np.ndarray | None, end: int, recommended: int,
                       failure_index: int | None, x_kind: str = "displacement", title: str = "",
-                      registered=()) -> None:  # noqa: ANN001 - Sequence[CurveSeries]
-    """새 파일(미등록) 미리보기: 유효 구간(0..end) 색 파선, 잘린 구간(end..) 회색 점선, 추천 끝점·파손점.
+                      registered=(), axis: AxisRows | None = None) -> None:  # noqa: ANN001 - Sequence[CurveSeries]
+    """새 파일(미등록) 미리보기: 쓸 점(`axis`, end까지) 색 파선, 버린 구간 회색 점선, 추천 끝점·파손점. 중간이나 앞에서 뺀 행이 있으면
+    회색 점선은 기록 전체를 그린다.
     케이스에 이미 등록된 곡선이 있으면 회색 실선으로 아래에 깐다(미리보기 선은 정확히 2개)."""
     fig.clear()
     ax = fig.add_subplot(111)
@@ -83,9 +85,16 @@ def draw_trim_preview(fig, x: np.ndarray | None, y: np.ndarray | None, end: int,
                 label=f"등록됨 {len(registered)}개" if i == 0 else None)
     n = len(x)
     end = max(0, min(int(end), n - 1))
-    ax.plot(x[: end + 1], y[: end + 1], "--", color=VALID_COLOR, linewidth=1.9, zorder=3,
-            label=f"미리보기(미등록) 0..{end}")
-    ax.plot(x[end:], y[end:], ":", color=CUT_COLOR, linewidth=1.3, zorder=2, label=f"버린 구간 {end}..{n - 1}")
+    if axis is None:
+        used_x, used_y, whole = x[: end + 1], y[: end + 1], False
+    else:
+        keep = axis.rows <= end
+        used_x, used_y = axis.x[keep], axis.y[keep]
+        whole = bool(axis.other_runs or axis.back)
+    ax.plot(used_x, used_y, "--", color=VALID_COLOR, linewidth=1.9, zorder=3, label=f"미리보기(미등록) 0..{end}")
+    cut = 0 if whole else end
+    ax.plot(x[cut:], y[cut:], ":", color=CUT_COLOR, linewidth=1.3, zorder=2,
+            label="원본 기록" if whole else f"버린 구간 {end}..{n - 1}")
     r = max(0, min(int(recommended), n - 1))
     ax.scatter([x[r]], [y[r]], s=46, marker="D", color="#F59E0B", zorder=5, label=f"추천 끝점 {r}")
     if failure_index is not None and 0 <= failure_index < n:
@@ -719,13 +728,9 @@ class TestDataPage(QWidget):
     def _canvas_clicked(self, event) -> None:  # noqa: ANN001 - matplotlib MouseEvent
         """그래프 클릭 → 가장 가까운 점(유효 범위 안)으로 끝점을 옮긴다."""
         pv = self.preview
-        if pv is None or pv.trim is None or event.inaxes is None or event.xdata is None or not self.end_spin.isEnabled():
+        if pv is None or pv.trim is None or pv.axis is None or event.inaxes is None or event.xdata is None or not self.end_spin.isEnabled():
             return
-        hi = self.end_spin.maximum()
-        xs = np.asarray(pv.x[: hi + 1], dtype=float)
-        if xs.size == 0:
-            return
-        self.set_end(int(np.argmin(np.abs(xs - float(event.xdata)))))
+        self.set_end(int(pv.axis.rows[np.argmin(np.abs(pv.axis.x - float(event.xdata)))]))
 
     def set_end(self, index: int) -> None:
         """끝점 변경(그래프 클릭·시험용 공개 진입점). 범위 밖이면 가장 가까운 끝으로."""
@@ -772,8 +777,8 @@ class TestDataPage(QWidget):
         self._fill_mapping(pv)
         if pv.trim is not None:
             self.end_spin.blockSignals(True)
-            last = monotonic_end_index(pv.x) if self._impact_case() else pv.trim.recommended_end_index
-            self.end_spin.setRange(2, max(2, last))
+            last = int(pv.axis.rows[-1]) if self._impact_case() else pv.trim.recommended_end_index
+            self.end_spin.setRange(int(pv.axis.rows[MIN_POINTS - 1]), last)
             self.end_spin.setValue(pv.trim.recommended_end_index)
             self.end_spin.blockSignals(False)
         self.end_spin.setEnabled(pv.trim is not None and len(self._sources) <= 1)
@@ -863,8 +868,12 @@ class TestDataPage(QWidget):
             shown = self._failure_shown()
             fail = tr.failure_index if end >= tr.recommended_end_index and shown else None
             draw_trim_preview(self.figure, pv.x, pv.y, end, tr.recommended_end_index, fail, kind,
-                              f"미리보기(미등록) · {name} → {cid}", self._registered)
+                              f"미리보기(미등록) · {name} → {cid}", self._registered, pv.axis)
             obs = {True: "관측됨", False: "없음", None: "판정 불가"}[tr.failure_observed]
+            used = int(np.count_nonzero(pv.axis.rows <= end))
+            self.trim_label.setToolTip("" if used == end + 1 and not pv.axis.tied else
+                                       f"끝점까지 {end + 1:,}행 가운데 {used:,}행을 씁니다. 움직이기 전에 같은 x가 이어진 행과 뒤로 간 행은 "
+                                       "빼고, 움직이는 동안 같은 x가 이어진 행은 다음 눈금까지 고르게 나눠 놓습니다.")
             self.trim_label.setText(f"원본 {tr.n_raw}점 · 추천 끝점 {tr.recommended_end_index} · 선택 {end} "
                                     f"(잘림 {tr.n_raw - 1 - end}점)"
                                     + (f" · 파손(추천 끝점 기준) {obs}" if shown else ""))

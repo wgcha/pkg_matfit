@@ -261,6 +261,17 @@ def test_shear_added_only_an_optional_field_in_0_14_0():
 def test_overmold_added_only_a_result_field_in_0_15_0():
     """0.14.0 → 0.15.0(단계 34): `package_get` 결과의 blocks[]에 `overmold`만 더했다. 도구와 입력 칸은 그대로다."""
     new = _current()
-    assert TOOLSET_VERSION == "0.15.0" and _old()["toolset_version"] == "0.15.0"
     assert not [n for n, t in new["tools"].items() if t["since"] == "0.15.0"]
     assert "overmold" in build_toolset().get("package_get").description
+
+
+def test_sigma_added_only_an_optional_field_in_0_16_0():
+    """0.15.0 → 0.16.0: `scatter_make_cases`의 선택 칸 `sigma`(±kσ 대표 케이스)만 더했다. 분위의 기본값은 그대로다."""
+    new = _current()
+    assert TOOLSET_VERSION == "0.16.0" and _old()["toolset_version"] == "0.16.0"
+    assert not [n for n, t in new["tools"].items() if t["since"] == "0.16.0"]
+    old = copy.deepcopy(new)
+    new["toolset_version"], old["toolset_version"] = "0.16.0", "0.15.0"
+    del old["tools"]["scatter_make_cases"]["input_schema"]["properties"]["sigma"]
+    assert compat_issues(old, new) == [] and version_issues(old, new) == []
+    assert version_issues(old, {**new, "toolset_version": "0.15.0"})         # 칸을 더했는데 그대로면 실패

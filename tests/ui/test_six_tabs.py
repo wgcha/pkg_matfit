@@ -114,6 +114,33 @@ def test_data_tab_cp949_trim_preview_and_import(make_window, project, tmp_path, 
     _no_findfont(recwarn)
 
 
+def test_fast_sampled_file_is_registered_to_the_end(make_window, project, tmp_path):
+    """앞의 몇 행이 0이고 같은 변위가 이어지는 파일(UTF-8 아님): 끝까지 쓰고, 뒤로 간 구간은 원본을 함께 그리고 알린다."""
+    app = project.app()
+    win = make_window(app)
+    page = win.pages["data"]
+    win.tabs.setCurrentWidget(page)
+    page.select_case("bend_a_front")
+    t = [i / 4000 for i in range(4001)]
+    src = tmp_path / "fast.csv"
+    src.write_bytes(("Prüfer;Müller\nWeg;Kraft\nmm;N\n" + "".join(f"{0.45 * u:.3f};{30 * u:.4f}\n" for u in t)
+                     ).replace(".", ",").encode("cp1252"))
+    assert page.set_source(str(src)), page.message.text()
+    assert "세미콜론" in page.sniff_label.text() and page.x_col.currentText() == "Weg [mm]" and page.y_col.currentText() == "Kraft [N]"
+    assert page.end_spin.value() == page.end_spin.maximum() == 4000 and page.end_spin.minimum() >= 2
+    assert "원본 4001점" in page.trim_label.text() and "CP1252" in page.message.text()
+    page.import_selected(append=False)
+    curve = app.project_service.dataset_curves("bend_a_front")[0]
+    assert abs(curve.x[-1] - 0.45) < 1e-9 and abs(curve.y[-1] - 30.0) < 1e-9 and curve.x.size > 3900
+
+    loop = [0.01 * i for i in range(31)] + [0.01 * i for i in range(29, 19, -1)] + [0.01 * i for i in range(20, 46)]
+    src2 = tmp_path / "reload.csv"
+    src2.write_text("Stroke(mm),Load(N)\n" + "".join(f"{x:.2f},{60 * x:.3f}\n" for x in loop), encoding="utf-8")
+    assert page.set_source(str(src2)) and "뒤로 간" in page.message.text()
+    lines = {ln.get_linestyle(): ln for ln in page.figure.axes[0].lines}
+    assert len(lines[":"].get_xdata()) == len(loop) and list(lines["--"].get_xdata()) == sorted(set(lines["--"].get_xdata()))
+
+
 def test_data_register_respects_user_end_point(make_window, project, tmp_path):
     """[데이터 등록]: 기본은 추천 끝점, 사용자가 그래프 클릭·칸으로 바꾼 끝점이 있으면 그 값으로 등록."""
     from types import SimpleNamespace
