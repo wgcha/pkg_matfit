@@ -31,7 +31,7 @@ from ap_pkg_matfit.domain.data_digest import (
 )
 from ap_pkg_matfit.domain.digest import clip_text, sig4
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
-from ap_pkg_matfit.domain.scatter import FEATURES, MIN_REPLICATES, ScatterSpec
+from ap_pkg_matfit.domain.scatter import FEATURES, MIN_REPLICATES, SIGMA_RANGE, ScatterSpec
 from ap_pkg_matfit.domain.test_kinds import TEST_KINDS
 
 from .. import guard
@@ -365,14 +365,17 @@ def _scatter_make_cases(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         if case.dataset_id is None:
             raise invalid("case_id", f"케이스 {cid}에 시험 데이터가 없습니다. data_import로 먼저 넣으세요",
                           hint=("data_summary",))
-        qs = tuple(float(q) for q in args.get("quantiles") or QUANTILES_DEFAULT)
-        if not qs or len(qs) > 5:
+        sigma = args.get("sigma")
+        qs = None if sigma is not None else tuple(float(q) for q in args.get("quantiles") or QUANTILES_DEFAULT)
+        if qs is not None and len(qs) > 5:
             raise invalid("quantiles", "분위는 1~5개여야 합니다")
         try:
-            spec = ScatterSpec(quantiles=qs, exclude=tuple(str(x) for x in args.get("exclude") or ()))
+            exclude = tuple(str(x) for x in args.get("exclude") or ())
+            spec = (ScatterSpec(quantiles=qs, exclude=exclude) if sigma is None
+                    else ScatterSpec(sigma=float(sigma), exclude=exclude))
         except MatfitError as e:
-            raise invalid("quantiles", e.message) from None
-        new_ids = [representative_case_id(cid, q) for q in spec.quantiles]
+            raise invalid("quantiles" if sigma is None else "sigma", e.message) from None
+        new_ids = [representative_case_id(cid, lv.tag) for lv in spec.levels]
         taken = [n for n in new_ids if before.case(n) is not None]
         if taken:
             raise _human_only(f"대표 케이스가 이미 있습니다: {', '.join(taken)}. 다시 만들면 시험 데이터가 바뀝니다(데이터 교체는 "
@@ -398,7 +401,7 @@ def _scatter_make_cases(ctx: ToolContext, args: Mapping[str, Any]) -> object:
         data = {"case_id": cid, "created_cases": list(made), "family": None if main is None else main.best.family,
                 "replicates_n": len(res.replicates), "excluded": list(res.excluded),
                 "features": [{"name": f.name, "cov_pct": sig4(f.cov_pct), "family": f.best.family} for f in res.fits],
-                **guard.result_meta(app)}
+                "notes": list(res.notes), **guard.result_meta(app)}
     return fit_budget(data, ("features", "excluded"))
 
 
@@ -408,18 +411,21 @@ SCATTER_MAKE_CASES = ToolSpec(
     input_schema=with_hash({
         "case_id": id_prop("반복 시험 데이터가 있는 원본 케이스"),
         "quantiles": {"type": "array", "maxItems": 5, "items": {"type": "number", "minimum": 0, "maximum": 1},
-                      "default": list(QUANTILES_DEFAULT), "description": "분위(0과 1 사이, 1~5개, 기본 0.05·0.5·0.95)"},
+                      "default": list(QUANTILES_DEFAULT), "description": "분위(0과 1 사이, 1~5개, 기본 0.05·0.5·0.95). sigma를 주면 쓰지 않는다"},
+        "sigma": {"type": "number", "minimum": SIGMA_RANGE[0], "maximum": SIGMA_RANGE[1],
+                  "description": "±시그마와 중앙 3개를 만든다. 화면의 기본값과 같게 하려면 3"},
         "exclude": {"type": "array", "maxItems": MAX_REPLICATES, "items": {"type": "string", "maxLength": ID_MAX},
                     "description": "분석에서 뺄 반복 곡선 이름(data_summary replicates[].name)"},
     }, ["case_id"]),
     hints=_hints(CONFLICT=("project_overview",), POLICY_DENIED=HUMAN_HINT, INVALID_INPUT=("data_summary",),
                  NOT_FOUND=("data_summary",)),
     description=(
-        "화면: 3. 데이터(산포). 반복 시험(3개 이상) 산포를 분석해 분위마다 대표 케이스 <case>_pNN(예: _p05·_p50·_p95)을 "
-        "새로 만든다: 원본 케이스 복사 + 분위 대표 곡선 하나를 목표 시험 데이터로. 만들 케이스가 하나라도 이미 있으면 "
+        "화면: 3. 데이터(산포). 반복 시험(3개 이상) 산포를 분석해 대표 케이스 <case>_pNN(분위, 예: _p05·_p50·_p95) "
+        "또는 <case>_lo3s·_p50·_hi3s(sigma 3)를 "
+        "새로 만든다: 원본 케이스 복사 + 대표 곡선 하나를 목표 시험 데이터로. 만들 케이스가 하나라도 이미 있으면 "
         "POLICY_DENIED HUMAN_ONLY(다시 만들면 데이터가 바뀌므로 사람만 가능). HIGH_SCATTER 플래그(data_summary)를 보고 쓴다. "
         "expected_manifest_hash 필수. data: case_id, created_cases, family(최대하중 분포), replicates_n, excluded, "
-        "features[{name, cov_pct, family}] 곡선 지표별 변동, manifest_hash, project_root."))
+        "features[{name, cov_pct, family}] 곡선 지표별 변동, notes(시험 범위 밖 추정 등 알릴 점), manifest_hash, project_root."))
 
 
 DATA_TOOLS: tuple[ToolSpec, ...] = (DATA_SUMMARY, DATA_PREVIEW_TABLE, DATA_IMPORT, SCATTER_MAKE_CASES)

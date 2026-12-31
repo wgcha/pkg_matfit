@@ -362,13 +362,14 @@ def test_representative_tag_needs_scatter_source(tmp_path):
 
 def test_representative_tag_accepts_fractional_and_full_quantiles(tmp_path):
     from ap_pkg_matfit.application.scatter_service import representative_case_id, representative_tag
+    from ap_pkg_matfit.domain.scatter import quantile_tag
 
     fx = make_project(tmp_path, budgets=(2, 2))
     app = fx.app()
     ps = app.project_service
     curves = ps.dataset_curves("bend_a_front")
     for q in (0.025, 0.005, 1.0, 0.975):
-        cid = representative_case_id("bend_a_front", q)
+        cid = representative_case_id("bend_a_front", quantile_tag(q))
         ps.copy_case("bend_a_front", cid)
         ps.register_curves(cid, curves[:1], import_meta={"scatter": {"source_case": "bend_a_front", "quantile": q}})
     ps.copy_case("bend_a_front", "bend_a_front_p2_5x")                   # 태그 모양이 아님
