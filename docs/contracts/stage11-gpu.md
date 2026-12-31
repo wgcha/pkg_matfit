@@ -44,6 +44,7 @@ GPU가 비0으로 끝나면 콘솔 마지막 줄(지원하지 않는 키워드 �
   `lsdyna_check_curves.csv`, 이벤트 `LSDYNA_CHECK_STARTED`·`LSDYNA_CHECK_FINISHED`(한 줄 요약, NRMSE > 5%면 "차이 큼"),
   고정 결과 `lsdyna_checks`, 리포트 "LS-DYNA 검증 (GPU 대비)" 표.
 - 고지 전용: 게이트·Lock·카드·실행 상태를 바꾸지 않고 재최적화하지 않는다. LS-DYNA 잡 실패도 실행을 실패시키지 않는다.
+- 굽힘은 GPU가 ELFORM 1, LS-DYNA가 ELFORM -1(기본)로 풀어 하중 차이에 요소 차이가 함께 들어간다(bend-deck-elements.md).
 
 ## 4. 테스트
 `tests/unit/test_gpu_output.py`, `tests/unit/test_gpu_chit_output.py`(CHIT 단면력·팁 변위), `tests/integration/test_gpu_solver.py`(가짜 GPU `tests/fixtures/fake_gpu_dyna.py`),
