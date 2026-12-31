@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from ap_pkg_matfit.application import curve_table as ct
+from ap_pkg_matfit.application.scatter_service import representative_tag
 from ap_pkg_matfit.cli import main
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.scatter import ScatterSpec
@@ -53,9 +54,17 @@ def test_analyze_saves_files_and_is_deterministic(project, tmp_path):
     stats = json.loads((base / "stats.json").read_bytes())
     assert stats["n"] == 30 and stats["method"] == "feature_quantile_shape_median"
     assert set(stats["features"]) >= {"peak_load", "peak_x", "end_x", "stiffness", "energy"}
-    assert [r["tag"] for r in stats["representatives"]] == ["p05", "p50", "p95"]
+    assert [r["tag"] for r in stats["representatives"]] == ["lo3s", "p50", "hi3s"]
+    assert [r["sigma"] for r in stats["representatives"]] == [-3.0, 0.0, 3.0] and stats["spec"]["sigma"] == 3.0
+    assert set(stats["features"]["peak_load"]["quantiles"]) == {"lo3s", "p50", "hi3s"} and stats["notes"]
     assert svc.analyze("bend_a_front").analysis_id == rep.analysis_id
-    assert svc.analyze("bend_a_front", ScatterSpec(quantiles=(0.1, 0.9))).analysis_id != rep.analysis_id
+    assert svc.analyze("bend_a_front", ScatterSpec(sigma=2.0)).analysis_id != rep.analysis_id
+    by_q = svc.analyze("bend_a_front", ScatterSpec(quantiles=(0.05, 0.5, 0.95)))
+    q_stats = json.loads((project.root / by_q.rel_dir / "stats.json").read_bytes())
+    assert by_q.analysis_id != rep.analysis_id
+    # 분위로 정한 분석의 ID 입력은 시그마가 생기기 전과 같다
+    assert q_stats["spec"] == {"quantiles": [0.05, 0.5, 0.95], "families": ["normal", "lognormal", "weibull"],
+                               "family": None, "n_points": 201, "exclude": []}
     assert ps.load().case("bend_a_front").dataset_id == rep.dataset_id     # 원본 케이스 불변
 
 
@@ -64,7 +73,9 @@ def test_representative_cases_created_and_refreshed(project, tmp_path):
     svc = project.app().scatter
     src = ps.load().case("bend_a_front")
     report, made = svc.make_representative_cases("bend_a_front")
-    assert made == ("bend_a_front_p05", "bend_a_front_p50", "bend_a_front_p95")
+    assert made == ("bend_a_front_lo3s", "bend_a_front_p50", "bend_a_front_hi3s")
+    ids = [c.case_id for c in ps.load().cases]
+    assert [representative_tag(c, ids, svc.source_of) for c in made] == ["lo3s", "p50", "hi3s"]
     peaks = []
     for cid, r in zip(made, report.result.representatives):
         case = ps.load().case(cid)
@@ -86,7 +97,7 @@ def test_refuses_to_overwrite_user_case(project, tmp_path):
     with pytest.raises(MatfitError) as e:
         project.app().scatter.make_representative_cases("bend_a_front")
     assert e.value.code == ErrorCode.INVALID_INPUT
-    assert ps.load().case("bend_a_front_p05") is None          # 검사 실패 시 아무것도 만들지 않음
+    assert ps.load().case("bend_a_front_lo3s") is None          # 검사 실패 시 아무것도 만들지 않음
 
 
 def test_cli_scatter(project, tmp_path):
@@ -98,5 +109,14 @@ def test_cli_scatter(project, tmp_path):
     assert code == 0
     out = json.loads(buf.getvalue())
     assert out["n"] == 10 and out["cases"] == ["bend_a_front_p10", "bend_a_front_p50", "bend_a_front_p90"]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert main(["--project", str(project.root), "--json", "data", "scatter", "--case", "bend_a_front"]) == 0
+    assert [r["tag"] for r in json.loads(buf.getvalue())["representatives"]] == ["lo3s", "p50", "hi3s"]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert main(["--project", str(project.root), "data", "scatter", "--case", "bend_a_front", "--sigma", "2.5"]) == 0
+    assert "  +2.5σ: peak_load=" in buf.getvalue() and "참고: " in buf.getvalue()
     with contextlib.redirect_stdout(io.StringIO()):
         assert main(["--project", str(project.root), "data", "scatter", "--case", "nope"]) != 0
+        assert main(["--project", str(project.root), "data", "scatter", "--case", "bend_a_front", "--sigma", "9"]) != 0

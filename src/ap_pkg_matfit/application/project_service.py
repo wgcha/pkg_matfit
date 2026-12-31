@@ -638,10 +638,10 @@ class ProjectService:
             self._fit_load(case_id)
         return obs
 
-    def _note_record(self, curve: CurveSeries, source: Path, files: int, case: CaseSpec) -> None:
+    def _note_record(self, curve: CurveSeries, source: Path, files: int, case: CaseSpec, rows: np.ndarray | None = None) -> None:
         """충격 기록에서 사용자가 고쳐야 할 것을 `last_data_notes`에 더한다(파일이 여럿이면 파일 이름과 함께)."""
         name = f"{source.name}: " if files > 1 else ""
-        self.last_data_notes += tuple(name + n for n in record_notes(curve.x, curve.y, _lowpass_hz(case)))
+        self.last_data_notes += tuple(name + n for n in record_notes(curve.x, curve.y, _lowpass_hz(case), rows))
 
     def _fit_load(self, case_id: str) -> None:
         """등록한 데이터에 하중(종료 시간·속도)을 맞춘다. 못 맞추면(판 재료 값·확정 전 등) 하중은 예전 값 그대로 두고 이유를
@@ -1582,8 +1582,8 @@ class ProjectService:
         복제로 다른 케이스의 데이터셋을 공유 중인 케이스와 예제 데이터(`example_loads`)가 든 케이스는 append여도 새 파일만으로 된
         데이터셋을 만든다.
         등록한 뒤 하중(종료 시간·속도)을 데이터에 맞추지 못하면 등록은 그대로 끝내고 이유를 `last_load_gap`에 남긴다.
-        충격 기록(`TestKind.impact_record`)에서 사용자가 고쳐야 할 것과, 추천 끝점이 기록의 중간에서 끊긴 파일은 `last_data_notes`에
-        남긴다. 여러 파일은 같은 매핑으로 읽으므로, 하중 부호가 첫 파일과 반대인 파일이 있으면 아무것도 등록하지 않는다."""
+        충격 기록(`TestKind.impact_record`)에서 사용자가 고쳐야 할 것과, 추측해서 읽었거나 x가 뒤로 간 구간을 뺀 파일은
+        `last_data_notes`에 남긴다. 여러 파일은 같은 매핑으로 읽으므로, 하중 부호가 첫 파일과 반대인 파일이 있으면 아무것도 등록하지 않는다."""
         self.last_load_gap, self.last_data_notes = "", ()
         case = self.load().case(case_id)
         if case is None:
@@ -1605,8 +1605,9 @@ class ProjectService:
             end = end_indices[i] if i < len(end_indices) else None
             try:
                 sniff = curve_table.sniff_table(data)
+                axis = curve_table.read_axis(sniff, mapping)
                 # 이름(r01…)은 append면 아래서 다시 붙인다
-                curve, trim = curve_table.build_curve(data, mapping, end, sha256_bytes(data), f"r{i + 1:02d}", sniff, impact)
+                curve, trim = curve_table.build_curve(data, mapping, end, sha256_bytes(data), f"r{i + 1:02d}", sniff, impact, axis)
             except MatfitError as e:
                 raise MatfitError(e.code, name + e.message, retryable=e.retryable, detail=e.detail, issues=e.issues) from e
             sign = curve_table.load_sign(curve.y, mapping.x_kind)
@@ -1614,11 +1615,9 @@ class ProjectService:
             if sign * signs[0] < 0:
                 raise _invalid(f"{name}하중 부호가 첫 파일({Path(sources[0]).name})과 반대입니다. 부호가 같은 파일끼리 나누어 "
                                "등록하세요", "sources")
+            self.last_data_notes += tuple(name + n for n in (*sniff.notes, *curve_table.axis_notes(axis, mapping.x_kind)))
             if impact and curve.x_kind == AxisKind.TIME:
-                self._note_record(curve, Path(src), len(sources), case)
-            elif end is None and curve.x_kind == AxisKind.DISPLACEMENT:
-                cut = curve_table.early_cut(curve_table.convert_columns(sniff, mapping)[0], trim.end_index)
-                self.last_data_notes += (name + cut,) if cut else ()
+                self._note_record(curve, Path(src), len(sources), case, axis.rows)
             datas.append(data)
             curves.append(curve)
             trims.append(trim)

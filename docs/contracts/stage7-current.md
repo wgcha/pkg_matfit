@@ -118,6 +118,8 @@ class UserSettings(Protocol):
 
 **`application/curve_table.py`** (순수 함수, 바이트 입력, 디스크 IO 없음)
 
+> 2026-12-31부터 아래 규칙 1·3·4·6은 `data-table-reading.md`가 대신한다(인코딩·구분자·단위 줄, x가 커지는 구간, `monotonic_end_index` 없음).
+
 ```python
 @dataclass(frozen=True, eq=False, slots=True)
 class TableSniff:

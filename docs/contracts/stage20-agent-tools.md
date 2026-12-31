@@ -119,7 +119,7 @@ class ToolContext:
  "last_search_shift": "…" | null,
  "flags": ["CORRELATED_KEYS_EST", "FLAT_KEY_EST:pcb.nu", "PLATEAU"]}
 ```
-굽힘 단계의 `goal`·`goal_advice`·`strength`는 §9.3.1의 0.16.0을 본다.
+굽힘 단계의 `goal`·`goal_advice`·`strength`는 §9.3.1의 0.17.0을 본다.
 ### 6.2 판독 출처
 - 계획: `snapshot/plan.json`(load_plan) — stage의 test·cases·keys·bounds·max_evaluations·result_dir.
 - 완료 Stage: `stage_result.json`(best·candidates·budget), `gate.json`, `rank_summary.json`. 진행 중: `ui/run_data.stage_live`와 같은 규칙(최신 체크포인트 커서 + `live/<stage>.json`) — 그 규칙을 `domain/run_view.py`로 옮겨 두 쪽이 공유한다.
@@ -332,7 +332,9 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 
 **0.14.0(단계 30, `stage30-tape-shear.md` §8)**: 새 도구는 없다. 테이프 고속 전단(연결 종류 `tape_shear`, 시험 `tape.shear@1`)이 등록되어 `kind`를 받는 도구가 모두 이 종류를 받고, `package_get`·`package_patch`의 `frame`에 창판 벗어남 `panel_shift_b_mm`이 늘었다(0과 음수도 받는다). `method_get`은 전단 화면에 없는 칸(지그 판의 연결, 팁의 재질, 받침과 팁의 위치 b)을 보이지 않고, `fit_advise`의 시작값은 전단 시험이면 전단 강도와 파괴에너지 II를 찾는다. 0.13.0(압축)은 `stage29-compression.md` §11에 있다.
 
-**0.16.0(단계 38, `stage38-bend-goals.md` §9)**: 새 도구는 없다(full 51 / core 24 그대로). 굽힘(3점·4점)의 '맞출 목표'(slope 기울기만·slope_strength 기울기와 강도·full 파손까지)를 도구에서 고르고 본다. 다른 시험의 응답에는 아래 칸이 없다.
+**0.16.0(산포 시그마, `stage10-scatter.md`)**: `scatter_make_cases`에 선택 칸 `sigma`(0.1~6)와 결과 칸 `notes`를 더했다. `sigma`를 주면 `quantiles` 대신 ±kσ·중앙 케이스(`_lo3s`·`_p50`·`_hi3s`)를 만든다. 둘 다 없으면 전과 같이 분위 0.05·0.5·0.95다(하위 호환. 화면의 기본값은 ±3σ).
+
+**0.17.0(단계 38, `stage38-bend-goals.md` §9)**: 새 도구는 없다(full 51 / core 24 그대로). 굽힘(3점·4점)의 '맞출 목표'(slope 기울기만·slope_strength 기울기와 강도·full 파손까지)를 도구에서 고르고 본다. 다른 시험의 응답에는 아래 칸이 없다.
 - `plan_draft`: 단계의 선택 칸 `goal`. 비우면 찾는 변수에 맞는 기본 목표(모두 `static_e`면 slope, 아니면 full). 고를 수 있는 것은 기본 목표, 계획 검사가 권한 목표, `full`, slope가 되면 slope_strength다. 그 밖은 저장하기 전에 POLICY_DENIED `HUMAN_ONLY`(`detail.why` LOWER_GOAL, `issues[].path` `stages.<i>.goal`, hint `request_human_action`)다. 케이스마다 결과가 있는 가장 최근에 끝난 피팅을 보고, 하나라도 파손 뒤 곡선까지 견준 것이면(`GOAL_LOWERED`가 달린 단계는 건너뜀) slope·slope_strength는 비워 둔 기본값이어도 거절한다(`detail.why` RESULT_SEEN, `detail.run_id`). 판정은 `application/goal_policy.py`. 굽힘이 아닌 단계에 주면 INVALID_INPUT.
 - `plan_validate`·`plan_draft`: 굽힘 피팅 단계의 행에 `goal{key, label}`(목적함수와 합격 기준의 짝이 어긋나게 직접 고친 계획은 null)과 `goal_advice[{code, message, recommend, others}]`(없으면 빈 목록). 결과가 크면 `cases`·`keys` 다음에 이 글을 줄인다.
 - `result_stage_digest`: `goal`, 끝난 실행이면 `goal_advice`(없으면 null) `{code: REPICK|RERUN_SLOPE, message, recommend, limit_pct, current, better}`(뒤의 둘은 `{candidate, stiffness_err_pct}`|null), 강도 목표면 `strength[{case, load_n{n, mean, std}, layers[{layer, material, stress_mpa, std_mpa, meaning, reference_mpa}], failed_layer, notes}]`(계산하지 못한 케이스는 `{case, reason}`, 크면 뒤 케이스부터 빼고 `strength_more`). 시도한 후보를 모두 읽는 계산이라 `result_run_digest`·`result_compare`에는 없다.
@@ -513,7 +515,7 @@ A2 계약은 처음에 "서버 하나 = 프로젝트 하나"(`matfit mcp --proje
 #### 9.7.1 `plan_draft`가 받지 않는 칸
 | 칸 | 처리 | 쓰는 값 (출처) |
 | --- | --- | --- |
-| 굽힘 단계의 '맞출 목표' | 0.16.0부터 이름으로 받는다(`goal`). 기준을 낮추는 목표는 POLICY_DENIED `HUMAN_ONLY`(§9.3.1의 0.16.0) | `plan_builder.stage_defaults(test, keys)`, 준 `goal`이면 그 목표 |
+| 굽힘 단계의 '맞출 목표' | 0.17.0부터 이름으로 받는다(`goal`). 기준을 낮추는 목표는 POLICY_DENIED `HUMAN_ONLY`(§9.3.1의 0.16.0) | `plan_builder.stage_defaults(test, keys)`, 준 `goal`이면 그 목표 |
 | Stage `objective` | 입력 스키마에 없음 → `additionalProperties: false`로 INVALID_INPUT(`issues[].path = "stages[i].objective"`, hint `request_human_action`) | `domain/test_kinds.py:TestKind.objective`(`plan_builder.stage_defaults`) |
 | Stage `gate`(`policy`·`profile`·임계값) | 같음(`stages[i].gate`·`gate_policy`·`gate_profile` 전부) | 정책 `"stop"`(`StageRow.gate_policy` 기본), 프로필 `TestKind.gate_profile` |
 | `publish`(승인 방식·사전 승인 정책·출력) | 최상위 입력에 없음 | `plan_builder.DEFAULT_PUBLISH`(manual) |

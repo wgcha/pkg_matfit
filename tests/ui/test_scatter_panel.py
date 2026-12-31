@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ap_pkg_matfit.ui.pages.scatter_panel import parse_quantiles
+from ap_pkg_matfit.ui.pages.scatter_panel import SigmaSpin
 
 
 def _files(tmp_path, n=25, seed=0):
@@ -20,9 +20,14 @@ def _files(tmp_path, n=25, seed=0):
     return out
 
 
-def test_parse_quantiles():
-    assert parse_quantiles("5, 50, 95") == (0.05, 0.5, 0.95)
-    assert parse_quantiles("P10;0.5;90") == (0.1, 0.5, 0.9)
+def test_sigma_field_starts_at_three_and_takes_typed_numbers(qapp):
+    sp = SigmaSpin()
+    assert sp.value() == 3.0 and sp.text() == "±3 σ"
+    for typed, want in (("2.5", 2.5), ("±1.645 σ", 1.645), ("4", 4.0)):
+        sp.lineEdit().setText(typed)
+        sp.interpretText()
+        assert sp.value() == want
+    assert sp.text() == "±4 σ"
 
 
 def test_multi_file_import_scatter_and_make_cases(make_window, project, tmp_path):
@@ -48,13 +53,21 @@ def test_multi_file_import_scatter_and_make_cases(make_window, project, tmp_path
     sp.exclude_outliers.setChecked(True)                       # 이상치 제외 → 다시 분석
     assert sp.result.excluded == ("r04",) and len(sp.result.replicates) == 24
 
-    sp.quantiles.setText("10, 50, 90")
-    sp.quantiles.editingFinished.emit()
-    assert [r.curve.label for r in sp.result.representatives] == ["p10", "p50", "p90"]
+    assert [r.label for r in sp.result.representatives] == ["-3σ", "중앙", "+3σ"]
+    legend = [t.get_text() for t in sp.figure.axes[0].get_legend().get_texts()]
+    assert legend[1:] == ["-3σ", "중앙", "+3σ"] and "최대하중 [N] -3σ " in sp.summary.text()
+    assert "시험 24개의 범위(" in sp.message.text()               # 시험 범위 밖 추정이라고 알린다
+    lo, hi = sp.figure.axes[1].get_xlim()                      # 히스토그램에 ±3σ 선이 들어온다
+    assert all(lo < sp.result.fit("peak_load").at(r.level) < hi for r in sp.result.representatives)
+    wide = [dict(r.features)["peak_load"] for r in sp.result.representatives]
+
+    sp.sigma.setValue(2.5)                                     # 숫자를 바꾸면 바로 다시 분석
+    now = [dict(r.features)["peak_load"] for r in sp.result.representatives]
+    assert sp.result.excluded == ("r04",) and wide[0] < now[0] < now[1] == wide[1] < now[2] < wide[2]
     sp.make_btn.click()
     ids = [c.case_id for c in app.project_service.load().cases]
-    assert {"bend_a_front_p10", "bend_a_front_p50", "bend_a_front_p90"} <= set(ids), sp.message.text()
-    assert app.scatter.source_of("bend_a_front_p90") == "bend_a_front"
+    assert {"bend_a_front_lo2_5s", "bend_a_front_p50", "bend_a_front_hi2_5s"} <= set(ids), sp.message.text()
+    assert app.scatter.source_of("bend_a_front_hi2_5s") == "bend_a_front"
     table_ids = [page.case_table.item(r, 0).text() for r in range(page.case_table.rowCount())]
     assert "bend_a_front_p50" in table_ids
 

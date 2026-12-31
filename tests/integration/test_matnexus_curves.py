@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from ap_pkg_matfit.application import matnexus_curves as MC
-from ap_pkg_matfit.application.curve_table import early_cut, preview, sniff_table
+from ap_pkg_matfit.application.curve_table import preview, sniff_table
 from ap_pkg_matfit.domain.errors import ErrorCode, MatfitError
 from ap_pkg_matfit.domain.test_kinds import CHIT_IMPACT, COMPRESSION_STATIC, TAPE_IMPACT, THREE_POINT
 from tests.fixtures.make_project import make_project
@@ -326,8 +326,8 @@ def test_opposite_signs_are_not_registered_together(app, service, site, tmp_path
     assert ps.load() == before and set((tmp_path / "proj").rglob("*")) == raw
 
 
-def test_file_cut_in_the_middle_is_told(app, service, site, tmp_path):
-    """두 번째 파일부터는 끝점을 보지 못하고 등록하므로, 변위가 뒤로 간 점에서 끊긴 파일을 말한다."""
+def test_step_back_in_the_middle_keeps_the_rest_and_is_told(app, service, site, tmp_path):
+    """변위가 한 번 뒤로 가도 기록 끝까지 쓴다. 두 번째 파일부터는 그래프를 보지 못하고 등록하므로, 뺀 점이 있는 파일을 말한다."""
     noisy = bending()
     noisy["displacement"][9] = noisy["displacement"][7]
     site.runs[1].curves = [("raw", "measured", noisy)]
@@ -336,12 +336,9 @@ def test_file_cut_in_the_middle_is_told(app, service, site, tmp_path):
     files = MC.write_tables([_fetch(service, "T-000201"), _fetch(service, "T-000202")], tmp_path)
     ps.import_table(files, ps.preview_table(files[0], None, case.case_id).mapping, case.case_id)
     (note,) = ps.last_data_notes
-    assert note.startswith("MatNexus_T-000202.csv: 점 41개 가운데 앞의 9개(변위 0.4 mm까지, 기록은 2 mm)만 썼습니다")
-
-
-def test_unloading_is_not_a_cut():
-    up = np.linspace(0.0, 1.0, 11)
-    assert early_cut(np.concatenate([up, up[::-1]]), 10) == "" and early_cut(up, 10) == "" and early_cut(up, 4)
+    assert note.startswith("MatNexus_T-000202.csv: 변위가 뒤로 간 1개 점(최대 0.05 mm)은 빼고 이었습니다")
+    first, second = ps.dataset_curves(case.case_id)
+    assert (first.x.size, second.x.size) == (41, 40) and second.x[-1] == pytest.approx(2.0)
 
 
 def test_time_curve_is_refused_in_a_bending_case_with_its_own_end_time(app, service, site, tmp_path):

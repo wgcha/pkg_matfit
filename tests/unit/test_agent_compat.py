@@ -265,16 +265,27 @@ def test_overmold_added_only_a_result_field_in_0_15_0():
     assert "overmold" in build_toolset().get("package_get").description
 
 
-def test_bend_goals_added_only_an_optional_field_in_0_16_0():
-    """0.15.0 → 0.16.0(단계 38 §9): `plan_draft` 단계의 선택 칸 `goal`(맞출 목표)만 더했다. 다시 고르기와 파손한 층 고르기는 사람
-    전용이라 새 도구가 없다."""
+def test_sigma_added_only_an_optional_field_in_0_16_0():
+    """0.15.0 → 0.16.0: `scatter_make_cases`의 선택 칸 `sigma`(±kσ 대표 케이스)만 더했다. 분위의 기본값은 그대로다."""
     new = _current()
-    assert TOOLSET_VERSION == "0.16.0" and _old()["toolset_version"] == "0.16.0"
     assert not [n for n, t in new["tools"].items() if t["since"] == "0.16.0"]
     old = copy.deepcopy(new)
     new["toolset_version"], old["toolset_version"] = "0.16.0", "0.15.0"
+    del old["tools"]["scatter_make_cases"]["input_schema"]["properties"]["sigma"]
+    assert compat_issues(old, new) == [] and version_issues(old, new) == []
+    assert version_issues(old, {**new, "toolset_version": "0.15.0"})         # 칸을 더했는데 그대로면 실패
+
+
+def test_bend_goals_added_only_an_optional_field_in_0_17_0():
+    """0.16.0 → 0.17.0(단계 38 §9): `plan_draft` 단계의 선택 칸 `goal`(맞출 목표)만 더했다. 다시 고르기와 파손한 층 고르기는 사람
+    전용이라 새 도구가 없다."""
+    new = _current()
+    assert TOOLSET_VERSION == "0.17.0" and _old()["toolset_version"] == "0.17.0"
+    assert not [n for n, t in new["tools"].items() if t["since"] == "0.17.0"]
+    old = copy.deepcopy(new)
+    new["toolset_version"], old["toolset_version"] = "0.17.0", "0.16.0"
     stage = old["tools"]["plan_draft"]["input_schema"]["properties"]["stages"]["items"]
     del stage["properties"]["goal"]
     assert "goal" not in stage["required"]
     assert compat_issues(old, new) == [] and version_issues(old, new) == []
-    assert version_issues(old, {**new, "toolset_version": "0.15.0"})         # 칸을 더했는데 그대로면 실패
+    assert version_issues(old, {**new, "toolset_version": "0.16.0"})         # 칸을 더했는데 그대로면 실패

@@ -2,7 +2,7 @@
 
 저장 위치(데이터셋별): `inputs/normalized/<dataset_id>/scatter/<analysis_id>/`
   stats.json · features.csv · shape.csv · representatives.csv
-대표 케이스: `<원본 케이스>_<pNN>` (원본 케이스 복사 + 대표 커브 1개를 타깃으로 하는 데이터셋).
+대표 케이스: `<원본 케이스>_<꼬리표>`, 꼬리표는 lo3s·p50·hi3s(±3σ) 또는 pNN(분위) (원본 케이스 복사 + 대표 커브 1개를 타깃으로 하는 데이터셋).
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from ap_pkg_matfit.domain.curves import BandSpec
 from ap_pkg_matfit.domain.errors import ErrorCode, Issue, MatfitError
 from ap_pkg_matfit.domain.hashing import content_hash, sha256_bytes
 from ap_pkg_matfit.domain.scatter import (
-    FEATURES, ScatterResult, ScatterSpec, analyze_scatter, quantile_tag,
+    FEATURES, Representative, ScatterResult, ScatterSpec, analyze_scatter,
 )
 
 from .ports import ProjectFiles
@@ -48,17 +48,17 @@ class ScatterReport:
     result: ScatterResult
 
 
-def representative_case_id(case_id: str, q: float) -> str:
-    return f"{case_id}_{quantile_tag(q)}"
+def representative_case_id(case_id: str, tag: str) -> str:
+    return f"{case_id}_{tag}"
 
 
-# quantile_tag 모양: p05·p50·p100, 소수 분위 p2_5·p0_5·p97_5
-_REP_RE = re.compile(r"^(.+)_(p\d+(?:_\d+)?)$")
+# Level.tag 모양: 분위 p05·p50·p100·p2_5·p97_5, 시그마 lo3s·hi3s·lo2_5s
+_REP_RE = re.compile(r"^(.+)_(p\d+(?:_\d+)?|(?:lo|hi)\d+(?:_\d+)?s)$")
 
 
 def representative_tag(case_id: str, case_ids: Iterable[str],
                        source_of: Callable[[str], str | None] | None = None) -> str | None:
-    """산포 대표 케이스(`<원본>_pNN`, 원본 케이스가 있을 때)면 분위 태그('p05', 'p2_5', 'p100'), 아니면 None.
+    """산포 대표 케이스(`<원본>_<꼬리표>`, 원본 케이스가 있을 때)면 꼬리표('p05', 'p2_5', 'lo3s'), 아니면 None.
     `source_of`(보통 `ScatterService.source_of`)를 주면 데이터셋의 산포 출처까지 맞아야 대표로 본다
     (굽힘 위치 조건 복사본 `_p10` 같은 이름과 구분)."""
     m = _REP_RE.match(case_id)
@@ -73,14 +73,21 @@ def representative_tag(case_id: str, case_ids: Iterable[str],
     return m.group(2)
 
 
+def _sigma(rep: Representative) -> dict[str, float]:
+    return {} if rep.level.sigma is None else {"sigma": rep.level.sigma}
+
+
 def stats_json(case_id: str, dataset_id: str, spec: ScatterSpec, r: ScatterResult) -> dict:
     def fit(f):  # noqa: ANN001, ANN202
         return {"family": f.family, "params": dict(f.params), "loglik": f.loglik, "aic": f.aic,
                 "ks_d": f.ks_d, "ks_p": f.ks_p}
+    levels = spec.levels
     return {
         "case_id": case_id, "dataset_id": dataset_id,
         "method": "feature_quantile_shape_median",
-        "spec": {"quantiles": list(spec.quantiles), "families": list(spec.families), "family": spec.family,
+        # 자리를 정한 칸 하나만 둔다(분위로 정한 옛 분석의 analysis_id를 바꾸지 않는다)
+        "spec": {**({"sigma": float(spec.sigma)} if spec.quantiles is None else {"quantiles": list(spec.quantiles)}),
+                 "families": list(spec.families), "family": spec.family,
                  "n_points": spec.n_points, "exclude": list(spec.exclude)},
         "n": len(r.replicates), "replicates": list(r.replicates), "excluded": list(r.excluded),
         "x_kind": r.x_kind.value, "x_unit": r.x_unit, "y_unit": r.y_unit,
@@ -90,14 +97,14 @@ def stats_json(case_id: str, dataset_id: str, spec: ScatterSpec, r: ScatterResul
             f.name: {
                 "mean": f.mean, "cov_pct": f.cov_pct, "best": fit(f.best), "fits": [fit(d) for d in f.fits],
                 "outliers": [r.replicates[i] for i in f.outliers],
-                "quantiles": {quantile_tag(q): {"fitted": f.best.ppf(q), "empirical": f.empirical(q)}
-                              for q in spec.quantiles},
+                "quantiles": {lv.tag: {"fitted": f.at(lv), "empirical": f.empirical(lv.quantile)} for lv in levels},
             } for f in r.fits
         },
         "representatives": [
-            {"tag": quantile_tag(rep.quantile), "quantile": rep.quantile, "features": dict(rep.features)}
+            {"tag": rep.tag, "quantile": rep.quantile, **_sigma(rep), "features": dict(rep.features)}
             for rep in r.representatives
         ],
+        "notes": list(r.notes),
     }
 
 
@@ -124,7 +131,7 @@ class ScatterService:
         shape = _csv(("s", "v_median", "v_p05", "v_p95"),
                      list(zip(result.shape_s, result.shape_v, result.shape_lo, result.shape_hi)))
         reps = _csv(("tag", "x", "y"),
-                    [(quantile_tag(rep.quantile), x, y) for rep in result.representatives
+                    [(rep.tag, x, y) for rep in result.representatives
                      for x, y in zip(rep.curve.x, rep.curve.y)])
         stats["files"] = {"features.csv": sha256_bytes(feats), "shape.csv": sha256_bytes(shape),
                           "representatives.csv": sha256_bytes(reps)}
@@ -136,13 +143,13 @@ class ScatterService:
 
     def make_representative_cases(self, case_id: str, spec: ScatterSpec = ScatterSpec()
                                   ) -> tuple[ScatterReport, tuple[str, ...]]:
-        """분석 후 분위마다 `<case>_<pNN>` 케이스를 만들거나(있으면 데이터셋만 교체) 대표 커브를 타깃으로 등록한다.
+        """분석 후 대표 커브마다 `<case>_<꼬리표>` 케이스를 만들거나(있으면 데이터셋만 교체) 대표 커브를 타깃으로 등록한다.
 
         이미 있는 케이스는 같은 원본 케이스에서 만든 대표 케이스일 때만 갱신한다(사용자 케이스 덮어쓰기 금지).
         """
         report = self.analyze(case_id, spec)
         manifest = self._projects.load()
-        new_ids = [representative_case_id(case_id, rep.quantile) for rep in report.result.representatives]
+        new_ids = [representative_case_id(case_id, rep.tag) for rep in report.result.representatives]
         for cid in new_ids:
             existing = manifest.case(cid)
             if existing is not None and self.source_of(cid) != case_id:
@@ -153,7 +160,7 @@ class ScatterService:
                 self._projects.copy_case(case_id, cid)
             meta = {"scatter": {"source_case": case_id, "source_dataset": report.dataset_id,
                                 "analysis_id": report.analysis_id, "quantile": rep.quantile,
-                                "tag": quantile_tag(rep.quantile), "features": dict(rep.features)}}
+                                "tag": rep.tag, **_sigma(rep), "features": dict(rep.features)}}
             self._projects.register_curves(cid, [rep.curve], BandSpec(), import_meta=meta)
             try:
                 self._projects.apply_auto_end_time(cid)

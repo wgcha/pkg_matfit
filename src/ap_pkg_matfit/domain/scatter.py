@@ -5,6 +5,8 @@ AIC로 고른다. 대표 커브는 '특징량 분위 + 중앙 형상 스케일'�
 
 - 형상: 곡선을 피크 기준 2구간으로 정규화한다. s∈[s0,1]은 x/x_pk, s∈[1,2]는
   1+(x-x_pk)/(x_end-x_pk), v = y/F_pk. 모든 시편의 v를 공통 s 격자에서 점별 중앙값으로 묶는다.
+- 대표 커브 자리는 `ScatterSpec.sigma`(±kσ와 중앙, 기본 3)나 `quantiles`(직접 적은 분위)로 정한다. kσ는 정규 분포의
+  kσ와 같은 확률 Φ(±k)의 분위라 로그정규·Weibull에도 뜻이 같다(±3σ = 0.135 %·99.865 %). 정규면 평균 ± k·표본표준편차다.
 - 분위 q 대표 커브: F_pk(q), x_pk(q), x_end(q)를 각자 맞춘 분포의 분위로 구하고 형상을 되돌린다.
   x_pk·x_end는 F_pk와의 Spearman 순위상관이 유의(|ρ| ≥ 1.96/√(n-1))할 때만 따라 움직인다:
   양이면 q, 음이면 1-q 분위. 유의하지 않으면 중앙값(0.5 분위)을 쓴다(잡음으로 방향이 뒤집히지 않게).
@@ -12,6 +14,7 @@ AIC로 고른다. 대표 커브는 '특징량 분위 + 중앙 형상 스케일'�
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, replace
 from typing import Literal, Sequence
 
@@ -26,6 +29,9 @@ FAMILIES: tuple[Family, ...] = ("normal", "lognormal", "weibull")
 FEATURES = ("peak_load", "peak_x", "end_x", "stiffness", "energy")
 SHAPE_FEATURES = ("peak_load", "peak_x", "end_x")
 MIN_REPLICATES = 3
+SIGMA_DEFAULT = 3.0
+SIGMA_RANGE = (0.1, 6.0)
+TAIL_WARN = 0.2             # 대표 커브의 피크 뒤 길이가 시험 중앙값의 이 비율보다 짧으면 알린다
 
 
 def _invalid(msg: str) -> MatfitError:
@@ -71,6 +77,11 @@ def extract_features(curve: CurveSeries, stiffness_fraction: float = 0.2) -> Cur
 
 def _norm_cdf(z: np.ndarray) -> np.ndarray:
     return 0.5 * (1.0 + np.vectorize(math.erf)(np.asarray(z, dtype=float) / math.sqrt(2.0)))
+
+
+def sigma_quantile(z: float) -> float:
+    """표준정규 누적확률 Φ(z). -3 → 0.00135, +3 → 0.99865."""
+    return 0.5 * math.erfc(-z / math.sqrt(2.0))
 
 
 def _norm_ppf(q: float) -> float:
@@ -231,6 +242,19 @@ class FeatureFit:
     def empirical(self, q: float) -> float:
         return float(np.quantile(np.asarray(self.values), q))
 
+    def at_sigma(self, z: float) -> float:
+        """zσ 자리의 값. 정규·로그정규는 표본표준편차(n-1)로 펼친다(화면의 평균·CoV로 검산한 값과 같다).
+        Weibull은 같은 확률 Φ(z)의 분위."""
+        p = dict(self.best.params)
+        if self.best.family in ("normal", "lognormal"):
+            n = len(self.values)
+            v = p["mu"] + z * p["sigma"] * math.sqrt(n / (n - 1))
+            return v if self.best.family == "normal" else math.exp(v)
+        return self.best.ppf(sigma_quantile(z))
+
+    def at(self, level: "Level") -> float:
+        return self.best.ppf(level.quantile) if level.sigma is None else self.at_sigma(level.sigma)
+
 
 def _outliers(v: np.ndarray, z: float = 3.5) -> tuple[int, ...]:
     med = float(np.median(v))
@@ -268,30 +292,78 @@ def fit_best(name: str, values: Sequence[float], families: Sequence[Family] = FA
 # ---------------------------------------------------------------- 형상·대표 커브
 
 @dataclass(frozen=True, slots=True)
+class Level:
+    """대표 커브 하나의 자리: 분위 또는 부호 있는 σ 배수."""
+    quantile: float
+    sigma: float | None = None          # None = 분위로 정한 자리, 0 = 중앙
+
+    @property
+    def tag(self) -> str:
+        """케이스 이름 꼬리표. 분위 p05·p97_5, σ lo3s·hi2_5s(중앙은 p50)."""
+        if not self.sigma:
+            return quantile_tag(self.quantile)
+        return ("lo" if self.sigma < 0 else "hi") + f"{abs(self.sigma):g}".replace(".", "_") + "s"
+
+    @property
+    def label(self) -> str:
+        return "중앙" if self.sigma == 0 else tag_label(self.tag)
+
+    def mirrored(self) -> "Level":
+        return Level(1.0 - self.quantile, None if self.sigma is None else -self.sigma)
+
+    def median(self) -> "Level":
+        return Level(0.5, None if self.sigma is None else 0.0)
+
+
+@dataclass(frozen=True, slots=True)
 class ScatterSpec:
-    quantiles: tuple[float, ...] = (0.05, 0.5, 0.95)
+    quantiles: tuple[float, ...] | None = None      # 직접 적은 분위(0~1). None = ±sigma와 중앙
+    sigma: float = SIGMA_DEFAULT                    # quantiles를 적으면 쓰지 않는다
     families: tuple[Family, ...] = FAMILIES
     family: Family | None = None        # None = 특징량별 AIC 최소
     n_points: int = 201
     exclude: tuple[str, ...] = ()        # 제외할 replicate 이름
 
     def __post_init__(self) -> None:
-        if not self.quantiles or any(not 0.0 < q < 1.0 for q in self.quantiles):
-            raise _invalid("분위는 0과 1 사이 값이어야 한다")
-        if len(set(self.quantiles)) != len(self.quantiles):
-            raise _invalid("분위가 중복됐다")
+        if self.quantiles is None:
+            lo, hi = SIGMA_RANGE
+            if not lo <= self.sigma <= hi:
+                raise _invalid(f"시그마는 {lo:g}~{hi:g} 사이 값이어야 한다: {self.sigma:g}")
+        else:
+            if not self.quantiles or any(not 0.0 < q < 1.0 for q in self.quantiles):
+                raise _invalid("분위는 0과 1 사이 값이어야 한다")
+            if len(set(self.quantiles)) != len(self.quantiles):
+                raise _invalid("분위가 중복됐다")
         if self.n_points < 11:
             raise _invalid("n_points는 11 이상")
         bad = [f for f in self.families if f not in FAMILIES]
         if bad or not self.families:
             raise _invalid(f"알 수 없는 분포: {bad}")
 
+    @property
+    def levels(self) -> tuple[Level, ...]:
+        if self.quantiles is not None:
+            return tuple(Level(q) for q in self.quantiles)
+        return tuple(Level(sigma_quantile(z), z) for z in (-self.sigma, 0.0, self.sigma))
+
 
 @dataclass(frozen=True, eq=False, slots=True)
 class Representative:
-    quantile: float
+    level: Level
     curve: CurveSeries
     features: tuple[tuple[str, float], ...]   # 분포 분위로 정한 peak_load·peak_x·end_x
+
+    @property
+    def quantile(self) -> float:
+        return self.level.quantile
+
+    @property
+    def tag(self) -> str:
+        return self.level.tag
+
+    @property
+    def label(self) -> str:
+        return self.level.label
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -311,6 +383,7 @@ class ScatterResult:
     x_kind: AxisKind
     x_unit: str
     y_unit: str
+    notes: tuple[str, ...] = ()          # 사용자에게 알릴 점(시험 범위 밖 추정, 눌린 끝 구간)
 
     def fit(self, name: str) -> FeatureFit | None:
         return next((f for f in self.fits if f.name == name), None)
@@ -394,28 +467,33 @@ def analyze_scatter(curves: Sequence[CurveSeries], spec: ScatterSpec = ScatterSp
     crit = 1.96 / math.sqrt(len(feats) - 1)
     coupling = {k: ("median" if abs(r) < crit else "same" if r > 0 else "opposite") for k, r in rc.items()}
 
-    def qx(k: str, q: float) -> float:
-        return {"same": q, "opposite": 1.0 - q, "median": 0.5}[coupling[k]]
+    def x_level(k: str, lv: Level) -> Level:
+        return {"same": lv, "opposite": lv.mirrored(), "median": lv.median()}[coupling[k]]
 
     reps: list[Representative] = []
-    for q in spec.quantiles:
-        fq = by["peak_load"].best.ppf(q)
-        xq = by["peak_x"].best.ppf(qx("peak_x", q))
+    squeezed: list[str] = []
+    tail = float(np.median([f.end_x / f.peak_x - 1.0 for f in feats]))
+    for lv in spec.levels:
+        fq = by["peak_load"].at(lv)
+        xq = by["peak_x"].at(x_level("peak_x", lv))
         if fq <= 0 or xq <= 0:
-            raise _invalid(f"분위 {q}: 최대하중/위치가 0 이하로 나와 대표 커브를 만들 수 없다(분포 선택 확인)")
+            raise _invalid(f"{lv.label}: 최대하중이나 그 위치가 0 이하로 나와 대표 커브를 만들 수 없다"
+                           f"({'시그마를 줄이거나 ' if lv.sigma else ''}분포를 로그정규·Weibull로 바꿔 본다)")
         if post:
-            eq = by["end_x"].best.ppf(qx("end_x", q))
+            eq = by["end_x"].at(x_level("end_x", lv))
+            if eq / xq - 1.0 < TAIL_WARN * tail:
+                squeezed.append(lv.label)
             eq = max(eq, xq * (1 + 1e-3))             # 끝이 피크보다 앞서지 않게
             x = np.where(grid <= 1.0, grid * xq, xq + (grid - 1.0) * (eq - xq))
         else:
             eq = xq
             x = grid * xq
         y = shape * fq
-        tag = quantile_tag(q)
+        tag = lv.tag
         curve = CurveSeries(x=x, y=y, x_kind=first.x_kind, y_kind=AxisKind.FORCE, x_unit=first.x_unit,
                             y_unit=first.y_unit, source_sha256=None, synthetic=any(c.synthetic for c in cs),
                             label=tag, history=(f"scatter:{tag}:shape_median_scaled",))
-        reps.append(Representative(q, curve, (("peak_load", fq), ("peak_x", xq), ("end_x", eq))))
+        reps.append(Representative(lv, curve, (("peak_load", fq), ("peak_x", xq), ("end_x", eq))))
     return ScatterResult(
         replicates=tuple(names[i] for i in keep),
         excluded=tuple(n for n in names if n in spec.exclude),
@@ -423,7 +501,32 @@ def analyze_scatter(curves: Sequence[CurveSeries], spec: ScatterSpec = ScatterSp
         has_post_peak=post, rank_corr=tuple(sorted(rc.items())), coupling=tuple(sorted(coupling.items())),
         representatives=tuple(reps),
         x_kind=first.x_kind, x_unit=first.x_unit, y_unit=first.y_unit,
+        notes=_notes(reps, by["peak_load"], squeezed, first.y_unit),
     )
+
+
+def _notes(reps: Sequence[Representative], peak: FeatureFit, squeezed: Sequence[str], unit: str) -> tuple[str, ...]:
+    out = []
+    lo, hi = min(peak.values), max(peak.values)
+    far = [r.label for r in reps if not lo * (1 - 1e-9) <= dict(r.features)["peak_load"] <= hi * (1 + 1e-9)]
+    if far:
+        out.append(f"{'·'.join(far)} 최대하중은 시험 {len(peak.values)}개의 범위({lo:.4g}~{hi:.4g} {unit}) 밖이라 "
+                   "맞춘 분포로 추정한 값입니다.")
+    if squeezed:
+        out.append(f"{'·'.join(squeezed)} 대표 커브는 최대하중 뒤 구간이 시험보다 크게 짧습니다(최대하중 위치와 끝 위치를 "
+                   "따로 추정한 결과).")
+    return tuple(out)
+
+
+_SIGMA_TAG = re.compile(r"(lo|hi)(\d+(?:_\d+)?)s")
+
+
+def tag_label(tag: str) -> str:
+    """꼬리표의 화면 이름: lo3s → '-3σ', hi2_5s → '+2.5σ', p05 → 'P05'."""
+    m = _SIGMA_TAG.fullmatch(tag)
+    if m is None:
+        return tag.upper()
+    return ("-" if m.group(1) == "lo" else "+") + m.group(2).replace("_", ".") + "σ"
 
 
 def quantile_tag(q: float) -> str:

@@ -1889,6 +1889,11 @@
       },
       "maxItems": 5,
       "type": "array"
+     },
+     "sigma": {
+      "maximum": 6.0,
+      "minimum": 0.1,
+      "type": "number"
      }
     },
     "required": [
@@ -1961,5 +1966,5 @@
    "tier": "R2"
   }
  },
- "toolset_version": "0.16.0"
+ "toolset_version": "0.17.0"
 }
