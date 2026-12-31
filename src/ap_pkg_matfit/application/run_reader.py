@@ -58,8 +58,6 @@ DETAIL_JOB = 160
 DETAIL_SHIFT = 200
 DETAIL_GOAL = 300
 DETAIL_NOTE = 200
-FINISH_TAIL = 100                                   # 끝난 이벤트를 찾는 마지막 이벤트 수(그 뒤에는 승인·내보내기 기록뿐이다)
-_FINISHED = (MessageCode.RUN_FINISHED, MessageCode.RUN_CANCELLED)
 _READ_ERRORS = (MatfitError, OSError, ValueError, KeyError, TypeError)       # 덧붙이는 칸: 못 읽으면 그 칸만 빠진다
 _log = logging.getLogger(__name__)
 _ACTIVE = (RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.WAITING_LICENSE, RunStatus.INTERRUPTED,
@@ -296,16 +294,22 @@ class RunReader:
 
     # -------------------------------------------------------------- 목록·상태
 
-    def finished_runs(self) -> list[str]:
-        """끝난 실행의 ID(나중에 끝난 것부터, 같은 때면 나중에 만든 것부터). 함께 돈 실행은 만든 차례와 끝난 차례가 다를 수 있다."""
-        done = [(self._finished_utc(s), i, s.run_id) for i, s in enumerate(self._store.list_runs())
-                if RunStatus(str(s.status)) in TERMINAL]
-        return [run_id for *_, run_id in sorted(done, reverse=True)]
+    def fit_results(self, test_id: str) -> list[tuple[str, dict[str, Any]]]:
+        """이 시험의 피팅 결과 파일이 있는 (실행 ID, 동결 계획의 단계), 실행을 만든 차례. 결과 확정 대기처럼 끝나지 않은 실행도 센다. 이전
+        실행에서 가져온 단계는 그 실행의 결과라 뺀다."""
+        out = []
+        for s in self._store.list_runs():
+            plan = self.plan(s.run_id)
+            carried = {c[0] for c in (plan.get("continuation") or {}).get("carried") or () if isinstance(c, (list, tuple)) and c}
+            out += [(s.run_id, st) for st in plan.get("stages") or () if isinstance(st, dict)
+                    and st.get("kind") == "fit" and st.get("test_id") == test_id and st.get("stage_id") not in carried
+                    and self.read_json(f"{run_dir(s.run_id)}/{st.get('result_dir')}/stage_result.json") is not None]
+        return out
 
-    def _finished_utc(self, s: RunSummary) -> str:
-        """실행이 끝난 시각. `updated_utc`는 승인·내보내기 때도 바뀌어 끝난 이벤트를 본다(뒤쪽에 없으면 `updated_utc`)."""
-        tail = self._store.events(s.run_id, max(s.last_seq - FINISH_TAIL, 0), FINISH_TAIL)
-        return next((e.time_utc for e in reversed(tail) if e.message_code in _FINISHED), s.updated_utc)
+    def result_utc(self, run_id: str, stage_id: str) -> str:
+        """그 단계의 결과가 나온(합격 판정을 한) 시각. 기록이 없으면 실행을 마지막으로 고친 시각."""
+        return next((e.time_utc for e in reversed(self.events(run_id)) if e.message_code == MessageCode.GATE_DECIDED
+                     and e.stage_id == stage_id), "") or self.summary(run_id).updated_utc
 
     def run_list(self, limit: int = 10) -> list[dict[str, Any]]:
         """실행 목록(최신순, 최대 limit개)."""

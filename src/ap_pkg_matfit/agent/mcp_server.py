@@ -101,8 +101,8 @@ def instructions(session: AgentSession, project_folder: str | None, tool_count: 
         "알린다.",
         "굽힘(3점·4점)의 '맞출 목표'(goal): slope 기울기만 · slope_strength 기울기와 강도(기울기를 맞추고 시험의 최대 하중에서 층별 "
         "응력을 계산) · full 파손까지. plan_draft 단계에서 비우면 피팅 변수에 맞는 기본 목표다(변수가 모두 static_e면 slope, 아니면 "
-        "full). goal_advice(code·message·recommend)가 권한 목표와 full은 고를 수 있고, 그 밖에 기준을 낮추는 목표와 가장 최근 결과가 "
-        "'파손까지'인 케이스를 slope·slope_strength로 다시 맞추는 것은 사람만 한다(HUMAN_ONLY). 사람이 낮춰 푼 뒤에는 그 목표를 이어 쓸 수 "
+        "full). goal_advice(code·message·recommend)가 권한 목표와 full은 고를 수 있고, 그 밖에 기준을 낮추는 목표와 같은 시험 데이터의 가장 최근 "
+        "결과가 '파손까지'인 케이스를 slope·slope_strength로 다시 맞추는 것은 사람만 한다(HUMAN_ONLY). 사람이 낮춰 푼 뒤에는 그 목표를 이어 쓸 수 "
         "있다. 끝난 실행의 제안 repick_by_slope(이미 푼 "
         "후보에서 [기울기로 다시 고르기])·rerun_slope_goal('기울기만'으로 새로 실행)도 사람 전용이니 까닭과 함께 "
         "request_human_action(kind change_acceptance)으로 부탁한다. strength의 층별 응력은 어림값이다: 어느 층이 깨졌는지는 사람이 "
